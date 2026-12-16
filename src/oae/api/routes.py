@@ -309,6 +309,37 @@ def approve_worker_authorization(
 
 
 @router.post(
+    "/v1/worker-authorizations/{authorization_id}/reject",
+    response_model=WorkerAuthorizationResponse,
+    tags=["authorizations"],
+)
+def reject_worker_authorization(
+    authorization_id: str,
+    data: WorkerAuthorizationDecision,
+    principal: TenantPrincipal = Depends(require_principal),
+) -> WorkerAuthorizationResponse:
+    principal = require_approver_principal(principal)
+    _enforce_control_rate("authorization-reject", principal.tenant_id)
+    if settings.database_backend != "postgres" or not settings.durable_jobs_enabled:
+        raise HTTPException(status_code=503, detail="Worker authorization is unavailable in this runtime.")
+    repository = WorkerAuthorizationRepository()
+    try:
+        repository.reject(
+            tenant_id=principal.tenant_id,
+            authorization_id=authorization_id,
+            approver=principal.principal_id,
+            approver_role=principal.role,
+            decision_reason_redacted=data.decision_reason_redacted,
+        )
+    except WorkerAuthorizationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    record = repository.get(tenant_id=principal.tenant_id, authorization_id=authorization_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Worker authorization not found")
+    return WorkerAuthorizationResponse(**record.__dict__)
+
+
+@router.post(
     "/v1/worker-authorizations/{authorization_id}/revoke",
     response_model=WorkerAuthorizationResponse,
     tags=["authorizations"],
