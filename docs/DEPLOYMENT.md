@@ -23,6 +23,7 @@ Production refuses to start with wildcard hosts/CORS
 
 ```dotenv
 APP_ENV=production
+OAE_BACKGROUND_MODE=true
 DATABASE_URL=postgresql://<user>:<password>@<host>:5432/<database>
 API_KEY_PEPPER=<generate: python -c "import secrets; print(secrets.token_urlsafe(48))">
 SECRET_KEY=<generate the same way; used for generated applications>
@@ -117,18 +118,18 @@ PostgreSQL durable jobs are enabled **and** a worker and relay are running.
 Do not run them inside the API function: functions scale to zero.
 
 Recommended shape: **one extra Enzonic Deploy project** `oae-background` from
-the same repo/branch (`main`), Dockerfile build, with the start command
-overridden to:
-
-```bash
-oae-background --poll-seconds 1
-```
-
-`oae-background` runs the durable worker and outbox relay in threads and
-serves `GET /health` / `GET /ready` on `$PORT`. Listening on a port switches
-Enzonic Deploy to server mode (always-on on Business); `/health` is the probe.
-Keep **1 replica** initially (leases make more safe later). The standalone
-`oae-worker` / `oae-relay` commands remain for compose-style hosts.
+the same repo/branch (`main`). Enzonic's Python support is
+serverless-functions only and its builder requires a literal
+`app = FastAPI()` in repo-root `main.py`; that entrypoint is in the repo.
+Set `OAE_BACKGROUND_MODE=true` on the background project only: startup then
+starts the durable worker and outbox relay threads (via
+`oae.api.background.start_background_threads`) and serves only
+`GET /health` / `GET /ready` from `background_state()`. Without the flag,
+`main.py` mounts the full API unchanged and starts no threads, so the API
+project is unaffected if its builder picks the entrypoint up. Never set the
+flag on the API project. Keep **1 replica** initially (leases make more
+safe later). The standalone `oae-background` / `oae-worker` / `oae-relay`
+commands remain for compose-style hosts with a real start command.
 
 ### Worker database role
 
@@ -243,3 +244,4 @@ approved worker authorization — that is the governance behaviour).
    `GET /v1/events`. Self-approval must be denied.
 6. Rollback: set `DURABLE_JOBS_ENABLED=false` on the API and redeploy;
    stop `oae-background`. Queued jobs/outbox rows are preserved.
+

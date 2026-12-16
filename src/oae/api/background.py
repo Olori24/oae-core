@@ -156,6 +156,51 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"status": "not_found", "service": "oae-background"})
 
 
+def start_background_threads(
+    stop: threading.Event | None = None,
+    *,
+    name: str | None = None,
+    pool: str = "engineering",
+    poll_seconds: float = 1.0,
+    batch_size: int | None = None,
+) -> tuple[threading.Event, list[threading.Thread]]:
+    """Start worker + relay threads; return (stop_event, threads).
+
+    Shared by the ``oae-background`` CLI and the repo-root ``main.py``
+    FastAPI entrypoint (Enzonic serverless builder). Caller owns shutdown:
+    set the stop event and join the threads.
+    """
+    _require_configuration()
+    stop = stop or threading.Event()
+    threads = [
+        threading.Thread(
+            target=_worker_loop,
+            kwargs={
+                "name": name or f"{socket.gethostname()}-worker",
+                "pool": pool,
+                "poll_seconds": poll_seconds,
+            },
+            args=(stop,),
+            name="oae-durable-worker",
+            daemon=True,
+        ),
+        threading.Thread(
+            target=_relay_loop,
+            kwargs={
+                "poll_seconds": poll_seconds,
+                "batch_size": batch_size or settings.outbox_relay_batch_size,
+            },
+            args=(stop,),
+            name="oae-outbox-relay",
+            daemon=True,
+        ),
+    ]
+    for thread in threads:
+        thread.start()
+    logger.info("oae_background_threads_started pool=%s poll_seconds=%s", pool, poll_seconds)
+    return stop, threads
+
+
 def _require_configuration() -> None:
     if not settings.resolved_worker_database_url:
         raise SystemExit("OAE_WORKER_DATABASE_URL is required for the background service.")
@@ -212,24 +257,13 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    threads = [
-        threading.Thread(
-            target=_worker_loop,
-            kwargs={"name": args.name, "pool": args.pool, "poll_seconds": args.poll_seconds},
-            args=(stop,),
-            name="oae-durable-worker",
-            daemon=True,
-        ),
-        threading.Thread(
-            target=_relay_loop,
-            kwargs={"poll_seconds": args.poll_seconds, "batch_size": args.batch_size},
-            args=(stop,),
-            name="oae-outbox-relay",
-            daemon=True,
-        ),
-    ]
-    for thread in threads:
-        thread.start()
+    stop, threads = start_background_threads(
+        stop,
+        name=args.name,
+        pool=args.pool,
+        poll_seconds=args.poll_seconds,
+        batch_size=args.batch_size,
+    )
 
     server = ThreadingHTTPServer(("0.0.0.0", args.port), _HealthHandler)
     server.timeout = 1.0
