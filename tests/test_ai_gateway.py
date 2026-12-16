@@ -16,7 +16,7 @@ def test_model_gateway_is_disabled_without_key(monkeypatch):
 
 def test_model_gateway_uses_configured_model(monkeypatch):
     class Response:
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"choices": [{"message": {"content": "I can build that."}}]}).encode()
 
         def __enter__(self):
@@ -76,7 +76,7 @@ def test_model_gateway_accepts_vercel_oidc_without_api_key(monkeypatch):
 
 def test_model_gateway_adds_native_language_instruction_for_all_supported_languages(monkeypatch):
     class Response:
-        def read(self):
+        def read(self, size=-1):
             return json.dumps({"choices": [{"message": {"content": "translated response"}}]}).encode()
 
         def __enter__(self):

@@ -525,8 +525,12 @@ async def upload_attachment(
     data = await file.read(12 * 1024 * 1024 + 1)
     if len(data) > 12 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Attachment exceeds the 12 MB limit.")
+    # Filename is attacker-controlled and later rendered in the UI/history;
+    # keep only a bounded basename without control characters.
+    raw_name = (file.filename or "attachment").replace("\\", "/").rsplit("/", 1)[-1]
+    safe_name = "".join(char for char in raw_name if char.isprintable()).strip()[:255]
     metadata = {
-        "filename": file.filename or "attachment",
+        "filename": safe_name or "attachment",
         "content_type": content_type,
         "size_bytes": len(data),
         "ingestion_status": "accepted",

@@ -1,17 +1,21 @@
 import os
 from datetime import datetime, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from oae.api.app import app
 
 
+@pytest.mark.postgres_integration
 def test_build_mission_is_exposed_as_real_saas_operation(tmp_path, monkeypatch):
     import oae.api.auth as auth
     import oae.api.db as database
     import oae.api.routes as routes
 
-    postgres_url = os.environ["OAE_POSTGRES_TEST_URL"]
+    postgres_url = os.getenv("OAE_POSTGRES_TEST_URL", "").strip()
+    if not postgres_url:
+        pytest.skip("Set OAE_POSTGRES_TEST_URL to run PostgreSQL integration tests.")
     database.settings.database_url = postgres_url
     auth.settings.database_url = postgres_url
     routes.settings.database_url = postgres_url
