@@ -13,7 +13,7 @@ from oae.mcp.server import McpServer, run_stdio
 from oae.mcp.tools import TOOL_NAMES, TOOLS, ToolInputError, call_tool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-API_KEY = "oae_test_key_do_not_leak"
+API_KEY = "dummy-test-key"  # not a credential; redaction fixture
 
 
 class FakeTransport:

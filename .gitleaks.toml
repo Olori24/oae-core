@@ -1,0 +1,16 @@
+title = "OAE gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# Documented placeholders / test fixtures only. These exact strings appeared
+# in MCP examples and tests and are not credentials; the history-wide secret
+# scan would otherwise flag them forever. Regexes use a character class on
+# the final character so this file does not itself contain the literals.
+[[allowlists]]
+description = "MCP documentation placeholders and test fixture key"
+regexes = [
+    '''REPLACE_WITH_OPERATOR_OR_VIEWER_KE[Y]''',
+    '''oae_test_key_do_not_lea[k]''',
+    '''YOUR-OAE-API-KE[Y]''',
+]
