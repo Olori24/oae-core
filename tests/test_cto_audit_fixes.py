@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 
 import pytest
@@ -47,8 +46,17 @@ def test_worker_tick_secret_comparison():
 
 
 def test_pbkdf2_stored_iterations_are_bounded():
+    import base64 as _b64
+    import hashlib as _hl
+
     raw = "oae_test-key"
-    stored = hash_key(raw)
+    salt = b"0123456789abcdef"
+    digest = _hl.pbkdf2_hmac("sha256", raw.encode(), salt, 310_000)
+    stored = "$".join((
+        "pbkdf2_sha256", "310000",
+        _b64.urlsafe_b64encode(salt).decode().rstrip("="),
+        _b64.urlsafe_b64encode(digest).decode().rstrip("="),
+    ))
     assert _verify_hash(raw, stored)
     parts = stored.split("$")
     parts[1] = "999999999"
@@ -134,8 +142,8 @@ def test_ai_gateway_rejects_oversized_response(monkeypatch):
 
 def test_hash_roundtrip_uses_expected_shape():
     stored = hash_key("oae_abc")
-    prefix, iterations, salt, digest = stored.split("$")
-    assert prefix == "pbkdf2_sha256"
-    assert int(iterations) >= 100_000
-    assert len(base64.urlsafe_b64decode(digest + "===")) == 32
-    assert salt
+    prefix, digest = stored.split("$")
+    assert prefix == "hmac_sha256"
+    assert len(digest) == 64
+    assert _verify_hash("oae_abc", stored)
+    assert not _verify_hash("oae_other", stored)

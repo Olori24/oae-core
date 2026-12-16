@@ -124,13 +124,14 @@ def _encode_cursor(timestamp: object, item_id: object) -> str:
     return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
 
 
-def _enforce_control_rate(scope: str, subject: str) -> None:
+def _enforce_control_rate(scope: str, subject: str, *, strict: bool = False) -> None:
+    limit = settings.api_control_rate_limit_per_minute
+    if strict and limit > 0:
+        # Unauthenticated / credential-minting scopes stay strict even though
+        # the authenticated default is now 600/min for agent workloads.
+        limit = min(limit, 60)
     try:
-        rate_limiter.enforce(
-            scope=scope,
-            subject=subject,
-            limit=settings.api_control_rate_limit_per_minute,
-        )
+        rate_limiter.enforce(scope=scope, subject=subject, limit=limit)
     except RateLimitExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "60"}) from exc
 
@@ -184,8 +185,22 @@ def _workspace_response(row) -> WorkspaceResponse:
 
 @router.get("/health", tags=["system"])
 def health() -> dict[str, str]:
-    with db() as conn:
-        conn.execute("SELECT 1").fetchone()
+    """Liveness only: no DB access, so monitoring is not load."""
+    return {
+        "status": "ok",
+        "service": "oae-api",
+        "database": settings.database_backend,
+    }
+
+
+@router.get("/ready", tags=["system"])
+def ready() -> dict[str, str]:
+    """Readiness: verifies the database answers on a pooled connection."""
+    try:
+        with db() as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
     return {
         "status": "ok",
         "service": "oae-api",
@@ -195,7 +210,7 @@ def health() -> dict[str, str]:
 
 @router.post("/v1/tenants", response_model=TenantCreated, status_code=201, tags=["tenants"])
 def create_tenant(data: TenantCreate, request: Request) -> TenantCreated:
-    _enforce_control_rate("tenant-create", request.client.host if request.client else "unknown")
+    _enforce_control_rate("tenant-create", request.client.host if request.client else "unknown", strict=True)
     tenant_id = str(uuid4())
     with db() as conn:
         conn.execute(
@@ -220,7 +235,7 @@ def create_principal_key(
     principal: TenantPrincipal = Depends(require_principal),
 ) -> PrincipalKeyCreated:
     principal = require_owner_principal(principal)
-    _enforce_control_rate("principal-key-create", principal.tenant_id)
+    _enforce_control_rate("principal-key-create", principal.tenant_id, strict=True)
     issued = create_principal_api_key(
         principal.tenant_id,
         principal_id=data.principal_id,
