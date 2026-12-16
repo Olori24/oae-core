@@ -103,3 +103,7 @@ def main() -> int:
                 return 0
             if not ran and recovered == 0:
                 time.sleep(max(args.poll_seconds, 0.1))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

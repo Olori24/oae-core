@@ -304,7 +304,7 @@ def create_memory(data: MemoryCreate, principal: TenantPrincipal = Depends(requi
             source_message = conn.execute("SELECT id FROM conversation_messages WHERE id=? AND conversation_id=? AND tenant_id=?", (data.source_message_id, data.source_conversation_id, principal.tenant_id)).fetchone()
             if not source_message:
                 raise HTTPException(status_code=404, detail="Source message not found")
-        duplicate = conn.execute("SELECT id,content,confidence,state FROM oae_memory_records WHERE tenant_id=? AND category=? AND (project_id=? OR (project_id IS NULL AND ? IS NULL)) AND lower(content)=lower(?) AND state='active' LIMIT 1",
+        duplicate = conn.execute("SELECT id,content,confidence,state FROM oae_memory_records WHERE tenant_id=? AND category=? AND (project_id=? OR (project_id IS NULL AND CAST(? AS TEXT) IS NULL)) AND lower(content)=lower(?) AND state='active' LIMIT 1",
                                  (principal.tenant_id,data.category,data.project_id,data.project_id,content)).fetchone()
         if duplicate:
             return {"id":duplicate[0],"category":data.category,"content":duplicate[1],"confidence":duplicate[2],"state":duplicate[3],"duplicate":True}
