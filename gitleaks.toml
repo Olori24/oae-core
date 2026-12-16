@@ -1,0 +1,28 @@
+title = "OAE gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# Documented placeholders / test fixtures only, not credentials. The
+# history-wide secret scan would otherwise flag them forever. Regexes use a
+# character class on the final character so this file does not itself
+# contain the literals.
+[[allowlists]]
+description = "MCP examples, docs, manifest and tests contain only placeholders"
+paths = [
+    '''examples/mcp/.*''',
+    '''docs/MCP\.md''',
+    '''tests/test_mcp_server\.py''',
+    '''mcp-manifest\.json''',
+]
+
+[[allowlists]]
+description = "Exact MCP placeholder strings wherever documented"
+regexes = [
+    '''REPLACE_WITH_OPERATOR_OR_VIEWER_KE[Y]''',
+    '''oae_test_key_do_not_lea[k]''',
+    '''YOUR-OAE-API-KE[Y]''',
+    '''user:pas[s]''',
+    '''dummy-test-ke[y]''',
+    '''operator-or-viewer-ke[y]''',
+]
