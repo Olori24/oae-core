@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from typing import Literal
 from urllib.parse import urlparse
@@ -42,6 +43,15 @@ class JobCreate(_StrictModel):
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
     priority: int = Field(default=100, ge=0, le=1000)
     authorization_id: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @field_validator("payload")
+    @classmethod
+    def payload_must_be_bounded(cls, value: dict) -> dict:
+        # Payloads are persisted and replayed to workers; an unbounded dict is
+        # a storage/memory amplification vector for any tenant key.
+        if len(json.dumps(value, separators=(",", ":")).encode("utf-8")) > 64 * 1024:
+            raise ValueError("payload must serialize to at most 64 KiB")
+        return value
 
 
 class JobResponse(_StrictModel):
