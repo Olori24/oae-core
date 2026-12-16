@@ -78,3 +78,61 @@ def test_background_loops_survive_transient_errors(monkeypatch):
     relay_thread.join(timeout=5)
     assert calls["relay"] >= 2
     assert background.background_state()["relay_alive"] is False  # stopped cleanly
+
+
+def _stub_loops(monkeypatch):
+    monkeypatch.setattr(background, "_require_configuration", lambda: None)
+    monkeypatch.setattr(background, "_worker_loop", lambda stop, **_kw: None)
+    monkeypatch.setattr(background, "_relay_loop", lambda stop, **_kw: None)
+
+
+def test_start_background_threads_migrates_before_starting_loops(monkeypatch):
+    _stub_loops(monkeypatch)
+    monkeypatch.setattr(background.settings, "auto_migrate_enabled", True)
+    calls = []
+    monkeypatch.setattr(
+        background,
+        "ensure_postgres_migrations",
+        lambda: calls.append("migrate") or ["0002_durable_job_worker_foundation.sql"],
+    )
+    stop, threads = background.start_background_threads(poll_seconds=0.01)
+    stop.set()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert calls == ["migrate"]
+    state = background.background_state()
+    assert state["migrations_applied"] == ["0002_durable_job_worker_foundation.sql"]
+    assert state["migration_error"] is None
+
+
+def test_start_background_threads_fails_loud_when_migration_fails(monkeypatch):
+    import pytest
+
+    _stub_loops(monkeypatch)
+    monkeypatch.setattr(background.settings, "auto_migrate_enabled", True)
+
+    def fail():
+        raise RuntimeError("relation workers does not exist")
+
+    monkeypatch.setattr(background, "ensure_postgres_migrations", fail)
+    with pytest.raises(RuntimeError, match="workers"):
+        background.start_background_threads(poll_seconds=0.01)
+    state = background.background_state()
+    assert state["worker_alive"] is False
+    assert state["relay_alive"] is False
+    assert state["migration_error"] == "RuntimeError"
+
+
+def test_start_background_threads_honours_auto_migrate_opt_out(monkeypatch):
+    _stub_loops(monkeypatch)
+    monkeypatch.setattr(background.settings, "auto_migrate_enabled", False)
+
+    def forbidden():
+        raise AssertionError("migrations must not run when opted out")
+
+    monkeypatch.setattr(background, "ensure_postgres_migrations", forbidden)
+    stop, threads = background.start_background_threads(poll_seconds=0.01)
+    stop.set()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert background.background_state()["migrations_applied"] == []

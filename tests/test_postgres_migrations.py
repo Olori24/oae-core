@@ -4,12 +4,15 @@ from uuid import uuid4
 
 import pytest
 
+from oae.api import migrations as migrations_module
 from oae.api.db import _bootstrap_postgres, _ConnectionAdapter
 from oae.api.migrations import (
     CREATE_MIGRATION_TABLE_SQL,
     INSERT_MIGRATION_SQL,
+    MIGRATION_LOCK_SQL,
     SELECT_APPLIED_MIGRATIONS_SQL,
     apply_postgres_migrations,
+    ensure_postgres_migrations,
     migration_files,
 )
 
@@ -24,6 +27,9 @@ class _MigrationCursor:
     def fetchall(self):
         return []
 
+    def fetchone(self):
+        return (1,)
+
 
 class _MigrationConnection:
     def __init__(self):
@@ -36,6 +42,15 @@ class _MigrationConnection:
 
     def commit(self):
         self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
 
 
 def test_postgres_migration_files_are_ordered_and_present():
@@ -129,7 +144,9 @@ def test_migration_ledger_uses_fixed_queries_for_its_fixed_table_name():
     assert apply_postgres_migrations(connection, migrations=[]) == []
     queries = [query for query, _ in connection.cursor_instance.calls]
 
-    assert queries == [CREATE_MIGRATION_TABLE_SQL, SELECT_APPLIED_MIGRATIONS_SQL]
+    # Advisory lock first: concurrent background instances serialise
+    # instead of racing DDL.
+    assert queries == [MIGRATION_LOCK_SQL, CREATE_MIGRATION_TABLE_SQL, SELECT_APPLIED_MIGRATIONS_SQL]
     assert "{" not in CREATE_MIGRATION_TABLE_SQL
     assert "{" not in SELECT_APPLIED_MIGRATIONS_SQL
     assert "%s" in INSERT_MIGRATION_SQL
@@ -176,3 +193,81 @@ def test_all_postgres_migrations_apply_in_an_isolated_schema():
         finally:
             connection.execute("SET search_path TO public")
             connection.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+
+def test_ensure_migrations_refuses_worker_only_configuration(monkeypatch):
+    monkeypatch.setattr(
+        migrations_module.settings, "worker_database_url", "postgresql://oae_worker@db/main"
+    )
+    with pytest.raises(RuntimeError, match="schema owner"):
+        ensure_postgres_migrations("")
+
+
+def test_ensure_migrations_refuses_to_run_as_worker_role(monkeypatch):
+    url = "postgresql://oae_worker@db/main"
+    monkeypatch.setattr(migrations_module.settings, "worker_database_url", url)
+    with pytest.raises(RuntimeError, match="separate roles"):
+        ensure_postgres_migrations(url)
+
+
+def test_ensure_migrations_bootstraps_applies_and_refreshes_grants(monkeypatch):
+    monkeypatch.setattr(
+        migrations_module.settings,
+        "worker_database_url",
+        "postgresql://oae_worker@db/main",
+    )
+    bootstrapped = []
+    monkeypatch.setattr(
+        migrations_module,
+        "_bootstrap_postgres",
+        lambda adapter, url: bootstrapped.append(url),
+    )
+    connection = _MigrationConnection()
+    applied = ensure_postgres_migrations(
+        "postgresql://owner@db/main", connect=lambda _url: connection
+    )
+    # Fake ledger is empty, so every migration is applied exactly once,
+    # then worker grants are refreshed for the newly created tables.
+    assert applied == [path.name for path in migration_files()]
+    assert bootstrapped == ["postgresql://owner@db/main"]
+    queries = [query for query, _ in connection.cursor_instance.calls]
+    assert queries[0] == MIGRATION_LOCK_SQL
+    assert any("GRANT SELECT, INSERT, UPDATE, DELETE" in q for q in queries)
+    assert connection.committed is True
+
+
+@pytest.mark.postgres_integration
+@pytest.mark.skipif(not os.environ.get("OAE_POSTGRES_TEST_URL"), reason="isolated PostgreSQL test URL not configured")
+def test_ensure_migrations_on_fresh_database_creates_worker_tables():
+    """Production regression: bootstrap-only DB has no workers/outbox_events.
+
+    Auto-migrate on background start must create them (and be a no-op on
+    the second start), without a separate oae-migrate run.
+    """
+    import psycopg
+    from psycopg import sql
+
+    base_url = os.environ["OAE_POSTGRES_TEST_URL"]
+    database = f"oae_automigrate_test_{uuid4().hex}"
+    with psycopg.connect(base_url, autocommit=True) as connection:
+        connection.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+    fresh_url = base_url.rsplit("/", 1)[0] + "/" + database
+    try:
+        applied = ensure_postgres_migrations(fresh_url)
+        assert applied == [path.name for path in migration_files()]
+        assert ensure_postgres_migrations(fresh_url) == []
+        with psycopg.connect(fresh_url) as connection:
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                ).fetchall()
+            }
+            assert {"workers", "outbox_events", "worker_authorizations"} <= tables
+    finally:
+        with psycopg.connect(base_url, autocommit=True) as connection:
+            connection.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(
+                    sql.Identifier(database)
+                )
+            )

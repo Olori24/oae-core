@@ -26,6 +26,7 @@ from oae.api.config import settings
 from oae.api.db import db, worker_database_context
 from oae.api.durable_jobs import DurableJobRepository
 from oae.api.durable_worker import DurableWorker
+from oae.api.migrations import ensure_postgres_migrations
 from oae.api.outbox_relay import OutboxRelay
 
 logger = logging.getLogger("oae.api.background")
@@ -38,6 +39,8 @@ _state = {
     "relay_last_cycle_at": None,
     "worker_last_error": None,
     "relay_last_error": None,
+    "migrations_applied": None,
+    "migration_error": None,
 }
 
 
@@ -156,6 +159,36 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"status": "not_found", "service": "oae-background"})
 
 
+def _ensure_migrations() -> None:
+    """Apply pending migrations before the loops touch durable tables.
+
+    Without this, a production database that only ever ran the API
+    bootstrap has no ``workers``/``outbox_events`` relations and both
+    loops fail forever. Runs as the schema owner (DATABASE_URL) under
+    an advisory lock; idempotent and a no-op when up to date. Failure
+    propagates so the caller (CLI exit, or the entrypoint's lazy-start
+    retry on the next probe) surfaces it instead of starting loops
+    against a missing schema. Opt out with AUTO_MIGRATE_ENABLED=false
+    when oae-migrate runs separately.
+    """
+    if not settings.auto_migrate_enabled:
+        logger.info("auto_migrate_disabled")
+        _set_state(migrations_applied=[])
+        return
+    try:
+        applied = ensure_postgres_migrations()
+    except Exception as exc:
+        _set_state(
+            worker_alive=False,
+            relay_alive=False,
+            migrations_applied=None,
+            migration_error=type(exc).__name__,
+        )
+        logger.exception("auto_migrate_failed")
+        raise
+    _set_state(migrations_applied=applied, migration_error=None)
+
+
 def start_background_threads(
     stop: threading.Event | None = None,
     *,
@@ -171,6 +204,7 @@ def start_background_threads(
     set the stop event and join the threads.
     """
     _require_configuration()
+    _ensure_migrations()
     stop = stop or threading.Event()
     threads = [
         threading.Thread(
@@ -240,6 +274,7 @@ def main() -> int:
     _require_configuration()
 
     if args.once:
+        _ensure_migrations()
         with worker_database_context():
             repository = DurableJobRepository()
             worker_id = repository.register_worker(worker_name=args.name, pool=args.pool)
