@@ -123,3 +123,89 @@ def test_background_flag_truthy_values(monkeypatch, value):
 @pytest.mark.parametrize("value", ["", "false", "0", "no", "off"])
 def test_background_flag_falsy_values(monkeypatch, value):
     assert _load_main(monkeypatch, value).BACKGROUND_MODE is False
+
+
+def _alive_thread():
+    thread = threading.Thread(target=threading.Event().wait, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_probe_lazy_starts_threads_without_lifespan(monkeypatch):
+    """Serverless wrappers may skip lifespan: first probe must start loops."""
+    from oae.api import background
+
+    calls = []
+
+    def fake_start(poll_seconds=1.0):
+        calls.append(poll_seconds)
+        return threading.Event(), [_alive_thread(), _alive_thread()]
+
+    monkeypatch.setattr(background, "start_background_threads", fake_start)
+    monkeypatch.setattr(
+        background,
+        "background_state",
+        lambda: {"worker_alive": True, "relay_alive": True},
+    )
+    main = _load_main(monkeypatch, "true")
+
+    # No context manager: TestClient lifespan does not run.
+    client = TestClient(main.app)
+    assert calls == []
+    assert client.get("/health").status_code == 200
+    assert len(calls) == 1
+    # Warm instance reuse: live threads are not restarted.
+    assert client.get("/ready").status_code == 200
+    assert len(calls) == 1
+    main._stop_background()
+
+
+def test_probe_restarts_dead_threads(monkeypatch):
+    from oae.api import background
+
+    calls = []
+
+    def fake_start(poll_seconds=1.0):
+        calls.append(1)
+        if len(calls) == 1:
+            dead = threading.Thread(target=lambda: None)
+            dead.start()
+            dead.join()
+            return threading.Event(), [dead, dead]
+        return threading.Event(), [_alive_thread(), _alive_thread()]
+
+    monkeypatch.setattr(background, "start_background_threads", fake_start)
+    monkeypatch.setattr(
+        background,
+        "background_state",
+        lambda: {"worker_alive": True, "relay_alive": True},
+    )
+    main = _load_main(monkeypatch, "true")
+    client = TestClient(main.app)
+    assert client.get("/health").status_code == 200
+    assert client.get("/health").status_code == 200
+    assert len(calls) == 2
+    main._stop_background()
+
+
+def test_probe_degrades_and_retries_when_lazy_start_fails(monkeypatch):
+    from oae.api import background
+
+    calls = []
+
+    def flaky_start(poll_seconds=1.0):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("db not ready")
+        return threading.Event(), [_alive_thread(), _alive_thread()]
+
+    state = {"worker_alive": False, "relay_alive": False}
+    monkeypatch.setattr(background, "start_background_threads", flaky_start)
+    monkeypatch.setattr(background, "background_state", lambda: dict(state))
+    main = _load_main(monkeypatch, "true")
+    client = TestClient(main.app)
+    assert client.get("/health").status_code == 503
+    state.update(worker_alive=True, relay_alive=True)
+    assert client.get("/health").status_code == 200
+    assert len(calls) == 2
+    main._stop_background()

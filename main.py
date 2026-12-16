@@ -5,8 +5,10 @@ requires a literal ``app = FastAPI()`` in ``main.py`` (or ``app.py``) at
 the repository root. This module satisfies that contract for both shapes:
 
 - ``OAE_BACKGROUND_MODE=true`` — the dedicated ``oae-background`` project.
-  Startup starts the durable worker and outbox relay threads via
-  :mod:`oae.api.background`; only ``GET /health`` and ``GET /ready``
+  The durable worker and outbox relay threads start via
+  :mod:`oae.api.background` from lifespan and, idempotently, lazily on
+  the first probe request (serverless wrappers may skip lifespan); only
+  ``GET /health`` and ``GET /ready``
   (derived from ``background_state()``) are served. The full API is not
   mounted, so the background service exposes no tenant surface.
 - Flag unset/false (default) — the existing API project. The full OAE API
@@ -22,6 +24,8 @@ the module; changing it requires a redeploy/restart.
 import logging
 import os
 import sys
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -43,28 +47,78 @@ BACKGROUND_MODE = os.getenv("OAE_BACKGROUND_MODE", "").strip().lower() in {
 }
 
 
+_background_lock = threading.Lock()
+_background_stop: threading.Event | None = None
+_background_threads: list[threading.Thread] = []
+
+
+def _ensure_background_started() -> None:
+    """Idempotently start worker+relay threads; restart if they died.
+
+    Enzonic's serverless wrapper may invoke the ASGI app without running
+    FastAPI lifespan (live health was degraded, worker/relay false), and
+    may reuse a warm instance across invocations. Starting lazily on the
+    first probe request covers both: thread-safe, reuses live threads,
+    restarts dead ones. Lifespan still calls this for normal servers.
+    """
+    global _background_stop, _background_threads
+    if not BACKGROUND_MODE:
+        return
+    with _background_lock:
+        if _background_threads and all(t.is_alive() for t in _background_threads):
+            return
+        if _background_stop is not None:
+            _background_stop.set()
+        from oae.api import background
+
+        logging.basicConfig(
+            level=os.getenv("LOG_LEVEL", "INFO").upper(),
+            format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        )
+        try:
+            stop, threads = background.start_background_threads(
+                poll_seconds=float(os.getenv("OAE_BACKGROUND_POLL_SECONDS", "1.0")),
+            )
+        except Exception:
+            logger.exception("oae_background_lazy_start_failed")
+            _background_stop, _background_threads = None, []
+            return
+        _background_stop, _background_threads = stop, list(threads)
+        logger.info("oae_background_mode_started threads=%s", [t.name for t in threads])
+    # Give freshly started loops a brief chance to report alive so the
+    # first probe after a cold start can succeed instead of flapping 503.
+    from oae.api import background
+
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        state = background.background_state()
+        if state["worker_alive"] and state["relay_alive"]:
+            return
+        time.sleep(0.05)
+
+
+def _stop_background() -> None:
+    global _background_stop, _background_threads
+    with _background_lock:
+        stop, threads = _background_stop, _background_threads
+        _background_stop, _background_threads = None, []
+    if stop is not None:
+        stop.set()
+        for thread in threads:
+            thread.join(timeout=10)
+        logger.info("oae_background_mode_stopped")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if not BACKGROUND_MODE:
         yield
         return
-    from oae.api import background
-
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    stop, threads = background.start_background_threads(
-        poll_seconds=float(os.getenv("OAE_BACKGROUND_POLL_SECONDS", "1.0")),
-    )
-    logger.info("oae_background_mode_started threads=%s", [t.name for t in threads])
+    _ensure_background_started()
     try:
         yield
     finally:
-        stop.set()
-        for thread in threads:
-            thread.join(timeout=10)
-        logger.info("oae_background_mode_stopped")
+        _stop_background()
 
 
 app = FastAPI(
@@ -82,6 +136,7 @@ if BACKGROUND_MODE:
     from oae.api import background
 
     def _probe(ready: bool) -> JSONResponse:
+        _ensure_background_started()
         state = background.background_state()
         loops_alive = bool(state["worker_alive"] and state["relay_alive"])
         ok = loops_alive
@@ -112,4 +167,4 @@ else:
 
     app.mount("/", _api_app)
 
-__all__ = ["BACKGROUND_MODE", "app"]
+__all__ = ["BACKGROUND_MODE", "_ensure_background_started", "app"]
