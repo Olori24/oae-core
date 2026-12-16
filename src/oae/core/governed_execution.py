@@ -55,10 +55,17 @@ def run_governed_command(name: str, *, workspace: str | Path) -> dict:
     root = Path(workspace).resolve()
     if not root.is_dir():
         raise CommandExecutionError("Workspace does not exist.")
-    executable = str(Path(resolve_workspace_executable(spec.executable, root, local_only=spec.local_only)).resolve())
     if spec.executable == "python":
+        # The running interpreter is authoritative; `python` may not exist
+        # on PATH (python3-only hosts) and must not be resolved through
+        # symlinks, which would drop virtualenv site-packages.
         import sys
-        executable = str(Path(sys.executable).resolve())
+
+        executable = str(Path(sys.executable).absolute())
+    else:
+        executable = resolve_workspace_executable(
+            spec.executable, root, local_only=spec.local_only
+        )
     try:
         result = run_absolute_command(
             [executable, *spec.args],

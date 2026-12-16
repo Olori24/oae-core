@@ -69,7 +69,9 @@ def resolve_executable(name: str) -> str:
     resolved = shutil.which(name)
     if resolved is None:
         raise ProcessPolicyError(f"Required executable is unavailable: {name}")
-    path = Path(resolved).resolve()
+    # Do not resolve symlinks: multicall binaries (git) dispatch on argv[0],
+    # and a virtualenv interpreter symlink must keep its venv site-packages.
+    path = Path(resolved).absolute()
     if not path.is_file() or not os.access(path, os.X_OK):
         raise ProcessPolicyError(f"Resolved executable is not runnable: {name}")
     return str(path)
@@ -84,7 +86,7 @@ def resolve_workspace_executable(name: str, workspace: str | Path, *, local_only
     assert root is not None
     local = root / "node_modules" / ".bin" / name
     if local.is_file() and os.access(local, os.X_OK):
-        return str(local.resolve())
+        return str(local.absolute())
     if local_only:
         raise ProcessPolicyError(f"Workspace-local executable is required: {name}")
     return resolve_executable(name)
@@ -238,7 +240,7 @@ def run_allowed_test_command(command: Sequence[str], *, cwd: str | Path | None =
     if tool == "python":
         if "-c" in tokens or "-" in tokens:
             raise ProcessPolicyError("Repository test runner does not allow arbitrary Python code execution.")
-        executable = str(Path(sys.executable).resolve())
+        executable = str(Path(sys.executable).absolute())
     else:
         executable = resolve_executable(tool)
     return run_absolute_command([executable, *tokens[1:]], cwd=cwd, check=False)
@@ -249,7 +251,7 @@ def _validate_command(command: Sequence[str]) -> list[str]:
     executable = Path(tokens[0])
     if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
         raise ProcessPolicyError("Process executable must be an absolute runnable local file.")
-    return [str(executable.resolve()), *tokens[1:]]
+    return [str(executable.absolute()), *tokens[1:]]
 
 
 def _validate_tokens(command: Sequence[str]) -> list[str]:

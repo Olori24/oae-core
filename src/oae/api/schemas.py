@@ -66,6 +66,7 @@ class WorkerAuthorizationDecision(_StrictModel):
 
 class WorkerAuthorizationResponse(_StrictModel):
     id: str
+    tenant_id: str
     operation: Literal["build"]
     scope: dict[str, str]
     requester: str
