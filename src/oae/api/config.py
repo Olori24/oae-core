@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     database_pool_min_size: int = 2
     database_pool_max_size: int = 10
     durable_jobs_enabled: bool = False
+    # Apply pending PostgreSQL migrations when the background service
+    # starts (advisory-locked, idempotent, schema-owner DATABASE_URL).
+    # Set AUTO_MIGRATE_ENABLED=false only when migrations are applied
+    # separately (oae-migrate) before the worker/relay start.
+    auto_migrate_enabled: bool = True
     worker_authorization_enforcement_enabled: bool = False
     durable_job_lease_seconds: int = 60
     durable_job_max_attempts: int = 3

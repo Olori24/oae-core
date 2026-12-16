@@ -131,6 +131,25 @@ flag on the API project. Keep **1 replica** initially (leases make more
 safe later). The standalone `oae-background` / `oae-worker` / `oae-relay`
 commands remain for compose-style hosts with a real start command.
 
+**Auto-migrate on background start.** Before the worker/relay threads
+start, the background service applies any pending PostgreSQL migrations
+(`ensure_postgres_migrations`): base-schema bootstrap, then the tracked
+files in `migrations/postgres/`, in one transaction under a
+`pg_advisory_xact_lock`, so concurrent instances serialise and an
+up-to-date database is a no-op. It runs as the schema owner via
+`DATABASE_URL` — that variable must therefore be set on the background
+project too, and must differ from `OAE_WORKER_DATABASE_URL` (the
+DML-only worker role cannot execute DDL; startup fails loudly if only
+the worker URL is configured). After migrating it best-effort refreshes
+`oae_worker` DML grants so tables created by the migrations are
+reachable by the worker. This closes the fresh-database gap where the
+API bootstrap alone leaves no `workers`/`outbox_events` relations and
+both loops fail with `relation ... does not exist`. Set
+`AUTO_MIGRATE_ENABLED=false` only when `oae-migrate` is run separately
+before the background service starts. Logs:
+`postgres_migrations_applied` / `postgres_migrations_up_to_date`, or
+`auto_migrate_failed` with health degraded until a later probe retries.
+
 ### Worker database role
 
 The worker/relay claim jobs across tenants, so they use a separate
@@ -231,7 +250,8 @@ approved worker authorization — that is the governance behaviour).
 
 ### Activation order
 
-1. Back up the database; run `oae-migrate` once (all migrations applied).
+1. Back up the database. Migrations apply automatically on background
+   start (above); running `oae-migrate` once beforehand is equivalent.
 2. Create the `oae_worker` role (above).
 3. Deploy `oae-background`; verify its Enzonic URL `GET /health` → 200 with
    `"worker": true, "relay": true`, and logs show
