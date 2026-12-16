@@ -133,13 +133,24 @@ Keep **1 replica** initially (leases make more safe later). The standalone
 ### Worker database role
 
 The worker/relay claim jobs across tenants, so they use a separate
-PostgreSQL role with `BYPASSRLS`; the API keeps its existing `DATABASE_URL`
-role (tenant RLS still applies to it via `FORCE ROW LEVEL SECURITY`).
-Create the role once as the database owner (generate the password in the
-secret manager; never commit it):
+PostgreSQL role, `oae_worker`. It does **not** need `BYPASSRLS` (managed
+consoles such as Enzonic deny it to non-superusers with 42501): migration
+`0102_worker_rls_policies.sql` adds a permissive policy scoped
+`TO oae_worker` on every RLS table, so only that role sees all tenants
+while the API role stays bound by tenant isolation (`FORCE ROW LEVEL
+SECURITY`). The worker role is `NOBYPASSRLS NOSUPERUSER`, is not the
+table owner, and holds DML grants only, so it cannot alter policies or
+disable RLS.
+
+Run as the database owner in the console (generate the password in the
+secret manager; never commit it). Order matters: create the role first,
+then apply migrations (`oae-migrate`) so 0102 can attach policies to it.
+If 0102 already ran before the role existed, re-run the policy block at
+the end of this section (it is the same SQL the migration executes).
 
 ```sql
-CREATE ROLE oae_worker LOGIN BYPASSRLS PASSWORD '<generated>';
+CREATE ROLE oae_worker LOGIN NOBYPASSRLS NOSUPERUSER NOCREATEDB
+  NOCREATEROLE NOREPLICATION PASSWORD '<generated>';
 GRANT CONNECT ON DATABASE main TO oae_worker;
 GRANT USAGE ON SCHEMA public TO oae_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO oae_worker;
@@ -150,9 +161,42 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO oae_worker;
 ```
 
-(Use the actual database name if it is not `main`.) If the managed console
-cannot create roles, stop and ask Enzonic support — do not reuse the API URL
-with a cosmetic query-string difference; that is not role separation.
+(Use the actual database name if it is not `main`.) If the role already
+exists (migration 0102 creates it `NOLOGIN` when it can), use
+`ALTER ROLE oae_worker LOGIN PASSWORD '<generated>';` instead of
+`CREATE ROLE`. Verify hardening and policy coverage:
+
+```sql
+SELECT rolname, rolbypassrls, rolsuper FROM pg_roles
+ WHERE rolname = 'oae_worker';  -- both must be false
+SELECT count(*) FROM pg_policies WHERE schemaname = 'public'
+  AND policyname = 'oae_worker_access';  -- one per RLS table (22 today)
+```
+
+Policy block (only needed if migrations ran before the role existed;
+idempotent):
+
+```sql
+DO $$
+DECLARE table_name text;
+BEGIN
+    FOR table_name IN
+        SELECT c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS oae_worker_access ON %I', table_name);
+        EXECUTE format(
+            'CREATE POLICY oae_worker_access ON %I '
+            'FOR ALL TO oae_worker USING (true) WITH CHECK (true)',
+            table_name);
+    END LOOP;
+END $$;
+```
+
+Do not reuse the API URL with a cosmetic query-string difference; that
+is not role separation. If the managed console cannot create roles at
+all, stop and ask Enzonic support.
 
 ### Environment
 
