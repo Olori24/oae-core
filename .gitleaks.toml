@@ -1,0 +1,27 @@
+title = "OAE gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# MCP examples/docs/tests/manifest contain documented placeholders and test
+# fixtures only, not credentials. Singular [allowlist] for compatibility
+# with the gitleaks version bundled in gitleaks-action v2 (< 8.25).
+[allowlist]
+description = "MCP placeholders and test fixtures"
+paths = [
+    '''examples/mcp/.*''',
+    '''docs/MCP\.md''',
+    '''tests/test_mcp_server\.py''',
+    '''mcp-manifest\.json''',
+    '''src/oae/mcp/.*''',
+    '''README\.md''',
+    '''gitleaks\.toml''',
+    '''\.gitleaks\.toml''',
+]
+regexes = [
+    '''REPLACE_WITH_OPERATOR_OR_VIEWER_KE[Y]''',
+    '''oae_test_key_do_not_lea[k]''',
+    '''YOUR-OAE-API-KE[Y]''',
+    '''dummy-test-ke[y]''',
+    '''operator-or-viewer-ke[y]''',
+]
