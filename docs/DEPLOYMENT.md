@@ -244,3 +244,4 @@ approved worker authorization — that is the governance behaviour).
    `GET /v1/events`. Self-approval must be denied.
 6. Rollback: set `DURABLE_JOBS_ENABLED=false` on the API and redeploy;
    stop `oae-background`. Queued jobs/outbox rows are preserved.
+
