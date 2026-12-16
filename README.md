@@ -395,6 +395,20 @@ An owner can then issue separate principal keys through `POST /v1/principal-keys
 
 For exact request/response schemas, the running OpenAPI document at `/docs` is authoritative.
 
+## MCP server for AI tools
+
+AI tools such as Claude Desktop can drive OAE's governed loop (repository
+analysis → bounded missions → worker authorization → persisted evidence)
+through the Model Context Protocol, without shell or filesystem access:
+
+```bash
+OAE_BASE_URL=https://YOUR-OAE-DOMAIN OAE_API_KEY=... oae-mcp   # stdio transport
+```
+
+See [docs/MCP.md](docs/MCP.md) for the tool list, governance rules, Claude
+Desktop/Code setup, example configs in `examples/mcp/`, the machine-readable
+`mcp-manifest.json`, and the ChatGPT remote-endpoint requirements.
+
 ---
 
 # 🧪 Quality gates

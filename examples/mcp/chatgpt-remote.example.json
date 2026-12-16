@@ -1,0 +1,7 @@
+{
+  "_comment": "EXAMPLE ONLY for a future hosted OAE remote MCP endpoint. ChatGPT cannot launch a local stdio server; it requires a public HTTPS Streamable HTTP endpoint with OAuth. Do not point this at the stdio server or expose it without authentication. See docs/MCP.md.",
+  "type": "mcp",
+  "server_label": "oae",
+  "server_url": "https://YOUR-OAE-DOMAIN/mcp",
+  "require_approval": "always"
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "oae": {
+      "command": "/ABSOLUTE/PATH/TO/oae-core/.venv/bin/python",
+      "args": ["-m", "oae.mcp"],
+      "env": {
+        "PYTHONPATH": "/ABSOLUTE/PATH/TO/oae-core/src",
+        "OAE_BASE_URL": "https://YOUR-OAE-DOMAIN",
+        "OAE_API_KEY": "REPLACE_WITH_OPERATOR_OR_VIEWER_KEY"
+      }
+    }
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "$schema_note": "Local OAE MCP manifest. Not an MCP registry submission; see docs/MCP.md.",
+  "name": "oae-core",
+  "title": "OAE \u00b7 Open Autonomous Engineer",
+  "version": "0.6.0",
+  "description": "Governed engineering control plane for AI-assisted software teams: repository analysis, bounded missions, worker authorization, and persisted evidence. Thin client of the authenticated OAE HTTP API; no shell or filesystem access.",
+  "homepage": "https://github.com/Olori24/oae-core",
+  "license": "Apache-2.0",
+  "transport": "stdio",
+  "command": "oae-mcp",
+  "args": [],
+  "alternative_command": {
+    "command": "python",
+    "args": [
+      "-m",
+      "oae.mcp"
+    ]
+  },
+  "protocol_versions": [
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25"
+  ],
+  "environment": [
+    {
+      "name": "OAE_BASE_URL",
+      "required": false,
+      "default": "http://127.0.0.1:8000",
+      "description": "OAE API base URL. HTTPS required except localhost."
+    },
+    {
+      "name": "OAE_API_KEY",
+      "required": true,
+      "secret": true,
+      "description": "Tenant/principal API key. Viewer=read-only, operator=missions, approver=authorization decisions. Shown once by OAE; never commit it."
+    },
+    {
+      "name": "OAE_MCP_TIMEOUT_SECONDS",
+      "required": false,
+      "default": "30",
+      "description": "Per-request API timeout, clamped to 1-120 seconds."
+    }
+  ],
+  "tools": [
+    {
+      "name": "oae_health",
+      "title": "OAE health",
+      "description": "Check that the configured OAE API is reachable and its database is healthy. No API key required.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_whoami",
+      "title": "OAE tenant identity",
+      "description": "Return the tenant identity bound to the configured API key. Use this first to confirm which tenant/principal the MCP server acts as.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_list_repositories",
+      "title": "List registered repositories",
+      "description": "List repositories registered for the authenticated tenant.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_register_repository",
+      "title": "Register repository",
+      "description": "Register a GitHub repository for the tenant (operator/owner key required). Only an external credential reference may be supplied, never a raw token.",
+      "read_only": false,
+      "destructive": false
+    },
+    {
+      "name": "oae_pin_repository_revision",
+      "title": "Pin repository revision",
+      "description": "Pin an immutable observed commit revision for a registered repository (operator/owner key required).",
+      "read_only": false,
+      "destructive": false
+    },
+    {
+      "name": "oae_analyze_repository",
+      "title": "Analyze repository",
+      "description": "Queue a read-only repository-analysis mission for a public GitHub repository and return its mission ID. Poll oae_mission_status, then read oae_mission_evidence. Requires an operator/owner key.",
+      "read_only": false,
+      "destructive": false
+    },
+    {
+      "name": "oae_create_mission",
+      "title": "Create mission",
+      "description": "Queue a governed engineering mission. Operations: analyze (payload.repository_url), review (payload.findings), verify (payload.success, payload.checks), or build. Build missions are consequential and REQUIRE authorization_id from an approved oae_request_authorization; the API rejects them otherwise. Requires an operator/owner key.",
+      "read_only": false,
+      "destructive": false
+    },
+    {
+      "name": "oae_list_missions",
+      "title": "List missions",
+      "description": "List recent missions (jobs) for the authenticated tenant, newest first.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_mission_status",
+      "title": "Mission status",
+      "description": "Get one mission's status and result. Optionally wait (bounded) for a terminal state instead of polling in a loop.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_mission_evidence",
+      "title": "Mission evidence",
+      "description": "Return the evidence envelope for a mission: status, summary, schema version, repository, and the recorded evidence object. Evidence is reported exactly as persisted; an unfinished mission returns evidence=null rather than a guess.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_list_workspaces",
+      "title": "List workspaces",
+      "description": "List tenant workspaces, optionally filtered by registered repository ID.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_request_authorization",
+      "title": "Request build authorization",
+      "description": "Request governed authorization for build execution (operator/owner key required). The request stays pending until a DIFFERENT principal with an approver/owner key approves it; self-approval is rejected by the API.",
+      "read_only": false,
+      "destructive": false
+    },
+    {
+      "name": "oae_authorization_status",
+      "title": "Authorization status",
+      "description": "Get the status of a worker authorization (pending/approved/rejected/revoked/expired).",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_approve_authorization",
+      "title": "Approve build authorization",
+      "description": "Approve a pending build authorization. Consequential: this grants build authority. Requires an approver/owner key belonging to a different principal than the requester. Configure a separate MCP server entry with the approver key; never approve your own request.",
+      "read_only": false,
+      "destructive": false
+    },
+    {
+      "name": "oae_revoke_authorization",
+      "title": "Revoke build authorization",
+      "description": "Revoke a worker authorization so it can no longer authorize build execution. Requires an approver/owner key.",
+      "read_only": false,
+      "destructive": true
+    }
+  ],
+  "security": {
+    "direct_database_access": false,
+    "shell_access": false,
+    "filesystem_access": false,
+    "tenant_creation": false,
+    "principal_key_minting": false,
+    "build_requires_approved_authorization": true,
+    "self_approval": "rejected server-side"
+  },
+  "clients": {
+    "claude_desktop": "examples/mcp/claude-desktop.json",
+    "claude_code": "examples/mcp/claude-code.mcp.json",
+    "chatgpt": "Remote Streamable HTTP + OAuth required; stdio is not directly reachable from ChatGPT. See docs/MCP.md."
+  }
+}
