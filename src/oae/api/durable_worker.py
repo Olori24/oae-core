@@ -90,6 +90,7 @@ def main() -> int:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--poll-seconds", type=float, default=1.0)
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if not settings.resolved_worker_database_url:
         raise SystemExit("OAE_WORKER_DATABASE_URL is required for the durable worker.")
     with worker_database_context():
