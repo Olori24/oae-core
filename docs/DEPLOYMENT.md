@@ -109,3 +109,93 @@ alternative (Caddy terminates TLS for `API_DOMAIN`).
 Redeploy the previous image/commit in Enzonic. Migrations are tracked
 and forward-only; take a database backup before running `oae-migrate`
 against production.
+
+## Durable worker + relay on Enzonic (governance)
+
+Governance (`/v1/worker-authorizations*`) and durable jobs return 503 until
+PostgreSQL durable jobs are enabled **and** a worker and relay are running.
+Do not run them inside the API function: functions scale to zero.
+
+Recommended shape: **one extra Enzonic Deploy project** `oae-background` from
+the same repo/branch (`main`), Dockerfile build, with the start command
+overridden to:
+
+```bash
+oae-background --poll-seconds 1
+```
+
+`oae-background` runs the durable worker and outbox relay in threads and
+serves `GET /health` / `GET /ready` on `$PORT`. Listening on a port switches
+Enzonic Deploy to server mode (always-on on Business); `/health` is the probe.
+Keep **1 replica** initially (leases make more safe later). The standalone
+`oae-worker` / `oae-relay` commands remain for compose-style hosts.
+
+### Worker database role
+
+The worker/relay claim jobs across tenants, so they use a separate
+PostgreSQL role with `BYPASSRLS`; the API keeps its existing `DATABASE_URL`
+role (tenant RLS still applies to it via `FORCE ROW LEVEL SECURITY`).
+Create the role once as the database owner (generate the password in the
+secret manager; never commit it):
+
+```sql
+CREATE ROLE oae_worker LOGIN BYPASSRLS PASSWORD '<generated>';
+GRANT CONNECT ON DATABASE main TO oae_worker;
+GRANT USAGE ON SCHEMA public TO oae_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO oae_worker;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO oae_worker;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO oae_worker;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO oae_worker;
+```
+
+(Use the actual database name if it is not `main`.) If the managed console
+cannot create roles, stop and ask Enzonic support — do not reuse the API URL
+with a cosmetic query-string difference; that is not role separation.
+
+### Environment
+
+`oae-background` service (Production scope, secrets sensitive):
+
+```dotenv
+APP_ENV=production
+DATABASE_URL=<same value as the API service>
+OAE_WORKER_DATABASE_URL=postgresql://oae_worker:<generated>@<direct-host>:5432/main
+API_KEY_PEPPER=<same value as the API service>
+SECRET_KEY=<same value as the API service>
+ALLOWED_HOSTS=["oae.nsos.top","oae-background.enzonic.dev"]
+CORS_ORIGINS=["https://oae.nsos.top"]
+DURABLE_JOBS_ENABLED=true
+REALTIME_EVENTS_ENABLED=true
+WORKER_AUTHORIZATION_ENFORCEMENT_ENABLED=true
+DATABASE_POOL_MIN_SIZE=1
+DATABASE_POOL_MAX_SIZE=4
+WORKSPACE_ROOT=/app/data/oae-workspaces
+```
+
+Use the **direct** (non-pooler) host for the worker URL: leases and
+`FOR UPDATE SKIP LOCKED` want a real session. Pool sizes stay small because
+the database is the smallest Enzonic size; API + background pools share its
+connection budget.
+
+API service (`oae`): add the same `OAE_WORKER_DATABASE_URL`, then set
+`DURABLE_JOBS_ENABLED=true`, `REALTIME_EVENTS_ENABLED=true`, and
+`WORKER_AUTHORIZATION_ENFORCEMENT_ENABLED=true` (build jobs then require an
+approved worker authorization — that is the governance behaviour).
+
+### Activation order
+
+1. Back up the database; run `oae-migrate` once (all migrations applied).
+2. Create the `oae_worker` role (above).
+3. Deploy `oae-background`; verify its Enzonic URL `GET /health` → 200 with
+   `"worker": true, "relay": true`, and logs show
+   `durable_worker_registered` with no loop failures.
+4. Set the API env flags above and redeploy the API; verify
+   `https://oae.nsos.top/health` and `/ready`.
+5. Governance smoke: create tenant + operator/approver principal keys,
+   request a worker authorization, approve with the *other* principal,
+   submit an authorized job, confirm it completes and events replay via
+   `GET /v1/events`. Self-approval must be denied.
+6. Rollback: set `DURABLE_JOBS_ENABLED=false` on the API and redeploy;
+   stop `oae-background`. Queued jobs/outbox rows are preserved.

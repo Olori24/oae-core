@@ -66,6 +66,7 @@ oae-api = "oae.api.app:main"
 oae-migrate = "oae.api.migrations:main"
 oae-worker = "oae.api.durable_worker:main"
 oae-relay = "oae.api.outbox_relay:main"
+oae-background = "oae.api.background:main"
 oae-mcp = "oae.mcp.server:main"
 
 [tool.setuptools.packages.find]

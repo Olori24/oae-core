@@ -228,7 +228,9 @@ class Settings(BaseSettings):
 
     @property
     def database_backend(self) -> str:
-        url = self.resolved_database_url.lower()
+        # Worker/relay-only services may set only OAE_WORKER_DATABASE_URL;
+        # backend detection must not require the API DATABASE_URL there.
+        url = (self.resolved_database_url or self.resolved_worker_database_url).lower()
         if url.startswith(("postgres://", "postgresql://")):
             return "postgres"
         if url.startswith("sqlite:///"):

@@ -253,6 +253,7 @@ def main() -> int:
     parser.add_argument("--poll-seconds", type=float, default=1.0)
     parser.add_argument("--batch-size", type=int, default=settings.outbox_relay_batch_size)
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if not settings.resolved_worker_database_url:
         raise SystemExit("OAE_WORKER_DATABASE_URL is required for the outbox relay.")
     with worker_database_context():

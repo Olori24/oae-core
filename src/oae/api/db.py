@@ -334,13 +334,21 @@ def _get_pool(database_url: str):
 
 
 def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
-    backend = settings.database_backend
     worker_context = _WORKER_DATABASE_CONTEXT.get()
     database_url = (
         settings.resolved_worker_database_url
         if worker_context
         else settings.resolved_database_url
     )
+    # Backend follows the selected URL so a worker-only service (only
+    # OAE_WORKER_DATABASE_URL set) and mixed test setups connect correctly.
+    lowered = database_url.lower()
+    if lowered.startswith(("postgres://", "postgresql://")):
+        backend = "postgres"
+    elif lowered.startswith("sqlite:///"):
+        backend = "sqlite"
+    else:
+        backend = settings.database_backend
     if backend == "postgres":
         try:
             import psycopg
