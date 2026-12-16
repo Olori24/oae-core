@@ -2473,6 +2473,7 @@
   "paths": {
     "/health": {
       "get": {
+        "description": "Liveness only: no DB access, so monitoring is not load.",
         "operationId": "health_health_get",
         "responses": {
           "200": {
@@ -2491,6 +2492,32 @@
           }
         },
         "summary": "Health",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/ready": {
+      "get": {
+        "description": "Readiness: verifies the database answers on a pooled connection.",
+        "operationId": "ready_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Ready Ready Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Ready",
         "tags": [
           "system"
         ]

@@ -231,15 +231,20 @@ POSTGRES_STATEMENTS = (
 
 _POSTGRES_BOOTSTRAP_LOCK = threading.Lock()
 _POSTGRES_BOOTSTRAPPED_URLS: set[str] = set()
+_POOL_LOCK = threading.Lock()
+_POOLS: dict[str, Any] = {}
+_SQLITE_SCHEMA_LOCK = threading.Lock()
+_SQLITE_SCHEMA_DONE: set[str] = set()
 _WORKER_DATABASE_CONTEXT: ContextVar[bool] = ContextVar("oae_worker_database", default=False)
 
 
 class _ConnectionAdapter:
     """Small compatibility layer so existing repository code works on SQLite and Postgres."""
 
-    def __init__(self, connection, backend: str):
+    def __init__(self, connection, backend: str, pool=None):
         self._connection = connection
         self.backend = backend
+        self._pool = pool
 
     def execute(self, query: str, params=()):
         if self.backend == "postgres":
@@ -258,7 +263,10 @@ class _ConnectionAdapter:
         self._connection.rollback()
 
     def close(self):
-        self._connection.close()
+        if self._pool is not None:
+            self._pool.putconn(self._connection)
+        else:
+            self._connection.close()
 
 
 def _migrate_sqlite(adapter: _ConnectionAdapter) -> None:
@@ -305,6 +313,26 @@ def worker_database_context():
         _WORKER_DATABASE_CONTEXT.reset(token)
 
 
+def _get_pool(database_url: str):
+    """Return a process-wide psycopg connection pool for this URL, or None."""
+    with _POOL_LOCK:
+        pool = _POOLS.get(database_url)
+        if pool is not None:
+            return pool
+        try:
+            from psycopg_pool import ConnectionPool
+        except ImportError:
+            return None
+        pool = ConnectionPool(
+            database_url,
+            min_size=settings.database_pool_min_size,
+            max_size=settings.database_pool_max_size,
+            open=True,
+        )
+        _POOLS[database_url] = pool
+        return pool
+
+
 def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
     backend = settings.database_backend
     worker_context = _WORKER_DATABASE_CONTEXT.get()
@@ -320,8 +348,9 @@ def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
             raise RuntimeError("Postgres is configured but psycopg is not installed") from exc
         if not database_url:
             raise RuntimeError("PostgreSQL database URL is not configured for this runtime")
-        connection: Any = psycopg.connect(database_url)
-        adapter = _ConnectionAdapter(connection, "postgres")
+        pool = _get_pool(database_url)
+        connection: Any = pool.getconn() if pool is not None else psycopg.connect(database_url)
+        adapter = _ConnectionAdapter(connection, "postgres", pool=pool)
         if not worker_context:
             _bootstrap_postgres(adapter, database_url)
         if tenant_id:
@@ -332,11 +361,23 @@ def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
         path = settings.sqlite_path
         if path.parent != path.parent.parent:
             path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(path, check_same_thread=False)
+        connection = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
         connection.row_factory = sqlite3.Row
         adapter = _ConnectionAdapter(connection, "sqlite")
-        adapter.executescript(SQLITE_SCHEMA)
-        _migrate_sqlite(adapter)
+        adapter.execute("PRAGMA journal_mode=WAL")
+        adapter.execute("PRAGMA busy_timeout=5000")
+        adapter.execute("PRAGMA synchronous=NORMAL")
+        # Schema setup once per database file per process, not per connect.
+        key = str(path)
+        with _SQLITE_SCHEMA_LOCK:
+            probe = adapter.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenants'"
+            ).fetchone()
+            if key == ":memory:" or key not in _SQLITE_SCHEMA_DONE or probe is None:
+                adapter.executescript(SQLITE_SCHEMA)
+                _migrate_sqlite(adapter)
+                adapter.commit()
+                _SQLITE_SCHEMA_DONE.add(key)
         return adapter
 
     raise RuntimeError(

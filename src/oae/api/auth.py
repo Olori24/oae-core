@@ -14,6 +14,12 @@ from oae.api.db import db
 
 _PBKDF2_ITERATIONS = 310_000
 _HASH_PREFIX = "pbkdf2_sha256"
+_HMAC_PREFIX = "hmac_sha256"
+# Fallback pepper for local/dev only; production sets API_KEY_PEPPER. API keys
+# are 256-bit random tokens, so a fast keyed hash is sufficient and avoids
+# paying password-grade PBKDF2 CPU on every authenticated request.
+_DEV_PEPPER = "oae-dev-api-key-pepper"
+_DUMMY_DIGEST = "0" * 64
 _KEY_PREFIX_LENGTH = 12
 _MAX_API_KEY_LENGTH = 256
 _PRINCIPAL_ROLES = frozenset({"owner", "operator", "approver", "viewer"})
@@ -42,23 +48,30 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _pepper() -> bytes:
+    return (settings.api_key_pepper or _DEV_PEPPER).encode("utf-8")
+
+
 def hash_key(raw: str) -> str:
-    """Hash an API key with a per-key random salt."""
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac(
-        "sha256", raw.encode("utf-8"), salt, _PBKDF2_ITERATIONS
-    )
-    return "$".join(
-        (
-            _HASH_PREFIX,
-            str(_PBKDF2_ITERATIONS),
-            base64.urlsafe_b64encode(salt).decode("ascii").rstrip("="),
-            base64.urlsafe_b64encode(digest).decode("ascii").rstrip("="),
-        )
-    )
+    """Hash a high-entropy API key with HMAC-SHA256 keyed by the pepper."""
+    digest = hmac.new(_pepper(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{_HMAC_PREFIX}${digest}"
+
+
+def _needs_rehash(stored: str) -> bool:
+    return not stored.startswith(f"{_HMAC_PREFIX}$")
+
+
+def _dummy_verify(raw: str) -> None:
+    """Constant-shape work on prefix miss so timing does not reveal prefixes."""
+    digest = hmac.new(_pepper(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+    hmac.compare_digest(digest, _DUMMY_DIGEST)
 
 
 def _verify_hash(raw: str, stored: str) -> bool:
+    if stored.startswith(f"{_HMAC_PREFIX}$"):
+        digest = hmac.new(_pepper(), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(digest, stored.removeprefix(f"{_HMAC_PREFIX}$"))
     parts = stored.split("$", 3)
     if len(parts) == 4 and parts[0] == _HASH_PREFIX:
         try:
@@ -198,14 +211,14 @@ def require_principal(
             role = str(row[4])
             if role not in _PRINCIPAL_ROLES:
                 continue
-            if legacy_rows:
-                # Self-heal the prefix index so later requests (including
-                # unauthenticated ones) stop scanning/PBKDF2-verifying every
-                # legacy key row.
+            if legacy_rows or _needs_rehash(str(row[2])):
+                # Transparent migration: self-heal the prefix index and
+                # rehash legacy PBKDF2/bare-HMAC keys to HMAC-SHA256 so
+                # later requests avoid per-request PBKDF2 CPU.
                 with db() as conn:
                     conn.execute(
-                        "UPDATE api_keys SET key_prefix=? WHERE id=? AND key_prefix IS NULL",
-                        (prefix, str(row[0])),
+                        "UPDATE api_keys SET key_prefix=?, key_hash=? WHERE id=?",
+                        (prefix, hash_key(raw), str(row[0])),
                     )
             return TenantPrincipal(
                 key_id=str(row[0]),
@@ -213,6 +226,7 @@ def require_principal(
                 principal_id=str(row[3]),
                 role=role,
             )
+    _dummy_verify(raw)
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 

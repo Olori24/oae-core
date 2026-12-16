@@ -12,9 +12,9 @@ class Settings(BaseSettings):
     app_env: str = "development"
     database_url: str = ""
     worker_database_url: str = ""
-    # Kept for backward compatibility. New API keys use per-key salted PBKDF2.
+    # Pepper for HMAC-SHA256 API-key hashing; set in production.
     api_key_pepper: str = ""
-    api_control_rate_limit_per_minute: int = 60
+    api_control_rate_limit_per_minute: int = 600
     cors_origins: Annotated[list[str], NoDecode] = ["*"]
     allowed_hosts: Annotated[list[str], NoDecode] = ["*"]
     max_job_seconds: int = 300
@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     workspace_quota_bytes: int = 1024 * 1024 * 1024
     workspace_quota_count: int = 20
     workspace_file_max_bytes: int = 100 * 1024 * 1024
+    database_pool_min_size: int = 2
+    database_pool_max_size: int = 10
     durable_jobs_enabled: bool = False
     worker_authorization_enforcement_enabled: bool = False
     durable_job_lease_seconds: int = 60
@@ -81,7 +83,7 @@ class Settings(BaseSettings):
         if value is None or value == "":
             defaults = {
                 "max_job_seconds": 300,
-                "api_control_rate_limit_per_minute": 60,
+                "api_control_rate_limit_per_minute": 600,
                 "durable_job_lease_seconds": 60,
                 "durable_job_max_attempts": 3,
                 "durable_job_retry_max_seconds": 300,
@@ -142,6 +144,8 @@ class Settings(BaseSettings):
         "workspace_quota_bytes",
         "workspace_quota_count",
         "workspace_file_max_bytes",
+        "database_pool_min_size",
+        "database_pool_max_size",
         "open_weight_model_timeout_seconds",
         "open_weight_model_max_prompt_chars",
         "open_weight_model_max_output_tokens",
@@ -171,6 +175,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_security(self):
+        if self.database_pool_max_size < self.database_pool_min_size:
+            raise ValueError("database_pool_max_size must be >= database_pool_min_size")
         if self.app_env == "production":
             if not self.cors_origins or "*" in self.cors_origins:
                 raise ValueError("Production requires explicit CORS_ORIGINS; wildcard CORS is forbidden.")
