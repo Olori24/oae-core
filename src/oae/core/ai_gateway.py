@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from urllib import request
 from urllib.error import HTTPError, URLError
 
+_MAX_GATEWAY_RESPONSE_BYTES = 1024 * 1024
+
 
 class AIGatewayUnavailable(RuntimeError):
     """Raised when the configured model gateway cannot be reached or is not configured."""
@@ -120,15 +122,23 @@ def generate_engineering_response(
         method="POST",
     )
     try:
-        with request.urlopen(req, timeout=45) as response:
-            body = json.loads(response.read().decode("utf-8"))
+        # Hardcoded HTTPS gateway URL; no caller-controlled scheme/host.
+        with request.urlopen(req, timeout=45) as response:  # nosec B310
+            raw = response.read(_MAX_GATEWAY_RESPONSE_BYTES + 1)
     except (HTTPError, URLError, TimeoutError, ValueError) as exc:
         raise AIGatewayUnavailable("The configured AI model gateway is unavailable.") from exc
+    if len(raw) > _MAX_GATEWAY_RESPONSE_BYTES:
+        raise AIGatewayUnavailable("The AI model gateway response was too large.")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise AIGatewayUnavailable("The configured AI model gateway is unavailable.") from exc
 
-    choices = body.get("choices")
-    if not isinstance(choices, list) or not choices:
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise AIGatewayUnavailable("The AI model returned no response.")
-    content = choices[0].get("message", {}).get("content")
+    message = choices[0].get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
         raise AIGatewayUnavailable("The AI model returned an empty response.")
     return content.strip()

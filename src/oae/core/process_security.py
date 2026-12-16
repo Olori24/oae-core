@@ -43,11 +43,14 @@ _GIT_SUBCOMMANDS = frozenset(
 _DISALLOWED_GIT_ARGUMENTS = frozenset(
     {
         "-c",
+        "--config",
         "--config-env",
         "--exec",
         "--git-dir",
         "--namespace",
         "--receive-pack",
+        "--recurse-submodules",
+        "--template",
         "--upload-pack",
         "--work-tree",
     }
@@ -71,6 +74,9 @@ def resolve_executable(name: str) -> str:
         raise ProcessPolicyError(f"Required executable is unavailable: {name}")
     # Do not resolve symlinks: multicall binaries (git) dispatch on argv[0],
     # and a virtualenv interpreter symlink must keep its venv site-packages.
+    # Do not resolve symlinks: argv[0]-dispatch binaries (git shims,
+    # alternatives, busybox-style multicall tools) break when invoked under
+    # their target's name. shutil.which already returns an absolute path.
     path = Path(resolved).absolute()
     if not path.is_file() or not os.access(path, os.X_OK):
         raise ProcessPolicyError(f"Resolved executable is not runnable: {name}")
@@ -83,7 +89,8 @@ def resolve_workspace_executable(name: str, workspace: str | Path, *, local_only
     if not isinstance(name, str) or not name or Path(name).name != name:
         raise ProcessPolicyError("Executable name must be a simple local command name.")
     root = validate_working_directory(workspace)
-    assert root is not None
+    if root is None:  # pragma: no cover - workspace is a required argument
+        raise ProcessPolicyError("Workspace directory is required.")
     local = root / "node_modules" / ".bin" / name
     if local.is_file() and os.access(local, os.X_OK):
         return str(local.absolute())
@@ -251,6 +258,7 @@ def _validate_command(command: Sequence[str]) -> list[str]:
     executable = Path(tokens[0])
     if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
         raise ProcessPolicyError("Process executable must be an absolute runnable local file.")
+    # Preserve argv[0] (see resolve_executable): no symlink resolution.
     return [str(executable.absolute()), *tokens[1:]]
 
 
@@ -268,6 +276,20 @@ def _validate_git_arguments(arguments: Sequence[str]) -> list[str]:
     if tokens[0] not in _GIT_SUBCOMMANDS:
         raise ProcessPolicyError("Git subcommand is not approved for this execution boundary.")
     for token in tokens[1:]:
-        if token in _DISALLOWED_GIT_ARGUMENTS and not (tokens[0] == "switch" and token == "-c"):
+        if tokens[0] == "switch" and token == "-c":
+            continue
+        # Reject exact, "--option=value" and glued short ("-cname=value") forms;
+        # checking only exact tokens let "--upload-pack=<cmd>" reach git.
+        option = token.split("=", 1)[0]
+        if option in _DISALLOWED_GIT_ARGUMENTS or (
+            token.startswith("-c") and not token.startswith("--") and len(token) > 2
+        ):
             raise ProcessPolicyError("Git command contains a disallowed global execution option.")
+        if (
+            tokens[0] in {"clone", "fetch", "pull", "push", "remote"}
+            and "::" in token
+            and token.split("::", 1)[0].isalpha()
+        ):
+            # Git "ext::" and other custom transports execute arbitrary commands.
+            raise ProcessPolicyError("Git command contains a disallowed transport.")
     return tokens

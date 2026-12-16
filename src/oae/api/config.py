@@ -121,6 +121,54 @@ class Settings(BaseSettings):
             return [item.strip() for item in value.strip("[]").split(",") if item.strip()]
         raise TypeError("Expected a list or string")
 
+    @field_validator("app_env", mode="after")
+    @classmethod
+    def normalize_app_env(cls, value: str) -> str:
+        # "Production"/" production " must not bypass the production checks.
+        return value.strip().lower() or "development"
+
+    @field_validator(
+        "max_job_seconds",
+        "durable_job_lease_seconds",
+        "durable_job_max_attempts",
+        "durable_job_retry_max_seconds",
+        "outbox_relay_lease_seconds",
+        "outbox_relay_batch_size",
+        "outbox_relay_retry_max_seconds",
+        "sse_heartbeat_seconds",
+        "sse_max_connection_seconds",
+        "sse_replay_limit",
+        "workspace_retention_days",
+        "workspace_quota_bytes",
+        "workspace_quota_count",
+        "workspace_file_max_bytes",
+        "open_weight_model_timeout_seconds",
+        "open_weight_model_max_prompt_chars",
+        "open_weight_model_max_output_tokens",
+        "open_weight_model_max_response_chars",
+        mode="after",
+    )
+    @classmethod
+    def require_positive(cls, value: int, info) -> int:
+        if value < 1:
+            raise ValueError(f"{info.field_name} must be positive")
+        return value
+
+    @field_validator("api_control_rate_limit_per_minute", mode="after")
+    @classmethod
+    def require_non_negative_rate_limit(cls, value: int) -> int:
+        # 0 intentionally disables the limiter; negative is a config error.
+        if value < 0:
+            raise ValueError("api_control_rate_limit_per_minute must not be negative")
+        return value
+
+    @field_validator("sse_poll_seconds", mode="after")
+    @classmethod
+    def require_positive_poll(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("sse_poll_seconds must be positive")
+        return value
+
     @model_validator(mode="after")
     def validate_production_security(self):
         if self.app_env == "production":

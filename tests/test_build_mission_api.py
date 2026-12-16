@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from oae.api.app import app
 
 
+@pytest.mark.postgres_integration
 def test_build_mission_is_exposed_as_real_saas_operation(tmp_path, monkeypatch):
     import oae.api.auth as auth
     import oae.api.db as database
