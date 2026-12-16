@@ -53,8 +53,11 @@ def list_history(q: str | None = Query(default=None,max_length=300), include_arc
         if not include_archived:
             sql += " AND s.archived_at IS NULL"
         if q:
-            sql += " AND (lower(c.title) LIKE ? OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND lower(m.content) LIKE ?))"
-            params.extend(["%"+q.lower()+"%","%"+q.lower()+"%"])
+            # Escape LIKE wildcards so "%"/"_" search literally instead of
+            # matching every conversation in the tenant.
+            escaped = q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            sql += " AND (lower(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND lower(m.content) LIKE ? ESCAPE '\\'))"
+            params.extend(["%"+escaped+"%","%"+escaped+"%"])
         sql += " ORDER BY c.updated_at DESC LIMIT ?"
         params.append(limit)
         rows=conn.execute(sql,tuple(params)).fetchall()

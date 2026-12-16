@@ -1,6 +1,8 @@
 """Authenticated durable worker tick endpoint for serverless deployment."""
 from __future__ import annotations
 
+import hmac
+import logging
 import os
 from uuid import uuid4
 
@@ -12,10 +14,13 @@ from oae.api.job_runner import JobRunner
 router = APIRouter(prefix="/v1/worker", tags=["worker"])
 
 
+logger = logging.getLogger("oae.api.worker")
+
+
 def _authorized(authorization: str | None, cron_secret: str | None) -> bool:
     if not cron_secret or not authorization:
         return False
-    return authorization == f"Bearer {cron_secret}"
+    return hmac.compare_digest(authorization, f"Bearer {cron_secret}")
 
 
 @router.post("/tick")
@@ -37,6 +42,13 @@ def worker_tick(authorization: str | None = Header(default=None)) -> dict:
         lease = repository.claim_next(worker_id)
         if lease is None:
             break
-        JobRunner().run_lease(lease)
+        try:
+            JobRunner().run_lease(lease)
+        except Exception:  # noqa: BLE001 - one bad lease must not abort the tick
+            # run_lease records the durable failure; keep draining other leases
+            # and report the failure instead of always returning failed=0.
+            logger.exception("worker_tick_lease_failed")
+            failed += 1
+            continue
         processed += 1
     return {"status": "ok", "worker_id": worker_id, "processed": processed, "failed": failed}

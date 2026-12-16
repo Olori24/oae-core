@@ -6,7 +6,7 @@ def test_ai_gateway_adds_requested_language(monkeypatch):
     captured = {}
 
     class FakeResponse:
-        def read(self):
+        def read(self, size=-1):
             return b'{"choices":[{"message":{"content":"Ciao"}}]}'
 
         def __enter__(self):

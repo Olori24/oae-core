@@ -55,7 +55,9 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    # DELETE is a real API method (projects/memory/history); omitting it made
+    # every cross-origin browser DELETE fail CORS preflight.
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
@@ -117,18 +119,25 @@ app.include_router(worker_router)
 
 
 _FRONTEND = Path(__file__).resolve().parents[3] / "frontend" / "index.html"
-app.mount("/assets", StaticFiles(directory=_FRONTEND.parent), name="frontend-assets")
+# The frontend bundle is not part of the installed Python package; mounting a
+# missing directory raises at import time and takes the whole API down.
+if _FRONTEND.parent.is_dir():
+    app.mount("/assets", StaticFiles(directory=_FRONTEND.parent), name="frontend-assets")
 
 
 @app.get("/manifest.webmanifest", include_in_schema=False)
 def manifest_file():
     path = _FRONTEND.parent / "manifest.webmanifest"
+    if not path.is_file():
+        return JSONResponse(status_code=503, content={"detail": "Frontend bundle unavailable."})
     return FileResponse(path, media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/sw.js", include_in_schema=False)
 def service_worker_file():
     path = _FRONTEND.parent / "sw.js"
+    if not path.is_file():
+        return JSONResponse(status_code=503, content={"detail": "Frontend bundle unavailable."})
     return FileResponse(path, media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 

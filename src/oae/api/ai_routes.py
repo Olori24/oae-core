@@ -5,6 +5,7 @@ governed engineering pipeline and requires the existing authorization gates.
 """
 from __future__ import annotations
 
+import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -43,6 +44,17 @@ def ai_respond(
     principal: TenantPrincipal = Depends(require_principal),
 ):
     require_requester_principal(principal)
+    if data.model:
+        # Tenants must not pick arbitrary (e.g. far pricier) gateway models on
+        # the operator's API key. Operators extend this via OAE_AI_ALLOWED_MODELS.
+        allowed = {
+            item.strip()
+            for item in os.getenv("OAE_AI_ALLOWED_MODELS", "").split(",")
+            if item.strip()
+        }
+        allowed.add(os.getenv("OAE_AI_MODEL", "alibaba/qwen3-coder-next"))
+        if data.model not in allowed:
+            raise HTTPException(status_code=422, detail="Model is not allowed.")
     try:
         response = generate_engineering_response(
             messages=[message.model_dump() for message in data.messages],

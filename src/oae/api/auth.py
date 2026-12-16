@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import Header, HTTPException, status
+from fastapi import HTTPException, Security, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from oae.api.config import settings
 from oae.api.db import db
@@ -65,6 +66,10 @@ def _verify_hash(raw: str, stored: str) -> bool:
             salt = base64.urlsafe_b64decode(parts[2] + "===")
             expected = base64.urlsafe_b64decode(parts[3] + "===")
         except (TypeError, ValueError):
+            return False
+        # Bound work from a stored hash so a corrupt/tampered row cannot turn
+        # every unauthenticated request into unbounded PBKDF2 CPU burn.
+        if not 1 <= iterations <= 2_000_000 or not 8 <= len(salt) <= 64 or len(expected) != 32:
             return False
         actual = hashlib.pbkdf2_hmac(
             "sha256", raw.encode("utf-8"), salt, iterations
@@ -143,7 +148,22 @@ def revoke_principal_api_key(*, tenant_id: str, key_id: str) -> bool:
     return changed == 1
 
 
-def require_principal(authorization: str | None = Header(default=None)) -> TenantPrincipal:
+# Declared as a security scheme so OpenAPI consumers (and API-key UIs) can
+# discover how to authenticate; auto_error=False keeps our 401 contract.
+_bearer_scheme = HTTPBearer(auto_error=False, description="OAE tenant API key")
+
+
+def require_principal(
+    credentials: HTTPAuthorizationCredentials | str | None = Security(_bearer_scheme),
+) -> TenantPrincipal:
+    if isinstance(credentials, HTTPAuthorizationCredentials):
+        authorization = (
+            f"{credentials.scheme} {credentials.credentials}"
+            if credentials.scheme.lower() == "bearer"
+            else None
+        )
+    else:
+        authorization = credentials
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -163,7 +183,9 @@ def require_principal(authorization: str | None = Header(default=None)) -> Tenan
             (prefix,),
         ).fetchall()
         # Existing keys created before prefix indexing remain valid during migration.
+        legacy_rows = False
         if not rows:
+            legacy_rows = True
             rows = conn.execute(
                 """
                 SELECT id,tenant_id,key_hash,COALESCE(principal_id,id),COALESCE(principal_role,'owner')
@@ -175,7 +197,16 @@ def require_principal(authorization: str | None = Header(default=None)) -> Tenan
         if _verify_hash(raw, str(row[2])):
             role = str(row[4])
             if role not in _PRINCIPAL_ROLES:
-                break
+                continue
+            if legacy_rows:
+                # Self-heal the prefix index so later requests (including
+                # unauthenticated ones) stop scanning/PBKDF2-verifying every
+                # legacy key row.
+                with db() as conn:
+                    conn.execute(
+                        "UPDATE api_keys SET key_prefix=? WHERE id=? AND key_prefix IS NULL",
+                        (prefix, str(row[0])),
+                    )
             return TenantPrincipal(
                 key_id=str(row[0]),
                 tenant_id=str(row[1]),
@@ -185,8 +216,10 @@ def require_principal(authorization: str | None = Header(default=None)) -> Tenan
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 
-def require_tenant(authorization: str | None = Header(default=None)) -> str:
-    return require_principal(authorization).tenant_id
+def require_tenant(
+    credentials: HTTPAuthorizationCredentials | str | None = Security(_bearer_scheme),
+) -> str:
+    return require_principal(credentials).tenant_id
 
 
 def require_requester_principal(principal: TenantPrincipal) -> TenantPrincipal:
