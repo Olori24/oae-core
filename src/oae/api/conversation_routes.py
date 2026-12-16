@@ -25,7 +25,7 @@ from oae.api.config import settings
 from oae.api.db import db
 from oae.api.durable_jobs import DurableJobRepository
 from oae.api.job_runner import JobRunner
-from oae.api.worker_authorizations import WorkerAuthorizationRepository
+from oae.api.worker_authorizations import WorkerAuthorizationError, WorkerAuthorizationRepository
 from oae.api.workspace_manager import WorkspaceManager
 from oae.core.engineering_planner import build_engineering_plan
 
@@ -401,27 +401,60 @@ def get_execution_authorization(conversation_id: str, principal: TenantPrincipal
                               "decided_at": record.decided_at.isoformat() if record.decided_at else None}}
 
 
+def _decide_execution_authorization(
+    conversation_id: str,
+    authorization_id: str,
+    principal: TenantPrincipal,
+    *,
+    decision: str,
+):
+    principal = require_approver_principal(principal)
+    current = _get(conversation_id, principal.tenant_id)
+    repository = WorkerAuthorizationRepository()
+    try:
+        record = repository.get(
+            tenant_id=principal.tenant_id, authorization_id=authorization_id
+        )
+    except WorkerAuthorizationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not record or record.scope.get("conversation_id") != conversation_id:
+        raise HTTPException(status_code=404, detail="Authorization not found for this conversation.")
+    if record.scope.get("workspace_id") != str(current.get("workspace_id")):
+        raise HTTPException(status_code=403, detail="Authorization scope does not match this workspace.")
+    decide = repository.approve if decision == "approved" else repository.reject
+    try:
+        decide(
+            tenant_id=principal.tenant_id, authorization_id=authorization_id,
+            approver=principal.principal_id, approver_role=principal.role,
+            decision_reason_redacted=(
+                f"{decision.capitalize()} from OAE engineering control surface."
+            ),
+        )
+    except WorkerAuthorizationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"authorization_id": authorization_id, "status": decision}
+
+
 @router.post("/{conversation_id}/authorization/{authorization_id}/approve")
 def approve_execution_authorization(
     conversation_id: str,
     authorization_id: str,
     principal: TenantPrincipal = Depends(require_principal),
 ):
-    principal = require_approver_principal(principal)
-    current = _get(conversation_id, principal.tenant_id)
-    record = WorkerAuthorizationRepository().get(
-        tenant_id=principal.tenant_id, authorization_id=authorization_id
+    return _decide_execution_authorization(
+        conversation_id, authorization_id, principal, decision="approved"
     )
-    if not record or record.scope.get("conversation_id") != conversation_id:
-        raise HTTPException(status_code=404, detail="Authorization not found for this conversation.")
-    if record.scope.get("workspace_id") != str(current.get("workspace_id")):
-        raise HTTPException(status_code=403, detail="Authorization scope does not match this workspace.")
-    WorkerAuthorizationRepository().approve(
-        tenant_id=principal.tenant_id, authorization_id=authorization_id,
-        approver=principal.principal_id, approver_role=principal.role,
-        decision_reason_redacted="Approved from OAE engineering control surface.",
+
+
+@router.post("/{conversation_id}/authorization/{authorization_id}/reject")
+def reject_execution_authorization(
+    conversation_id: str,
+    authorization_id: str,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    return _decide_execution_authorization(
+        conversation_id, authorization_id, principal, decision="rejected"
     )
-    return {"authorization_id": authorization_id, "status": "approved"}
 
 
 @router.get("/{conversation_id}/runs/{run_id}")

@@ -72,6 +72,8 @@ def resolve_executable(name: str) -> str:
     resolved = shutil.which(name)
     if resolved is None:
         raise ProcessPolicyError(f"Required executable is unavailable: {name}")
+    # Do not resolve symlinks: multicall binaries (git) dispatch on argv[0],
+    # and a virtualenv interpreter symlink must keep its venv site-packages.
     # Do not resolve symlinks: argv[0]-dispatch binaries (git shims,
     # alternatives, busybox-style multicall tools) break when invoked under
     # their target's name. shutil.which already returns an absolute path.
@@ -257,7 +259,7 @@ def _validate_command(command: Sequence[str]) -> list[str]:
     if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
         raise ProcessPolicyError("Process executable must be an absolute runnable local file.")
     # Preserve argv[0] (see resolve_executable): no symlink resolution.
-    return [str(executable), *tokens[1:]]
+    return [str(executable.absolute()), *tokens[1:]]
 
 
 def _validate_tokens(command: Sequence[str]) -> list[str]:

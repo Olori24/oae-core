@@ -56,6 +56,9 @@ def run_governed_command(name: str, *, workspace: str | Path) -> dict:
     if not root.is_dir():
         raise CommandExecutionError("Workspace does not exist.")
     if spec.executable == "python":
+        # The running interpreter is authoritative; `python` may not exist
+        # on PATH (python3-only hosts) and must not be resolved through
+        # symlinks, which would drop virtualenv site-packages.
         # Use the running interpreter directly; many hosts only provide
         # "python3" on PATH, so resolving "python" first needlessly fails.
         import sys
