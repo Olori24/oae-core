@@ -21,7 +21,7 @@ def test_production_environment_template_enables_durable_event_delivery_without_
     environment = (ROOT / ".env.production.example").read_text(encoding="utf-8")
 
     required = (
-        "API_DOMAIN=api.example.com",
+        "API_DOMAIN=oae.nsos.top",
         "POSTGRES_DB=oae",
         "POSTGRES_USER=oae",
         "POSTGRES_PASSWORD=",

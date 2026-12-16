@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -118,7 +119,28 @@ app.include_router(product_router)
 app.include_router(worker_router)
 
 
-_FRONTEND = Path(__file__).resolve().parents[3] / "frontend" / "index.html"
+def _frontend_index() -> Path:
+    """Locate the bundled frontend across repo, Docker, and wheel installs.
+
+    ``OAE_FRONTEND_DIR`` wins when set (the Docker image sets it to
+    ``/app/frontend``). Otherwise fall back to the repository layout
+    (``<root>/frontend`` next to ``src/``) and then the working directory,
+    so a non-editable install never crashes at import time just because
+    the frontend bundle is absent.
+    """
+    configured = os.getenv("OAE_FRONTEND_DIR", "").strip()
+    candidates = []
+    if configured:
+        candidates.append(Path(configured) / "index.html")
+    candidates.append(Path(__file__).resolve().parents[3] / "frontend" / "index.html")
+    candidates.append(Path.cwd() / "frontend" / "index.html")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+_FRONTEND = _frontend_index()
 # The frontend bundle is not part of the installed Python package; mounting a
 # missing directory raises at import time and takes the whole API down.
 if _FRONTEND.parent.is_dir():
@@ -150,3 +172,23 @@ def landing_page():
             status_code=503,
         )
     return HTMLResponse(_FRONTEND.read_text(encoding="utf-8"))
+
+
+def main() -> None:
+    """Console entry point for ``oae-api``.
+
+    Binds ``0.0.0.0:$PORT`` (default 8000) so platforms that inject a
+    port — Enzonic, Render, Fly, Cloud Run — work without a custom
+    start command. ``HOST`` overrides the bind address.
+    """
+    import uvicorn
+
+    uvicorn.run(
+        "oae.api.app:app",
+        host=os.getenv("HOST", "0.0.0.0"),
+        port=int(os.getenv("PORT", "8000")),
+    )
+
+
+if __name__ == "__main__":
+    main()

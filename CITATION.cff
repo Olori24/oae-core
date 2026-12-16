@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use OAE in your work, please cite it as below."
+title: "OAE — Open Autonomous Engineer"
+abstract: >-
+  Governed engineering control plane for AI-assisted software teams:
+  repository context, mission planning, explicit authorization, durable
+  execution, verification, and preserved evidence.
+type: software
+version: 0.6.0
+date-released: "2026-12-16"
+license: Apache-2.0
+repository-code: "https://github.com/Olori24/oae-core"
+url: "https://github.com/Olori24/oae-core"
+authors:
+  - family-names: Akande
+    given-names: Bolaji Waliu
+keywords:
+  - ai-agents
+  - autonomous-engineering
+  - engineering-governance
+  - fastapi

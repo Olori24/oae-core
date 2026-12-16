@@ -1,13 +1,40 @@
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "oae-core"
 version = "0.6.0"
-description = "Open Autonomous Engineer"
+description = "Open Autonomous Engineer — governed engineering control plane for AI-assisted software teams"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Bolaji Waliu Akande" },
+]
+keywords = [
+    "ai-agents",
+    "autonomous-engineering",
+    "developer-tools",
+    "engineering-governance",
+    "fastapi",
+    "llm",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
 dependencies = [
     "fastapi>=0.141,<1",
     "uvicorn[standard]>=0.34,<1",
@@ -28,8 +55,14 @@ dev = [
     "pip-tools>=7.4,<8",
 ]
 
+[project.urls]
+Homepage = "https://github.com/Olori24/oae-core"
+Repository = "https://github.com/Olori24/oae-core"
+Issues = "https://github.com/Olori24/oae-core/issues"
+Changelog = "https://github.com/Olori24/oae-core/blob/main/CHANGELOG.md"
+
 [project.scripts]
-oae-api = "oae.api.app:app"
+oae-api = "oae.api.app:main"
 oae-migrate = "oae.api.migrations:main"
 oae-worker = "oae.api.durable_worker:main"
 oae-relay = "oae.api.outbox_relay:main"
@@ -46,16 +79,25 @@ markers = [
     "postgres_integration: requires OAE_POSTGRES_TEST_URL and applies tracked migrations to an isolated schema",
 ]
 
+# Single source of truth for lint/type configuration. Do not re-add
+# ruff.toml or mypy.ini: both tools prefer those files over pyproject.toml,
+# which previously let the two copies drift apart.
 [tool.ruff]
+target-version = "py311"
 line-length = 100
+extend-exclude = ["sandbox", "workspace"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.mypy]
-python_version = "3.12"
-ignore_missing_imports = true
+python_version = "3.11"
+mypy_path = "src"
+explicit_package_bases = true
 check_untyped_defs = true
+ignore_missing_imports = true
+no_implicit_optional = true
+warn_redundant_casts = true
 warn_unused_ignores = true
 
 [tool.vercel]
