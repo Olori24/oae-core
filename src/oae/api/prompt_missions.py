@@ -493,7 +493,7 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
             tenant_id=mission["tenant_id"], name=name, description=description
         )
         mission["workspace_id"] = record.id
-        build_evidence = {
+        build_evidence: dict[str, Any] = {
             "workspace_id": record.id,
             "workspace_record": "postgres",
             "workspace_persistent": generation.get("workspace_persistent"),
@@ -608,7 +608,7 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
                 (mission["workspace_id"], mission["tenant_id"]),
             ).fetchone()
             workspace_state = str(row[0]) if row else None
-    checks = [
+    checks: list[dict[str, Any]] = [
         {
             "id": "generation_verified",
             "passed": generation.get("verified") is True,
