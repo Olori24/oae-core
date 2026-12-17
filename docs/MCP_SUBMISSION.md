@@ -134,7 +134,7 @@ Run in order; expected behaviour is the pass criterion.
 ## Pre-submission checklist
 
 - [ ] Endpoint live over HTTPS with `PUBLIC_BASE_URL` set; `tools/list`
-      returns 15 tools; unauthenticated `POST /mcp` returns 401 +
+      returns 17 tools; unauthenticated `POST /mcp` returns 401 +
       `resource_metadata` challenge.
 - [ ] Reviewer tenant + viewer/operator/approver keys provisioned
       out-of-band; prompts 1–7 pass on the target surface.

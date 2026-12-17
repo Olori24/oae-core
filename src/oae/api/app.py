@@ -23,6 +23,7 @@ from oae.api.observability import configure_error_tracking
 from oae.api.product_routes import router as product_router
 from oae.api.prompt_missions import router as prompt_mission_router
 from oae.api.routes import router
+from oae.api.tool_connections import router as tool_connection_router
 from oae.api.worker_routes import router as worker_router
 
 
@@ -137,6 +138,7 @@ app.include_router(product_router)
 app.include_router(prompt_mission_router)
 app.include_router(worker_router)
 app.include_router(mcp_router)
+app.include_router(tool_connection_router)
 
 
 def _frontend_index() -> Path:

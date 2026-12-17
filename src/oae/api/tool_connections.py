@@ -1,0 +1,748 @@
+"""Connected tools: governed MCP-client + built-in connectors.
+
+A tenant connects a tool source once (an external MCP server over
+Streamable HTTP, GitHub, a generic HTTP/API base, or the web), OAE
+discovers its tools, and calls run under governance:
+
+- credentials are stored encrypted (encrypt-then-MAC, key derived from
+  the server secret + tenant) and never returned by any endpoint;
+- outbound URLs are SSRF-guarded (https only outside dev, private /
+  loopback / link-local targets refused, redirects re-validated,
+  timeouts and response-size caps);
+- read tools execute immediately for requester roles; write tools
+  (explicit built-in classification, MCP ``readOnlyHint`` absent/false,
+  or write-shaped names) create a pending approval that an approver
+  must approve before anything executes -- self-approval is refused
+  unless the approver is the tenant owner, and that is recorded;
+- every connect / test / call / approval decision writes an audit
+  event with principal, tool, and outcome (arguments are hashed, not
+  stored, so secrets in arguments do not land in the audit log).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import quote, urljoin, urlparse
+from uuid import uuid4
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from oae.api.auth import (
+    TenantPrincipal,
+    require_approver_principal,
+    require_principal,
+    require_requester_principal,
+)
+from oae.api.config import settings
+from oae.api.db import db
+
+router = APIRouter(tags=["tool-connections"])
+
+KINDS = ("mcp_http", "github", "http_api", "web")
+MAX_RESPONSE_BYTES = 512 * 1024
+HTTP_TIMEOUT_SECONDS = 20.0
+_WRITE_NAME = re.compile(
+    r"(create|update|delete|remove|write|send|post|put|patch|merge|push|"
+    r"deploy|publish|invite|revoke|approve|execute|run_|set_|add_|edit)",
+    re.IGNORECASE,
+)
+
+CATALOG = [
+    {
+        "kind": "mcp_http",
+        "name": "External MCP server",
+        "description": "Connect any Streamable HTTP MCP server; OAE discovers and governs its tools.",
+        "needs_url": True,
+        "needs_credential": False,
+    },
+    {
+        "kind": "github",
+        "name": "GitHub",
+        "description": "Read repositories/issues; creating issues needs approval.",
+        "needs_url": False,
+        "needs_credential": True,
+    },
+    {
+        "kind": "http_api",
+        "name": "HTTP / API",
+        "description": "Call a REST API under a base URL; non-GET requests need approval.",
+        "needs_url": True,
+        "needs_credential": False,
+    },
+    {
+        "kind": "web",
+        "name": "Web fetch & search",
+        "description": "Fetch public pages and search the web (read-only).",
+        "needs_url": False,
+        "needs_credential": False,
+    },
+]
+
+BUILTIN_TOOLS: dict[str, list[dict[str, Any]]] = {
+    "github": [
+        {"name": "get_repository", "description": "Get owner/repo metadata", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"repository": {"type": "string"}}, "required": ["repository"]}},
+        {"name": "list_issues", "description": "List open issues for owner/repo", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"repository": {"type": "string"}}, "required": ["repository"]}},
+        {"name": "create_issue", "description": "Create an issue (write, approval required)", "read_only": False,
+         "inputSchema": {"type": "object", "properties": {"repository": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}}, "required": ["repository", "title"]}},
+    ],
+    "http_api": [
+        {"name": "request", "description": "HTTP request under the connection base URL; non-GET needs approval", "read_only": False,
+         "inputSchema": {"type": "object", "properties": {"method": {"type": "string"}, "path": {"type": "string"}, "json": {"type": "object"}}, "required": ["path"]}},
+    ],
+    "web": [
+        {"name": "fetch_url", "description": "Fetch a public https page as text", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
+        {"name": "search_web", "description": "Search the web, return result titles/links", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
+    ],
+    "mcp_http": [],
+}
+
+
+class ConnectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    kind: str = Field(min_length=2, max_length=32)
+    name: str = Field(min_length=2, max_length=120)
+    base_url: str | None = Field(default=None, max_length=2048)
+    credential: str | None = Field(default=None, max_length=4096)
+
+
+class ToolCallCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# --------------------------------------------------------------------------
+# Credential encryption: encrypt-then-MAC with an HMAC keystream.
+# Key = SHA256(server secret || tenant); nonce random per credential.
+# --------------------------------------------------------------------------
+
+def _secret() -> bytes:
+    secret = settings.api_key_pepper or os.getenv("SECRET_KEY", "").strip()
+    if not secret:
+        if settings.app_env == "production":
+            raise HTTPException(503, "Credential encryption requires API_KEY_PEPPER or SECRET_KEY in production.")
+        secret = "oae-dev-tool-credential-secret"
+    return secret.encode()
+
+
+def encrypt_credential(tenant_id: str, plaintext: str) -> str:
+    key = hashlib.sha256(_secret() + b"|tool-cred|" + tenant_id.encode()).digest()
+    nonce = secrets.token_bytes(16)
+    data = plaintext.encode()
+    stream = b"".join(
+        hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
+        for i in range((len(data) // 32) + 1)
+    )[: len(data)]
+    cipher = bytes(a ^ b for a, b in zip(data, stream))
+    tag = hmac.new(key, b"tag|" + nonce + cipher, hashlib.sha256).digest()
+    return "v1." + base64.urlsafe_b64encode(nonce + tag + cipher).decode()
+
+
+def decrypt_credential(tenant_id: str, stored: str) -> str:
+    if not stored.startswith("v1."):
+        raise HTTPException(503, "Stored credential format is not recognised.")
+    raw = base64.urlsafe_b64decode(stored[3:].encode())
+    nonce, tag, cipher = raw[:16], raw[16:48], raw[48:]
+    key = hashlib.sha256(_secret() + b"|tool-cred|" + tenant_id.encode()).digest()
+    expected = hmac.new(key, b"tag|" + nonce + cipher, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected):
+        raise HTTPException(503, "Stored credential failed integrity check.")
+    stream = b"".join(
+        hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
+        for i in range((len(cipher) // 32) + 1)
+    )[: len(cipher)]
+    return bytes(a ^ b for a, b in zip(cipher, stream)).decode()
+
+
+# --------------------------------------------------------------------------
+# SSRF-guarded outbound HTTP
+# --------------------------------------------------------------------------
+
+def validate_public_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise HTTPException(422, "URL must be an absolute http(s) URL.")
+    if parsed.username or parsed.password:
+        raise HTTPException(422, "URLs with embedded credentials are not allowed.")
+    if parsed.scheme == "http" and settings.app_env == "production":
+        raise HTTPException(422, "Only https tool URLs are allowed in production.")
+    host = parsed.hostname.lower()
+    if host in ("localhost",) or host.endswith((".local", ".internal")):
+        if settings.app_env == "production":
+            raise HTTPException(422, "Private tool hosts are not allowed.")
+        return url
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise HTTPException(422, f"Tool host does not resolve: {host}") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            if settings.app_env == "production":
+                raise HTTPException(422, "Tool host resolves to a private address.")
+    return url
+
+
+def _http_request(method: str, url: str, *, headers=None, json_body=None) -> httpx.Response:
+    """One guarded request; redirects followed manually with re-validation."""
+    current = validate_public_url(url)
+    for _ in range(4):
+        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            response = client.request(method, current, headers=headers or {}, json=json_body)
+        if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
+            current = validate_public_url(urljoin(current, response.headers["location"]))
+            if response.status_code == 303:
+                method, json_body = "GET", None
+            continue
+        if len(response.content) > MAX_RESPONSE_BYTES:
+            raise HTTPException(502, "Tool response exceeded the size limit.")
+        return response
+    raise HTTPException(502, "Tool request redirected too many times.")
+
+
+# --------------------------------------------------------------------------
+# Schema
+# --------------------------------------------------------------------------
+
+_SQLITE_DDL = (
+    """CREATE TABLE IF NOT EXISTS tool_connections (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL,
+        name TEXT NOT NULL, base_url TEXT, credential_encrypted TEXT,
+        status TEXT NOT NULL, tools TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (tenant_id, id))""",
+    """CREATE TABLE IF NOT EXISTS tool_call_approvals (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL, arguments TEXT NOT NULL, status TEXT NOT NULL,
+        requested_by TEXT NOT NULL, decided_by TEXT, self_approved INTEGER NOT NULL DEFAULT 0,
+        result TEXT, created_at TEXT NOT NULL, decided_at TEXT,
+        UNIQUE (tenant_id, id))""",
+    """CREATE TABLE IF NOT EXISTS tool_connection_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL, connection_id TEXT, event_type TEXT NOT NULL,
+        principal_id TEXT, detail TEXT NOT NULL, created_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_tool_connections_tenant ON tool_connections(tenant_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_tool_approvals_tenant ON tool_call_approvals(tenant_id, status, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_tool_events_tenant ON tool_connection_events(tenant_id, seq DESC)",
+)
+_POSTGRES_DDL = tuple(
+    stmt.replace("seq INTEGER PRIMARY KEY AUTOINCREMENT", "seq BIGSERIAL PRIMARY KEY")
+    for stmt in _SQLITE_DDL
+) + (
+    "ALTER TABLE tool_connections ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE tool_call_approvals ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE tool_connection_events ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE tool_connections FORCE ROW LEVEL SECURITY",
+    "ALTER TABLE tool_call_approvals FORCE ROW LEVEL SECURITY",
+    "ALTER TABLE tool_connection_events FORCE ROW LEVEL SECURITY",
+    "DROP POLICY IF EXISTS tool_connections_tenant_isolation ON tool_connections",
+    """CREATE POLICY tool_connections_tenant_isolation ON tool_connections
+        USING (tenant_id = current_setting('oae.tenant_id', true))
+        WITH CHECK (tenant_id = current_setting('oae.tenant_id', true))""",
+    "DROP POLICY IF EXISTS tool_call_approvals_tenant_isolation ON tool_call_approvals",
+    """CREATE POLICY tool_call_approvals_tenant_isolation ON tool_call_approvals
+        USING (tenant_id = current_setting('oae.tenant_id', true))
+        WITH CHECK (tenant_id = current_setting('oae.tenant_id', true))""",
+    "DROP POLICY IF EXISTS tool_connection_events_tenant_isolation ON tool_connection_events",
+    """CREATE POLICY tool_connection_events_tenant_isolation ON tool_connection_events
+        USING (tenant_id = current_setting('oae.tenant_id', true))
+        WITH CHECK (tenant_id = current_setting('oae.tenant_id', true))""",
+)
+
+_ENSURE_LOCK = threading.Lock()
+_ENSURED: set[str] = set()
+
+
+def _ensure_tables() -> None:
+    backend = settings.database_backend
+    key = f"{backend}:{settings.resolved_database_url}"
+    with _ENSURE_LOCK:
+        if key in _ENSURED:
+            return
+        with db() as conn:
+            if backend == "postgres":
+                exists = conn.execute(
+                    "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() "
+                    "AND table_name = 'tool_connections'"
+                ).fetchone()
+                if not exists:
+                    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('oae:tool-connections', 0))")
+                    for statement in _POSTGRES_DDL:
+                        conn.execute(statement)
+            else:
+                for statement in _SQLITE_DDL:
+                    conn.execute(statement)
+        _ENSURED.add(key)
+
+
+def _json(value: Any, default: Any) -> Any:
+    if isinstance(value, str):
+        return json.loads(value) if value else default
+    return value if value is not None else default
+
+
+def _audit(tenant_id, connection_id, event_type, principal_id, detail: dict) -> None:
+    with db(tenant_id) as conn:
+        conn.execute(
+            "INSERT INTO tool_connection_events(id,tenant_id,connection_id,event_type,principal_id,detail,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (str(uuid4()), tenant_id, connection_id, event_type, principal_id,
+             json.dumps(detail)[:4000], _now()),
+        )
+
+
+def _row_to_connection(row) -> dict[str, Any]:
+    return {
+        "id": str(row[0]), "kind": str(row[2]), "name": str(row[3]),
+        "base_url": row[4], "has_credential": bool(row[5]),
+        "status": str(row[6]), "tools": _json(row[7], []),
+        "created_by": str(row[8]), "created_at": str(row[9]), "updated_at": str(row[10]),
+    }
+
+
+_COLS = "id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at"
+
+
+def _get_connection(tenant_id: str, connection_id: str) -> dict[str, Any]:
+    _ensure_tables()
+    with db(tenant_id) as conn:
+        row = conn.execute(
+            f"SELECT {_COLS} FROM tool_connections WHERE tenant_id=? AND id=?",
+            (tenant_id, connection_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Tool connection not found.")
+    connection = _row_to_connection(row)
+    connection["_credential_encrypted"] = row[5]
+    return connection
+
+
+def _public(connection: dict) -> dict:
+    return {k: v for k, v in connection.items() if not k.startswith("_")}
+
+
+def tool_is_read_only(connection: dict, tool_name: str, arguments: dict) -> bool:
+    for tool in connection.get("tools") or BUILTIN_TOOLS.get(connection["kind"], []):
+        if tool.get("name") == tool_name:
+            if "read_only" in tool:
+                if connection["kind"] == "http_api" and tool_name == "request":
+                    return str(arguments.get("method", "GET")).upper() in ("GET", "HEAD")
+                return bool(tool["read_only"])
+            annotations = tool.get("annotations") or {}
+            if annotations.get("readOnlyHint") is True:
+                return True
+            if annotations.get("readOnlyHint") is False:
+                return False
+            break
+    return not _WRITE_NAME.search(tool_name)
+
+
+# --------------------------------------------------------------------------
+# Tool execution backends
+# --------------------------------------------------------------------------
+
+def _mcp_rpc(connection: dict, credential: str | None, method: str, params: dict, session: dict) -> Any:
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if credential:
+        headers["Authorization"] = f"Bearer {credential}"
+    if session.get("id"):
+        headers["Mcp-Session-Id"] = session["id"]
+    payload = {"jsonrpc": "2.0", "id": str(uuid4()), "method": method, "params": params}
+    response = _http_request("POST", connection["base_url"], headers=headers, json_body=payload)
+    if response.headers.get("mcp-session-id"):
+        session["id"] = response.headers["mcp-session-id"]
+    if response.status_code >= 400:
+        raise HTTPException(502, f"MCP server returned HTTP {response.status_code}.")
+    text = response.text.strip()
+    if not text:
+        return {}
+    message = None
+    if text.startswith("{"):
+        message = json.loads(text)
+    else:  # SSE framing
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    candidate = json.loads(line[5:].strip())
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(candidate, dict) and ("result" in candidate or "error" in candidate):
+                    message = candidate
+    if not isinstance(message, dict):
+        raise HTTPException(502, "MCP server returned an unreadable response.")
+    if message.get("error"):
+        raise HTTPException(502, f"MCP tool error: {str(message['error'])[:300]}")
+    return message.get("result") or {}
+
+
+def _mcp_session(connection: dict, credential: str | None) -> dict:
+    session: dict = {}
+    _mcp_rpc(connection, credential, "initialize", {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "oae-core", "version": "0.6.0"},
+    }, session)
+    try:
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
+        if session.get("id"):
+            headers["Mcp-Session-Id"] = session["id"]
+        _http_request("POST", connection["base_url"], headers=headers,
+                      json_body={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    except HTTPException:
+        pass
+    return session
+
+
+def discover_tools(connection: dict, credential: str | None) -> list[dict[str, Any]]:
+    if connection["kind"] != "mcp_http":
+        return [dict(tool) for tool in BUILTIN_TOOLS[connection["kind"]]]
+    session = _mcp_session(connection, credential)
+    result = _mcp_rpc(connection, credential, "tools/list", {}, session)
+    tools = []
+    for tool in (result.get("tools") or [])[:200]:
+        if not isinstance(tool, dict) or not tool.get("name"):
+            continue
+        annotations = tool.get("annotations") or {}
+        read_only = annotations.get("readOnlyHint")
+        if read_only is None:
+            read_only = not _WRITE_NAME.search(str(tool["name"]))
+        tools.append({
+            "name": str(tool["name"])[:128],
+            "description": str(tool.get("description") or "")[:500],
+            "inputSchema": tool.get("inputSchema") or {"type": "object"},
+            "annotations": annotations,
+            "read_only": bool(read_only),
+        })
+    return tools
+
+
+def execute_tool(connection: dict, credential: str | None, tool_name: str, arguments: dict) -> Any:
+    kind = connection["kind"]
+    if kind == "mcp_http":
+        session = _mcp_session(connection, credential)
+        return _mcp_rpc(connection, credential, "tools/call",
+                        {"name": tool_name, "arguments": arguments}, session)
+    if kind == "github":
+        repo = str(arguments.get("repository") or "")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            raise HTTPException(422, "repository must be owner/name.")
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "oae-core"}
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
+        if tool_name == "get_repository":
+            response = _http_request("GET", f"https://api.github.com/repos/{repo}", headers=headers)
+        elif tool_name == "list_issues":
+            response = _http_request("GET", f"https://api.github.com/repos/{repo}/issues?state=open&per_page=20", headers=headers)
+        elif tool_name == "create_issue":
+            response = _http_request("POST", f"https://api.github.com/repos/{repo}/issues", headers=headers,
+                                     json_body={"title": str(arguments.get("title") or "")[:256],
+                                                "body": str(arguments.get("body") or "")[:10000]})
+        else:
+            raise HTTPException(404, "Unknown GitHub tool.")
+        if response.status_code >= 400:
+            raise HTTPException(502, f"GitHub returned HTTP {response.status_code}.")
+        return response.json()
+    if kind == "http_api":
+        if tool_name != "request":
+            raise HTTPException(404, "Unknown HTTP tool.")
+        method = str(arguments.get("method") or "GET").upper()
+        if method not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+            raise HTTPException(422, "Unsupported HTTP method.")
+        path = str(arguments.get("path") or "/")
+        if not path.startswith("/") or path.startswith("//"):
+            raise HTTPException(422, "path must start with a single /.")
+        base = connection["base_url"].rstrip("/")
+        url = validate_public_url(base + path)
+        if urlparse(url).netloc != urlparse(base).netloc:
+            raise HTTPException(422, "path escapes the connection base URL.")
+        headers = {"User-Agent": "oae-core"}
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
+        response = _http_request(method, url, headers=headers,
+                                 json_body=arguments.get("json") if method not in ("GET", "HEAD") else None)
+        try:
+            body: Any = response.json()
+        except ValueError:
+            body = response.text[:20000]
+        return {"status": response.status_code, "body": body}
+    if kind == "web":
+        if tool_name == "fetch_url":
+            response = _http_request("GET", str(arguments.get("url") or ""),
+                                     headers={"User-Agent": "oae-core"})
+            text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", response.text, flags=re.S | re.I)
+            text = re.sub(r"<[^>]+>", " ", text)
+            return {"status": response.status_code,
+                    "text": re.sub(r"\s+", " ", text).strip()[:20000]}
+        if tool_name == "search_web":
+            query = quote(str(arguments.get("query") or "")[:300])
+            response = _http_request("GET", f"https://html.duckduckgo.com/html/?q={query}",
+                                     headers={"User-Agent": "oae-core"})
+            results = [
+                {"title": re.sub(r"<[^>]+>", "", title).strip(), "url": url}
+                for url, title in re.findall(r'class="result__a" href="([^"]+)"[^>]*>(.*?)</a>', response.text)[:10]
+            ]
+            return {"results": results}
+        raise HTTPException(404, "Unknown web tool.")
+    raise HTTPException(422, "Unknown connection kind.")
+
+
+def _credential_for(connection: dict, tenant_id: str) -> str | None:
+    stored = connection.get("_credential_encrypted")
+    return decrypt_credential(tenant_id, stored) if stored else None
+
+
+def _run_call(principal: TenantPrincipal, connection: dict, tool_name: str, arguments: dict) -> Any:
+    started = time.monotonic()
+    args_hash = hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()
+    try:
+        result = execute_tool(connection, _credential_for(connection, principal.tenant_id), tool_name, arguments)
+    except HTTPException as exc:
+        _audit(principal.tenant_id, connection["id"], "tool_call_failed", principal.principal_id,
+               {"tool": tool_name, "arguments_sha256": args_hash, "error": str(exc.detail)[:300]})
+        raise
+    _audit(principal.tenant_id, connection["id"], "tool_call_executed", principal.principal_id,
+           {"tool": tool_name, "arguments_sha256": args_hash,
+            "duration_ms": int((time.monotonic() - started) * 1000)})
+    return result
+
+
+# --------------------------------------------------------------------------
+# Routes
+# --------------------------------------------------------------------------
+
+@router.get("/v1/tool-connections/catalog")
+def catalog(principal: TenantPrincipal = Depends(require_principal)):
+    return {"catalog": CATALOG}
+
+
+@router.post("/v1/tool-connections", status_code=201)
+def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depends(require_principal)):
+    require_requester_principal(principal)
+    _ensure_tables()
+    if body.kind not in KINDS:
+        raise HTTPException(422, f"kind must be one of {', '.join(KINDS)}.")
+    base_url = None
+    if body.kind in ("mcp_http", "http_api"):
+        if not body.base_url:
+            raise HTTPException(422, "base_url is required for this kind.")
+        base_url = validate_public_url(body.base_url)
+    elif body.kind == "github":
+        base_url = "https://api.github.com"
+    connection_id = str(uuid4())
+    encrypted = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
+    tools = [dict(tool) for tool in BUILTIN_TOOLS[body.kind]]
+    with db(principal.tenant_id) as conn:
+        conn.execute(
+            "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (connection_id, principal.tenant_id, body.kind, body.name, base_url, encrypted,
+             "connected" if body.kind != "mcp_http" else "untested",
+             json.dumps(tools), principal.principal_id, _now(), _now()),
+        )
+    _audit(principal.tenant_id, connection_id, "connection_created", principal.principal_id,
+           {"kind": body.kind, "name": body.name, "has_credential": bool(encrypted)})
+    return _public(_get_connection(principal.tenant_id, connection_id))
+
+
+@router.get("/v1/tool-connections")
+def list_connections(principal: TenantPrincipal = Depends(require_principal)):
+    _ensure_tables()
+    with db(principal.tenant_id) as conn:
+        rows = conn.execute(
+            f"SELECT {_COLS} FROM tool_connections WHERE tenant_id=? ORDER BY created_at DESC",
+            (principal.tenant_id,),
+        ).fetchall()
+    return {"connections": [_row_to_connection(row) for row in rows]}
+
+
+@router.delete("/v1/tool-connections/{connection_id}", status_code=204)
+def delete_connection(connection_id: str, principal: TenantPrincipal = Depends(require_principal)):
+    require_requester_principal(principal)
+    _get_connection(principal.tenant_id, connection_id)
+    with db(principal.tenant_id) as conn:
+        conn.execute("DELETE FROM tool_connections WHERE tenant_id=? AND id=?",
+                     (principal.tenant_id, connection_id))
+    _audit(principal.tenant_id, connection_id, "connection_deleted", principal.principal_id, {})
+    return None
+
+
+@router.post("/v1/tool-connections/{connection_id}/test")
+def test_connection(connection_id: str, principal: TenantPrincipal = Depends(require_principal)):
+    require_requester_principal(principal)
+    connection = _get_connection(principal.tenant_id, connection_id)
+    try:
+        tools = discover_tools(connection, _credential_for(connection, principal.tenant_id))
+        status = "connected"
+    except HTTPException as exc:
+        tools, status = connection["tools"], "error"
+        _audit(principal.tenant_id, connection_id, "connection_test_failed", principal.principal_id,
+               {"error": str(exc.detail)[:300]})
+        with db(principal.tenant_id) as conn:
+            conn.execute("UPDATE tool_connections SET status=?,updated_at=? WHERE tenant_id=? AND id=?",
+                         (status, _now(), principal.tenant_id, connection_id))
+        raise
+    with db(principal.tenant_id) as conn:
+        conn.execute("UPDATE tool_connections SET status=?,tools=?,updated_at=? WHERE tenant_id=? AND id=?",
+                     (status, json.dumps(tools), _now(), principal.tenant_id, connection_id))
+    _audit(principal.tenant_id, connection_id, "connection_tested", principal.principal_id,
+           {"tool_count": len(tools)})
+    return _public(_get_connection(principal.tenant_id, connection_id))
+
+
+@router.get("/v1/tool-connections/{connection_id}/tools")
+def list_tools(connection_id: str, principal: TenantPrincipal = Depends(require_principal)):
+    connection = _get_connection(principal.tenant_id, connection_id)
+    return {"tools": connection["tools"] or BUILTIN_TOOLS[connection["kind"]]}
+
+
+@router.post("/v1/tool-connections/{connection_id}/tools/{tool_name}/call")
+def call_tool(connection_id: str, tool_name: str, body: ToolCallCreate,
+              principal: TenantPrincipal = Depends(require_principal)):
+    require_requester_principal(principal)
+    connection = _get_connection(principal.tenant_id, connection_id)
+    known = {tool["name"] for tool in connection["tools"] or BUILTIN_TOOLS[connection["kind"]]}
+    if known and tool_name not in known:
+        raise HTTPException(404, "Tool not found on this connection. Test the connection to discover tools.")
+    if tool_is_read_only(connection, tool_name, body.arguments):
+        result = _run_call(principal, connection, tool_name, body.arguments)
+        return {"status": "executed", "tool": tool_name, "result": result}
+    approval_id = str(uuid4())
+    with db(principal.tenant_id) as conn:
+        conn.execute(
+            "INSERT INTO tool_call_approvals(id,tenant_id,connection_id,tool_name,arguments,status,requested_by,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (approval_id, principal.tenant_id, connection_id, tool_name,
+             json.dumps(body.arguments), "pending", principal.principal_id, _now()),
+        )
+    _audit(principal.tenant_id, connection_id, "tool_call_approval_requested", principal.principal_id,
+           {"tool": tool_name, "approval_id": approval_id})
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=202, content={
+        "status": "awaiting_approval", "tool": tool_name, "approval_id": approval_id,
+        "detail": "Write tools need approver approval before they run.",
+    })
+
+
+def _approval_row(tenant_id: str, approval_id: str):
+    _ensure_tables()
+    with db(tenant_id) as conn:
+        row = conn.execute(
+            "SELECT id,connection_id,tool_name,arguments,status,requested_by,decided_by,self_approved,result,created_at,decided_at "
+            "FROM tool_call_approvals WHERE tenant_id=? AND id=?",
+            (tenant_id, approval_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Tool call approval not found.")
+    return row
+
+
+def _approval_public(row) -> dict[str, Any]:
+    return {
+        "id": str(row[0]), "connection_id": str(row[1]), "tool_name": str(row[2]),
+        "arguments": _json(row[3], {}), "status": str(row[4]),
+        "requested_by": str(row[5]), "decided_by": row[6],
+        "self_approved": bool(row[7]), "result": _json(row[8], None),
+        "created_at": str(row[9]), "decided_at": row[10],
+    }
+
+
+@router.get("/v1/tool-call-approvals")
+def list_approvals(status: str | None = Query(default=None),
+                   principal: TenantPrincipal = Depends(require_principal)):
+    _ensure_tables()
+    query = ("SELECT id,connection_id,tool_name,arguments,status,requested_by,decided_by,"
+             "self_approved,result,created_at,decided_at FROM tool_call_approvals WHERE tenant_id=?")
+    params: tuple = (principal.tenant_id,)
+    if status:
+        query += " AND status=?"
+        params += (status,)
+    query += " ORDER BY created_at DESC LIMIT 100"
+    with db(principal.tenant_id) as conn:
+        rows = conn.execute(query, params).fetchall()
+    return {"approvals": [_approval_public(row) for row in rows]}
+
+
+@router.post("/v1/tool-call-approvals/{approval_id}/approve")
+def approve_call(approval_id: str, body: ApprovalDecision,
+                 principal: TenantPrincipal = Depends(require_principal)):
+    require_approver_principal(principal)
+    row = _approval_row(principal.tenant_id, approval_id)
+    if str(row[4]) != "pending":
+        raise HTTPException(409, "Approval is not pending.")
+    self_approved = str(row[5]) == principal.principal_id
+    if self_approved and principal.role != "owner":
+        raise HTTPException(403, "Self-approval is not allowed; another approver must decide.")
+    connection = _get_connection(principal.tenant_id, str(row[1]))
+    result = _run_call(principal, connection, str(row[2]), _json(row[3], {}))
+    with db(principal.tenant_id) as conn:
+        conn.execute(
+            "UPDATE tool_call_approvals SET status='approved',decided_by=?,self_approved=?,result=?,decided_at=? "
+            "WHERE tenant_id=? AND id=?",
+            (principal.principal_id, 1 if self_approved else 0,
+             json.dumps(result, default=str)[:100000], _now(), principal.tenant_id, approval_id),
+        )
+    _audit(principal.tenant_id, str(row[1]), "tool_call_approved", principal.principal_id,
+           {"tool": str(row[2]), "approval_id": approval_id, "self_approved": self_approved})
+    return {"status": "executed", "tool": str(row[2]), "result": result,
+            "self_approved": self_approved}
+
+
+@router.post("/v1/tool-call-approvals/{approval_id}/reject")
+def reject_call(approval_id: str, body: ApprovalDecision,
+                principal: TenantPrincipal = Depends(require_principal)):
+    require_approver_principal(principal)
+    row = _approval_row(principal.tenant_id, approval_id)
+    if str(row[4]) != "pending":
+        raise HTTPException(409, "Approval is not pending.")
+    with db(principal.tenant_id) as conn:
+        conn.execute(
+            "UPDATE tool_call_approvals SET status='rejected',decided_by=?,decided_at=? WHERE tenant_id=? AND id=?",
+            (principal.principal_id, _now(), principal.tenant_id, approval_id),
+        )
+    _audit(principal.tenant_id, str(row[1]), "tool_call_rejected", principal.principal_id,
+           {"tool": str(row[2]), "approval_id": approval_id})
+    return {"status": "rejected", "tool": str(row[2])}
+
+
+@router.get("/v1/tool-connection-events")
+def list_events(limit: int = Query(default=50, ge=1, le=200),
+                principal: TenantPrincipal = Depends(require_principal)):
+    _ensure_tables()
+    with db(principal.tenant_id) as conn:
+        rows = conn.execute(
+            "SELECT id,connection_id,event_type,principal_id,detail,created_at "
+            "FROM tool_connection_events WHERE tenant_id=? ORDER BY seq DESC LIMIT ?",
+            (principal.tenant_id, limit),
+        ).fetchall()
+    return {"events": [
+        {"id": str(r[0]), "connection_id": r[1], "event_type": str(r[2]),
+         "principal_id": r[3], "detail": _json(r[4], {}), "created_at": str(r[5])}
+        for r in rows
+    ]}

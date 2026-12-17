@@ -3,7 +3,7 @@
   "name": "oae-core",
   "title": "OAE \u00b7 Open Autonomous Engineer",
   "version": "0.6.0",
-  "description": "Governed engineering control plane for AI-assisted software teams: repository analysis, bounded missions, worker authorization, and persisted evidence. Same 15 tools over stdio (thin client of the authenticated OAE HTTP API) and Streamable HTTP (POST /mcp on the API itself); no shell or filesystem access.",
+  "description": "Governed engineering control plane for AI-assisted software teams: repository analysis, bounded missions, worker authorization, and persisted evidence. Same 17 tools over stdio (thin client of the authenticated OAE HTTP API) and Streamable HTTP (POST /mcp on the API itself); no shell or filesystem access.",
   "homepage": "https://github.com/Olori24/oae-core",
   "license": "Apache-2.0",
   "transport": [
@@ -150,6 +150,20 @@
       "description": "Revoke a worker authorization so it can no longer authorize build execution. Requires an approver/owner key.",
       "read_only": false,
       "destructive": true
+    },
+    {
+      "name": "oae_list_connected_tools",
+      "title": "List connected tools",
+      "description": "List connected tool sources and discovered tools; credentials never returned.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_call_connected_tool",
+      "title": "Call a connected tool",
+      "description": "Call a connected tool; writes await human approval.",
+      "read_only": false,
+      "destructive": false
     }
   ],
   "security": {

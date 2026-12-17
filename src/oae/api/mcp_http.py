@@ -1,7 +1,7 @@
 """MCP Streamable HTTP transport for OAE (``POST /mcp``).
 
 This is the remote counterpart of the stdio server in ``oae.mcp.server``:
-the same governed 15-tool surface, the same JSON-RPC lifecycle
+the same governed tool surface, the same JSON-RPC lifecycle
 (``initialize`` / ``notifications/initialized`` / ``ping`` / ``tools/list``
 / ``tools/call``), served statelessly over HTTP so remote MCP clients can
 reach it. Responses are single JSON objects (the Streamable HTTP spec
@@ -44,7 +44,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from oae.api import routes
+from oae.api import routes, tool_connections
 from oae.api.auth import TenantPrincipal, require_principal
 from oae.api.config import settings
 from oae.api.rate_limits import RateLimitExceeded, rate_limiter
@@ -216,6 +216,21 @@ class _InProcessOaeClient:
                 principal=self._principal,
             )
         )
+
+    def list_tool_connections(self) -> Any:
+        return self._call(lambda: tool_connections.list_connections(principal=self._principal))
+
+    def call_connected_tool(self, connection_id: str, tool_name: str, arguments: dict[str, Any]) -> Any:
+        def run():
+            result = tool_connections.call_tool(
+                connection_id, tool_name,
+                tool_connections.ToolCallCreate(arguments=arguments),
+                principal=self._principal,
+            )
+            if hasattr(result, "body"):
+                return json.loads(result.body)
+            return result
+        return self._call(run)
 
     def revoke_authorization(self, authorization_id: str) -> Any:
         return self._call(

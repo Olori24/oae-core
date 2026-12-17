@@ -149,7 +149,7 @@
   }
 
   function activatePanel(name) {
-    const panels = ["overview", "missions", "repositories", "how-it-works", "security"];
+    const panels = ["overview", "missions", "repositories", "tools", "how-it-works", "security"];
     if (!panels.includes(name)) return;
     document.querySelectorAll(".workspace-panel").forEach((panel) => {
       const active = panel.id === `panel-${name}`;

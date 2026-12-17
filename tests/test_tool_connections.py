@@ -1,0 +1,144 @@
+"""Connected tools: MCP client, built-ins, encryption, approval gate, audit."""
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from oae.api import tool_connections as tc
+from oae.api.app import app
+
+
+def _client(tmp_path):
+    import oae.api.db as database
+
+    database.settings.database_url = f"sqlite:///{tmp_path / 'tools.db'}"
+    tc._ENSURED.clear()
+    return TestClient(app)
+
+
+def _tenant(client, name="Tools Tenant"):
+    created = client.post("/v1/tenants", json={"name": name})
+    assert created.status_code == 201
+    return {"Authorization": f"Bearer {created.json()['api_key']}"}
+
+
+class FakeMcpTransport:
+    """In-process external MCP server speaking Streamable HTTP JSON-RPC."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, method, url, *, headers=None, json_body=None):
+        payload = json_body or {}
+        rpc_method = payload.get("method")
+        if rpc_method == "initialize":
+            result = {"protocolVersion": "2025-06-18", "serverInfo": {"name": "fake"}}
+        elif rpc_method == "notifications/initialized":
+            return httpx.Response(202)
+        elif rpc_method == "tools/list":
+            result = {"tools": [
+                {"name": "lookup", "description": "read", "annotations": {"readOnlyHint": True}},
+                {"name": "send_message", "description": "write", "annotations": {"readOnlyHint": False}},
+            ]}
+        elif rpc_method == "tools/call":
+            self.calls.append(payload["params"])
+            result = {"content": [{"type": "text", "text": "done"}], "tool": payload["params"]["name"]}
+        else:
+            result = {}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload.get("id"), "result": result})
+
+
+@pytest.fixture()
+def fake_mcp(monkeypatch):
+    fake = FakeMcpTransport()
+    monkeypatch.setattr(tc, "_http_request", fake)
+    monkeypatch.setattr(tc, "validate_public_url", lambda url: url)
+    return fake
+
+
+def test_mcp_connection_discover_read_and_write_approval(tmp_path, fake_mcp):
+    client = _client(tmp_path)
+    headers = _tenant(client)
+    created = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "mcp_http", "name": "Fake MCP", "base_url": "https://mcp.example.com/mcp",
+        "credential": "secret-token-value",
+    })
+    assert created.status_code == 201, created.text
+    connection = created.json()
+    assert connection["has_credential"] is True
+    assert "secret-token-value" not in created.text
+    assert "credential_encrypted" not in connection
+
+    tested = client.post(f"/v1/tool-connections/{connection['id']}/test", headers=headers)
+    assert tested.status_code == 200, tested.text
+    tools = {tool["name"]: tool for tool in tested.json()["tools"]}
+    assert tools["lookup"]["read_only"] is True
+    assert tools["send_message"]["read_only"] is False
+
+    read = client.post(f"/v1/tool-connections/{connection['id']}/tools/lookup/call",
+                       headers=headers, json={"arguments": {"q": "x"}})
+    assert read.status_code == 200 and read.json()["status"] == "executed"
+
+    write = client.post(f"/v1/tool-connections/{connection['id']}/tools/send_message/call",
+                        headers=headers, json={"arguments": {"text": "hi"}})
+    assert write.status_code == 202, write.text
+    approval_id = write.json()["approval_id"]
+    assert [c["name"] for c in fake_mcp.calls] == ["lookup"]  # write not executed yet
+
+    approved = client.post(f"/v1/tool-call-approvals/{approval_id}/approve",
+                           headers=headers, json={})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "executed"
+    assert approved.json()["self_approved"] is True  # owner, recorded
+    assert [c["name"] for c in fake_mcp.calls] == ["lookup", "send_message"]
+
+    events = client.get("/v1/tool-connection-events", headers=headers).json()["events"]
+    types = {event["event_type"] for event in events}
+    assert {"connection_created", "connection_tested", "tool_call_executed",
+            "tool_call_approval_requested", "tool_call_approved"} <= types
+    assert "secret-token-value" not in str(events)
+
+
+def test_credential_encryption_roundtrip_and_tamper():
+    stored = tc.encrypt_credential("tenant-1", "my-token")
+    assert "my-token" not in stored
+    assert tc.decrypt_credential("tenant-1", stored) == "my-token"
+    with pytest.raises(Exception):
+        tc.decrypt_credential("tenant-2", stored)
+
+
+def test_builtin_web_and_http_write_gate(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    headers = _tenant(client)
+    monkeypatch.setattr(tc, "validate_public_url", lambda url: url)
+    monkeypatch.setattr(tc, "_http_request", lambda method, url, **kw: httpx.Response(
+        200, json={"method": method, "url": url}))
+    created = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "http_api", "name": "API", "base_url": "https://api.example.com"})
+    connection_id = created.json()["id"]
+    get = client.post(f"/v1/tool-connections/{connection_id}/tools/request/call",
+                      headers=headers, json={"arguments": {"method": "GET", "path": "/items"}})
+    assert get.status_code == 200 and get.json()["result"]["body"]["method"] == "GET"
+    post = client.post(f"/v1/tool-connections/{connection_id}/tools/request/call",
+                       headers=headers, json={"arguments": {"method": "POST", "path": "/items", "json": {}}})
+    assert post.status_code == 202
+    rejected = client.post(f"/v1/tool-call-approvals/{post.json()['approval_id']}/reject",
+                           headers=headers, json={})
+    assert rejected.json()["status"] == "rejected"
+
+
+def test_ssrf_and_validation(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    headers = _tenant(client)
+    monkeypatch.setattr(tc.settings, "app_env", "production")
+    bad = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "mcp_http", "name": "Bad", "base_url": "https://127.0.0.1/mcp"})
+    assert bad.status_code == 422
+    bad_kind = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "shell", "name": "Nope"})
+    assert bad_kind.status_code == 422
+    catalog = client.get("/v1/tool-connections/catalog", headers=headers)
+    assert {item["kind"] for item in catalog.json()["catalog"]} == {
+        "mcp_http", "github", "http_api", "web"}
+    unauthenticated = client.get("/v1/tool-connections")
+    assert unauthenticated.status_code == 401
