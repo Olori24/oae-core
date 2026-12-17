@@ -34,3 +34,15 @@ def test_preview_database_override_is_scoped_to_preview_environment(monkeypatch)
 
     monkeypatch.setenv("VERCEL_ENV", "production")
     assert settings.resolved_database_url != "postgresql://preview.example/oae"
+
+
+def test_httpx_is_runtime_dependency_for_vercel():
+    # tool_connections imports httpx at module load; Vercel installs
+    # runtime deps only, so httpx must not be dev-only.
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    deps = tomllib.loads((root / "pyproject.toml").read_text())["project"]["dependencies"]
+    assert any(d.startswith("httpx") for d in deps)
+    assert "httpx" in (root / "requirements.txt").read_text()

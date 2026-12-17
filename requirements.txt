@@ -1,2 +1,4 @@
+# Runtime deps explicit for Vercel Python builder (does not follow nested -r reliably).
+httpx==0.28.1
 # Install the pinned dependency graph used by local development, CI, and Docker.
 -r requirements.lock.txt
