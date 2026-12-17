@@ -2482,6 +2482,26 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/.well-known/oauth-protected-resource": {
+      "get": {
+        "description": "Discovery metadata for the MCP resource.\n\n``authorization_servers`` is intentionally empty until an OAuth\nauthorization server exists; see the module docstring. Publishing a\nserver here before token validation ships would send clients through\na flow whose tokens this API would reject.",
+        "operationId": "oauth_protected_resource__well_known_oauth_protected_resource_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "OAuth protected-resource metadata (RFC 9728)",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "description": "Liveness only: no DB access, so monitoring is not load.",
@@ -2505,6 +2525,26 @@
         "summary": "Health",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/mcp": {
+      "post": {
+        "description": "Stateless Streamable HTTP MCP: one JSON-RPC message per POST.\n\nRequires ``Authorization: Bearer <tenant API key>``. Notifications\nreturn 202 with no body; requests return a single JSON-RPC response.",
+        "operationId": "mcp_endpoint_mcp_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "MCP Streamable HTTP endpoint (JSON-RPC 2.0)",
+        "tags": [
+          "mcp"
         ]
       }
     },

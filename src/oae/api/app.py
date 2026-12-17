@@ -18,6 +18,7 @@ from oae.api.continuity_routes import router as continuity_router
 from oae.api.conversation_routes import router as conversation_router
 from oae.api.engineering_routes import router as engineering_router
 from oae.api.history_routes import router as history_router
+from oae.api.mcp_http import router as mcp_router
 from oae.api.observability import configure_error_tracking
 from oae.api.product_routes import router as product_router
 from oae.api.routes import router
@@ -61,7 +62,12 @@ app.add_middleware(
     # DELETE is a real API method (projects/memory/history); omitting it made
     # every cross-origin browser DELETE fail CORS preflight.
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    allow_headers=[
+        "Authorization", "Content-Type", "X-Request-ID",
+        # MCP Streamable HTTP client headers (browser-based clients).
+        "MCP-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID",
+    ],
+    expose_headers=["Mcp-Session-Id", "WWW-Authenticate", "Retry-After"],
 )
 
 
@@ -91,7 +97,9 @@ async def security_headers(request: Request, call_next):
         response.headers["Content-Security-Policy"] = "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
     if settings.app_env == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/v1/") else "no-cache"
+    response.headers["Cache-Control"] = (
+        "no-store" if request.url.path.startswith(("/v1/", "/mcp")) else "no-cache"
+    )
     return response
 
 
@@ -119,6 +127,7 @@ app.include_router(history_router)
 app.include_router(ai_router)
 app.include_router(product_router)
 app.include_router(worker_router)
+app.include_router(mcp_router)
 
 
 def _frontend_index() -> Path:

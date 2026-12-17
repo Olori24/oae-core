@@ -19,7 +19,7 @@ import sys
 from typing import Any, TextIO
 
 from oae.mcp.client import OaeApiClient, OaeApiError
-from oae.mcp.tools import TOOLS, ToolInputError, call_tool
+from oae.mcp.tools import TOOLS, OaeToolClient, ToolInputError, call_tool
 
 SERVER_NAME = "oae-core"
 SERVER_TITLE = "OAE · Open Autonomous Engineer"
@@ -48,7 +48,7 @@ def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
 class McpServer:
     """Transport-independent MCP request handler (unit-testable)."""
 
-    def __init__(self, client: OaeApiClient) -> None:
+    def __init__(self, client: OaeToolClient) -> None:
         self.client = client
         self.initialized = False
 
