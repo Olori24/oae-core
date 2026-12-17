@@ -14,6 +14,7 @@ from oae.api.durable_jobs import DurableJobRepository
 from oae.api.github import GitHubPublicAnalyzer
 from oae.api.github_writer import GitHubRepositoryWriter
 from oae.api.mission_results import build_result
+from oae.api.prompt_missions import execute_stage as execute_prompt_mission_stage
 from oae.api.workspace_manager import WorkspaceManager
 from oae.api.workspace_models import WorkspacePurpose
 from oae.api.workspace_paths import allowed_workspace_roots, resolve_workspace_root
@@ -133,6 +134,24 @@ class JobRunner:
         job_id: str,
         tenant_id: str | None = None,
     ) -> dict:
+        if operation == "prompt_mission":
+            # Prompt-to-preview stages (build/verify/deploy_preview). These
+            # generate into an isolated workspace and render a static
+            # preview; they never mutate a repository. See prompt_missions.
+            if not tenant_id:
+                raise ValueError("prompt_mission requires a tenant context.")
+            stage = str(payload.get("stage", ""))
+            mission_id = str(payload.get("mission_id", ""))
+            if stage not in {"build", "verify", "deploy_preview"} or not mission_id:
+                raise ValueError("prompt_mission requires payload.stage and payload.mission_id")
+            evidence = execute_prompt_mission_stage(tenant_id, mission_id, stage)
+            return build_result(
+                operation=operation,
+                payload=payload,
+                summary=str(evidence.get("summary") or f"Prompt mission {stage} completed."),
+                evidence=evidence,
+            )
+
         if operation == "analyze":
             repository_url = payload.get("repository_url")
             if not repository_url:

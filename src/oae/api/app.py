@@ -20,6 +20,7 @@ from oae.api.engineering_routes import router as engineering_router
 from oae.api.history_routes import router as history_router
 from oae.api.observability import configure_error_tracking
 from oae.api.product_routes import router as product_router
+from oae.api.prompt_missions import router as prompt_mission_router
 from oae.api.routes import router
 from oae.api.worker_routes import router as worker_router
 
@@ -78,7 +79,14 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-    if request.url.path in {"/docs", "/redoc"}:
+    if request.url.path.startswith("/preview/"):
+        # Static prompt-mission previews are script-free generated pages with
+        # one inline <style> block and fully escaped prompt/brief content.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            "form-action 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'"
+        )
+    elif request.url.path in {"/docs", "/redoc"}:
         # FastAPI's Swagger/ReDoc pages load their UI bundle from jsDelivr and include
         # a small inline bootstrap script. Keep this exception scoped to documentation.
         response.headers["Content-Security-Policy"] = (
@@ -118,6 +126,7 @@ app.include_router(continuity_router)
 app.include_router(history_router)
 app.include_router(ai_router)
 app.include_router(product_router)
+app.include_router(prompt_mission_router)
 app.include_router(worker_router)
 
 
