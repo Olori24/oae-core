@@ -9,7 +9,7 @@
     if (!original || original.length > 180) return;
     if (!originals.has(node)) originals.set(node, original);
     const translated = window.OAEI18n?.t(original);
-    if (translated && translated !== original && node.nodeValue.trim() !== translated) {
+    if (translated && node.nodeValue.trim() !== translated) {
       // Replace the currently displayed phrase, not the original phrase: this lets
       // users switch languages repeatedly without stale text surviving the change.
       const current = node.nodeValue;
