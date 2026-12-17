@@ -61,3 +61,55 @@ def test_sse_immediate_connected_and_error_guard(monkeypatch):
     assert chunks[0].startswith(": connected")
     assert "retry: 3000" in chunks[0]
     assert any("stream.error" in c for c in chunks)
+
+
+def test_worker_python_env_propagates_sys_path(monkeypatch):
+    import os
+    import sys
+
+    from oae.core.process_security import worker_python_env
+
+    monkeypatch.setenv("PYTHONPATH", "/preexisting")
+    env = worker_python_env()
+    parts = env["PYTHONPATH"].split(os.pathsep)
+    assert "/preexisting" in parts
+    assert any(p in parts for p in sys.path if p)
+
+
+def test_generated_requirements_pin_fastapi(tmp_path):
+    from oae.core.requirements_generator import RequirementsGenerator
+
+    text = RequirementsGenerator().generate(tmp_path).read_text()
+    assert "fastapi>=" in text and "uvicorn[standard]>=" in text
+
+
+def test_events_poll_returns_events_and_cursor(monkeypatch):
+    from datetime import datetime, timezone
+
+    from oae.api.realtime_events import RealtimeEvent
+
+    event = RealtimeEvent(
+        id="e1", tenant_sequence=7, aggregate_type="job", aggregate_id="j1",
+        aggregate_sequence=1, event_type="job.completed", payload={},
+        occurred_at=datetime.now(timezone.utc), correlation_id=None, causation_id=None,
+    )
+
+    class Store:
+        def list_tenant_events(self, tenant_id, after):
+            assert tenant_id == "t1" and after == 3
+            return [event]
+
+    monkeypatch.setattr(routes, "RealtimeEventStore", Store)
+    result = routes.poll_tenant_events(after=3, timeout=0, tenant_id="t1")
+    assert result["cursor"] == 7 and result["next_after"] == 7
+    assert result["events"][0]["event_type"] == "job.completed"
+
+
+def test_events_poll_empty_keeps_cursor(monkeypatch):
+    class Store:
+        def list_tenant_events(self, tenant_id, after):
+            return []
+
+    monkeypatch.setattr(routes, "RealtimeEventStore", Store)
+    result = routes.poll_tenant_events(after=5, timeout=0, tenant_id="t1")
+    assert result == {"events": [], "cursor": 5, "next_after": 5}

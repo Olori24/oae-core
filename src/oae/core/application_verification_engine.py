@@ -4,7 +4,7 @@ from pathlib import Path
 from oae.core.application_integration_verifier import ApplicationIntegrationVerifier
 from oae.core.application_readiness_engine import ApplicationReadinessEngine
 from oae.core.frontend_build_verifier import FrontendBuildVerifier
-from oae.core.process_security import run_absolute_command
+from oae.core.process_security import run_absolute_command, worker_python_env
 from oae.core.project_specification import ProjectSpecification
 
 
@@ -75,6 +75,7 @@ class ApplicationVerificationEngine:
             text=True,
             timeout=30,
             check=False,
+            env=worker_python_env(),
         )
         return {
             "name": "backend executable contract",

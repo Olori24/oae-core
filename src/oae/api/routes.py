@@ -747,6 +747,34 @@ def event_snapshot(tenant_id: str = Depends(require_tenant)) -> dict:
     return RealtimeEventStore().snapshot(tenant_id)
 
 
+@router.get("/v1/events/poll", tags=["events"])
+def poll_tenant_events(
+    after: int = Query(default=0, ge=0),
+    timeout: float = Query(default=0, ge=0, le=25),
+    tenant_id: str = Depends(require_tenant),
+) -> dict:
+    """Long-poll fallback where SSE streaming is buffered by the platform.
+
+    Returns immediately when events exist; otherwise waits up to `timeout`
+    seconds (max 25) for the first event, then returns JSON events + cursor.
+    """
+    store = RealtimeEventStore()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            events = store.list_tenant_events(tenant_id, after)
+        except EventCursorExpired as exc:
+            raise _cursor_expired_response(exc) from exc
+        if events or time.monotonic() >= deadline:
+            cursor = events[-1].tenant_sequence if events else after
+            return {
+                "events": [event.envelope() for event in events],
+                "cursor": cursor,
+                "next_after": cursor,
+            }
+        time.sleep(min(0.25, max(deadline - time.monotonic(), 0)))
+
+
 @router.get("/v1/events", tags=["events"])
 def stream_tenant_events(
     after: int = Query(default=0, ge=0),

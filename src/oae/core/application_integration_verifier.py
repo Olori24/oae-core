@@ -3,7 +3,7 @@ import sys
 import time
 from pathlib import Path
 
-from oae.core.process_security import ProcessTimeout, popen_absolute_command
+from oae.core.process_security import ProcessTimeout, popen_absolute_command, worker_python_env
 from oae.core.project_specification import ProjectSpecification
 
 
@@ -46,6 +46,7 @@ class ApplicationIntegrationVerifier:
             cwd=root / "src",
             capture_output=True,
             text=True,
+            env=worker_python_env(),
         )
 
         try:

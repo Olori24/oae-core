@@ -4300,6 +4300,70 @@
         ]
       }
     },
+    "/v1/events/poll": {
+      "get": {
+        "description": "Long-poll fallback where SSE streaming is buffered by the platform.\n\nReturns immediately when events exist; otherwise waits up to `timeout`\nseconds (max 25) for the first event, then returns JSON events + cursor.",
+        "operationId": "poll_tenant_events_v1_events_poll_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "timeout",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 25,
+              "minimum": 0,
+              "title": "Timeout",
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Poll Tenant Events V1 Events Poll Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Poll Tenant Events",
+        "tags": [
+          "events"
+        ]
+      }
+    },
     "/v1/events/snapshot": {
       "get": {
         "operationId": "event_snapshot_v1_events_snapshot_get",

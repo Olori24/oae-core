@@ -265,3 +265,12 @@ approved worker authorization — that is the governance behaviour).
 6. Rollback: set `DURABLE_JOBS_ENABLED=false` on the API and redeploy;
    stop `oae-background`. Queued jobs/outbox rows are preserved.
 
+
+
+## SSE platform limitation
+
+On Enzonic/Cloudflare serverless routing, `GET /v1/events` (SSE) may deliver
+0 bytes because the platform buffers streaming responses. SSE remains
+supported for direct/long-lived deployments. On buffered platforms use the
+long-poll fallback `GET /v1/events/poll?after=<cursor>&timeout=<seconds>`
+(max 25s), which returns JSON `events`, `cursor`, and `next_after`.

@@ -10,9 +10,9 @@ class RequirementsGenerator:
         path = Path(root) / "requirements.txt"
 
         path.write_text(
-            "fastapi\n"
-            "uvicorn\n"
-            "pytest\n"
+            "fastapi>=0.141,<1\n"
+            "uvicorn[standard]>=0.34,<1\n"
+            "pytest>=9,<10\n"
         )
 
         return path
