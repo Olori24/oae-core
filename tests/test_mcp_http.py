@@ -203,7 +203,11 @@ def test_mcp_rate_limit_per_tenant(monkeypatch):
     _, headers = make_tenant(client)
     monkeypatch.setattr(settings, "api_control_rate_limit_per_minute", 1)
     assert rpc(client, headers, "ping").status_code == 200
+    # Fixed-window limiter: if a minute boundary falls between calls the
+    # second request starts a fresh window, so allow one extra attempt.
     limited = rpc(client, headers, "ping")
+    if limited.status_code == 200:
+        limited = rpc(client, headers, "ping")
     assert limited.status_code == 429
     assert limited.headers["retry-after"] == "60"
 
@@ -278,6 +282,26 @@ def test_build_governance_over_http():
     # jobs (this test runtime): a clear tool error, never a silent approval.
     requested = call_tool(client, operator, "oae_request_authorization", {"scope": {}})
     assert requested["isError"] is True
+    for name, arguments in (
+        ("oae_authorization_status", {"authorization_id": "missing"}),
+        ("oae_approve_authorization", {"authorization_id": "missing"}),
+        ("oae_revoke_authorization", {"authorization_id": "missing"}),
+    ):
+        approver = principal_key(client, owner, "approver")
+        assert call_tool(client, approver, name, arguments)["isError"] is True
+
+    # Health is authenticated over HTTP but otherwise mirrors stdio.
+    health = call_tool(client, operator, "oae_health", {})
+    assert health["isError"] is False
+    assert health["structuredContent"]["status"] == "ok"
+
+    # Raw credentials are rejected by schema validation, never stored.
+    raw_credential = call_tool(
+        client, operator, "oae_register_repository",
+        {"external_id": "psf/requests", "credential_ref": "not-a-reference"},
+    )
+    assert raw_credential["isError"] is True
+    assert "422" in raw_credential["content"][0]["text"]
 
 
 def test_mission_evidence_over_http_never_invents():
