@@ -446,3 +446,47 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline-color:var(--tea
   .welcome-footer{flex-direction:column;gap:6px}
   .welcome-footer span:last-child{text-align:left}
 }
+
+/* OAE SaaS UI — mobile-first pass (360–430px phones first).
+   Tap targets ≥44px, 16px form text (prevents iOS focus zoom), no clipping. */
+.welcome-screen{overflow-x:clip}
+@media(max-width:430px){
+  .welcome-screen{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .landing-section-dark{margin-left:calc(-1 * max(16px,env(safe-area-inset-left)));margin-right:calc(-1 * max(16px,env(safe-area-inset-right)));padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+  .welcome-header{height:64px}
+  .welcome-screen .brand-name{font-size:16px}
+  .welcome-screen .brand-name small{font-size:7px;letter-spacing:.1em}
+  .welcome-nav{gap:10px}
+  .welcome-screen .text-link{display:inline-flex;align-items:center;min-height:44px;padding:0 4px}
+  .welcome-layout{padding:32px 0 44px;gap:32px}
+  .live-line{font-size:11px;line-height:1.45}
+  .welcome-story h1{font-size:clamp(32px,9.5vw,38px);margin:18px 0 14px}
+  .welcome-copy{font-size:15px;line-height:1.65}
+  .promise-list{gap:16px;margin-top:26px}
+  .promise{grid-template-columns:34px minmax(0,1fr);gap:11px}
+  .welcome-screen .access-card{padding:20px 18px;border-radius:16px}
+  .welcome-screen input{height:48px;font-size:16px}
+  .welcome-screen .button{min-height:48px}
+  .welcome-screen .install-promo{flex-wrap:wrap}
+  .welcome-screen .install-promo .button{flex:1 1 100%}
+  .landing-section{padding:44px 0}
+  .landing-section-head{margin-bottom:28px}
+  .landing-section-head h2{font-size:28px}
+  .landing-section-head p{font-size:14px}
+  .proof-item,.pilot-card{padding:22px 20px}
+  .mode-steps li{padding:22px 20px}
+  .faq-list summary{display:flex;align-items:center;min-height:52px;padding:14px 2px}
+  .welcome-footer{padding-bottom:max(20px,env(safe-area-inset-bottom))}
+  /* Legacy workspace shell (behind command center) */
+  .nav-item{min-height:44px}
+  .button-quiet{min-height:44px}
+  .text-button{min-height:44px;padding:10px 4px}
+  .inline-button{display:inline-flex;align-items:center;min-height:44px}
+  .mission-form input{font-size:16px}
+}
+@media(max-width:360px){
+  .welcome-story h1{font-size:31px}
+  .welcome-screen .brand-name small{display:none}
+  .proof-item,.pilot-card,.mode-steps li{padding:20px 16px}
+  .summary-item{padding:10px 8px}
+}
