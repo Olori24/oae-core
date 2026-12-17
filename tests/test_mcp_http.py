@@ -8,22 +8,34 @@ tenant/role/authorization rules as the REST API it dispatches to.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from oae.api.app import app
+from oae.api.auth import create_api_key
 from oae.api.config import Settings, settings
+from oae.api.db import db
 from oae.mcp.tools import TOOL_NAMES
 
 ACCEPT = {"Accept": "application/json, text/event-stream"}
 
 
 def make_tenant(client: TestClient) -> tuple[str, dict[str, str]]:
-    created = client.post("/v1/tenants", json={"name": f"MCP HTTP {uuid4().hex[:8]}"})
-    assert created.status_code == 201
-    key = created.json()["api_key"]
+    # Provision directly instead of POST /v1/tenants: tenant creation is
+    # strict-rate-limited per client IP across the whole suite, and these
+    # tests need several tenants in a burst. Tenant creation over HTTP is
+    # covered elsewhere; MCP auth against the issued key is what matters.
+    tenant_id = str(uuid4())
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO tenants(id,name,created_at) VALUES(?,?,?)",
+            (tenant_id, f"MCP HTTP {uuid4().hex[:8]}",
+             datetime.now(timezone.utc).isoformat()),
+        )
+    key = create_api_key(tenant_id)
     return key, {"Authorization": f"Bearer {key}", **ACCEPT}
 
 
