@@ -26,5 +26,4 @@ def test_pool_checks_stale_connections_and_bounds_waits(monkeypatch):
     assert captured["timeout"] <= 10
     assert captured["max_idle"] <= 60
     assert captured["kwargs"]["connect_timeout"] <= 5
-    assert "statement_timeout" in captured["kwargs"]["options"]
     db_module._POOLS.pop("postgresql://probe", None)

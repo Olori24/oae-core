@@ -341,14 +341,7 @@ def _get_pool(database_url: str):
             max_lifetime=300.0,
             max_idle=60.0,
             reconnect_timeout=15.0,
-            kwargs={
-                "connect_timeout": 5,
-                "keepalives": 1,
-                "keepalives_idle": 30,
-                "keepalives_interval": 10,
-                "keepalives_count": 3,
-                "options": "-c statement_timeout=30000 -c lock_timeout=15000",
-            },
+            kwargs={"connect_timeout": 5},
         )
         _POOLS[database_url] = pool
         return pool
