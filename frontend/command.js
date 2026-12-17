@@ -53,9 +53,13 @@
         <section class="oae-chat-stage">
           <div id="oae-empty-state" class="oae-empty-state">
             <div class="oae-hero-mark">O</div>
-            <p class="oae-kicker">OPEN AUTONOMOUS ENGINEER</p>
             <h1>What do you want me to build?</h1>
             <p>Describe the engineering objective. Add a screenshot, document, voice note, or screen recording when words are not enough.</p>
+            <div class="oae-mode-strip" aria-label="How OAE modes work">
+              <div><strong>Ask</strong><span>Read-only investigation</span></div>
+              <div><strong>Plan</strong><span>Reviewable plan first</span></div>
+              <div><strong>Execute</strong><span>Only with your authorization</span></div>
+            </div>
             <div class="oae-examples">
               <button data-example="Fix the authentication bug and verify the repair.">Fix a bug</button>
               <button data-example="Build a landing page for my solar business.">Build a feature</button>

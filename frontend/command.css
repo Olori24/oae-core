@@ -109,3 +109,96 @@
   .oae-composer-wrap{max-height:62dvh;overflow-y:auto}
   .oae-continuity-button{min-height:40px}
 }
+
+/* OAE SaaS UI — workspace polish: contrast, type scale, gold accent.
+   Mint stays reserved for live/ready status; gold carries emphasis. */
+#oae-command-center{--oae-paper:#f7f4ec;--oae-gold:#e8c476;--oae-muted:#a7bcb0;--oae-faint:#93b39e;font-size:14px}
+.oae-command-brand small{color:var(--oae-faint)}
+.oae-orbit,.oae-hero-mark{border-color:rgba(232,196,118,.55);color:var(--oae-gold);box-shadow:0 12px 32px rgba(0,0,0,.28)}
+.oae-new-session{min-height:44px;font-size:13px;font-weight:650}
+.oae-session-label{color:var(--oae-faint)}
+.oae-session{padding:11px 10px}.oae-session strong{font-size:13px}.oae-session small{color:var(--oae-faint);font-size:10px}
+.oae-session-empty{color:var(--oae-muted);font-size:12px;line-height:1.6}
+.oae-command-sidebar-foot{color:var(--oae-muted);font-size:11px}
+.oae-command-header{font-size:14px}
+.oae-status-text{color:var(--oae-muted);font-size:11px}
+.oae-context-line{color:var(--oae-muted);font-size:12px}
+.oae-empty-state h1{font-family:Georgia,"Iowan Old Style",serif;font-weight:600;letter-spacing:-.02em;text-wrap:balance}
+.oae-empty-state>p:not(.oae-kicker){color:var(--oae-muted);font-size:14px}
+.oae-mode-strip{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:22px}
+.oae-mode-strip div{display:flex;flex-direction:column;gap:2px;min-width:150px;padding:13px 16px;border:1px solid rgba(154,232,190,.14);border-radius:12px;background:#0a1a10;text-align:left}
+.oae-mode-strip strong{color:var(--oae-paper);font-size:13px}
+.oae-mode-strip span{color:var(--oae-muted);font-size:11px;line-height:1.5}
+.oae-examples button{min-height:40px;padding:10px 14px;color:#c4d8ca;font-size:12px}
+.oae-message-role{color:var(--oae-faint)}
+.oae-message-body{font-size:14px;line-height:1.7}
+.oae-select span,.oae-input-mini span{color:var(--oae-faint)}
+.oae-select select,.oae-input-mini input{font-size:12px}
+.oae-composer textarea{font-size:14px}
+.oae-composer textarea::placeholder{color:#7d9687}
+.oae-send{background:var(--oae-gold);color:#241a05}
+.oae-send:hover:not(:disabled){background:#f0d18c}
+.oae-composer-foot{color:var(--oae-faint);font-size:10px}
+.oae-composer-foot span:last-child{color:var(--oae-muted)}
+.oae-continuity-bar p{font-size:12px}
+@media(max-width:760px){
+  .oae-mode-strip{width:100%}
+  .oae-mode-strip div{flex:1 1 30%;min-width:0;padding:11px 12px}
+  .oae-examples button{min-height:44px}
+  .oae-session-actions button{width:34px;height:36px}
+  .oae-signout{min-height:44px}
+}
+@media(max-width:520px){
+  .oae-mode-strip div{flex-basis:100%}
+  .oae-composer textarea{font-size:16px}
+}
+
+/* OAE SaaS UI — mobile-first workspace (360–430px): drawer, composer, controls.
+   Every interactive control ≥44px tall; nothing clips horizontally. */
+@media(max-width:760px){
+  .oae-menu-toggle{width:44px;height:44px;flex:0 0 44px}
+  .oae-language-select,.oae-runtime-language{min-height:44px}
+  .oae-history-search{height:44px}
+  .oae-session{min-height:48px}
+  .oae-session-actions button{width:40px;height:44px}
+  .oae-select,.oae-input-mini{min-height:44px}
+  .oae-select select{min-height:32px}
+  .oae-continuity-button{min-height:44px}
+  .oae-repository-add-toggle,.oae-repository-add-submit,.oae-repository-add-cancel{min-height:44px}
+  .oae-repository-add-form input{height:44px;font-size:16px}
+  .oae-icon-button{width:44px;height:44px;flex:0 0 44px}
+  .oae-send{height:44px;min-width:64px}
+  .oae-run-action{min-height:44px;padding:10px 14px}
+  .oae-attachment-chip button{min-width:36px;min-height:36px}
+  .oae-command-sidebar{padding-bottom:max(16px,env(safe-area-inset-bottom))}
+}
+@media(max-width:430px){
+  .oae-command-header{padding:0 10px;gap:8px}
+  .oae-context-line{display:none}
+  .oae-language-select,.oae-runtime-language{max-width:112px;margin-left:auto}
+  .oae-chat-stage{padding:18px 12px 10px}
+  .oae-empty-state{min-height:0;padding:12px 0 4px}
+  .oae-hero-mark{width:52px;height:52px;border-radius:15px;font-size:20px}
+  .oae-empty-state h1{font-size:clamp(26px,8vw,32px)}
+  .oae-mode-strip{gap:8px;margin-top:18px}
+  .oae-mode-strip div{flex:1 1 100%;flex-direction:row;align-items:baseline;gap:10px;padding:11px 14px}
+  .oae-mode-strip strong{flex:0 0 58px}
+  .oae-examples{margin-top:14px}
+  .oae-message-body{padding:13px 14px;overflow-wrap:anywhere}
+  .oae-composer-wrap{padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+  .oae-toolbar{gap:6px}
+  .oae-select{flex:1 1 46%}
+  .oae-repository-picker{flex:1 1 100%}
+  .oae-continuity-bar{gap:6px;padding:9px}
+  .oae-continuity-bar .oae-select{flex-basis:100%}
+  .oae-continuity-button{flex:1 1 46%}
+  .oae-composer{gap:6px;padding:6px}
+  .oae-composer textarea{font-size:16px;padding:9px 6px}
+  .oae-composer-foot span:first-child{max-width:100%}
+}
+@media(max-width:360px){
+  .oae-send{padding:0 10px;min-width:56px}
+  .oae-icon-button{width:44px;height:44px;flex-basis:44px}
+  .oae-command-sidebar{width:min(300px,92vw)}
+  .oae-examples button{padding:10px 11px}
+}

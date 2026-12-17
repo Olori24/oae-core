@@ -7,7 +7,7 @@ def test_landing_page_is_available():
     client = TestClient(app)
     response = client.get("/")
     assert response.status_code == 200
-    assert "A clearer picture of any public repository" in response.text
+    assert "Engineering agents you can actually govern" in response.text
     assert "Create workspace" in response.text
     assert "Sign in with API key" in response.text
     assert "Analyze repository" in response.text
