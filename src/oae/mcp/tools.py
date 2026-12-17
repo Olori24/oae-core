@@ -48,6 +48,8 @@ class OaeToolClient(Protocol):
     def get_authorization(self, authorization_id: str) -> Any: ...
     def approve_authorization(self, authorization_id: str, body: dict[str, Any]) -> Any: ...
     def revoke_authorization(self, authorization_id: str) -> Any: ...
+    def list_tool_connections(self) -> Any: ...
+    def call_connected_tool(self, connection_id: str, tool_name: str, arguments: dict[str, Any]) -> Any: ...
 
 
 class ToolInputError(ValueError):
@@ -290,6 +292,24 @@ TOOLS: list[dict[str, Any]] = [
             ["authorization_id"]),
         "annotations": _annotations(read_only=False, destructive=True, idempotent=True),
     },
+    {
+        "name": "oae_list_connected_tools",
+        "title": "List connected tools",
+        "description": "List this tenant's connected tool sources (external MCP servers, GitHub, HTTP/API, web) and their discovered tools. Credentials are never returned.",
+        "inputSchema": _schema({}),
+        "annotations": _annotations(read_only=True, idempotent=True),
+    },
+    {
+        "name": "oae_call_connected_tool",
+        "title": "Call a connected tool",
+        "description": "Call a tool on a connected source. Read tools execute; write tools return awaiting_approval and only run after a human approver approves in OAE.",
+        "inputSchema": _schema(
+            {"connection_id": _string("Tool connection ID.", max_length=120),
+             "tool_name": _string("Tool name on that connection.", max_length=128),
+             "arguments": {"type": "object", "description": "Tool arguments object."}},
+            ["connection_id", "tool_name"]),
+        "annotations": _annotations(read_only=False),
+    },
 ]
 
 TOOL_NAMES = tuple(tool["name"] for tool in TOOLS)
@@ -494,6 +514,14 @@ def call_tool(
             body["decision_reason_redacted"] = reason
         return client.approve_authorization(
             _required_str(args, "authorization_id", max_length=120), body)
+    if name == "oae_list_connected_tools":
+        return client.list_tool_connections()
+    if name == "oae_call_connected_tool":
+        return client.call_connected_tool(
+            _required_str(args, "connection_id", max_length=120),
+            _required_str(args, "tool_name", max_length=128),
+            _validate_payload(args.get("arguments")),
+        )
     if name == "oae_revoke_authorization":
         return client.revoke_authorization(_required_str(args, "authorization_id", max_length=120))
     raise ToolInputError(f"Unknown tool: {name}")  # pragma: no cover - guarded above

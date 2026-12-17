@@ -213,3 +213,12 @@ class OaeApiClient:
     def revoke_authorization(self, authorization_id: str) -> Any:
         aid = urllib.parse.quote(authorization_id, safe="")
         return self.request("POST", f"/v1/worker-authorizations/{aid}/revoke", body={})
+
+    def list_tool_connections(self) -> Any:
+        return self.request("GET", "/v1/tool-connections")
+
+    def call_connected_tool(self, connection_id: str, tool_name: str, arguments: dict[str, Any]) -> Any:
+        cid = urllib.parse.quote(connection_id, safe="")
+        tool = urllib.parse.quote(tool_name, safe="")
+        return self.request("POST", f"/v1/tool-connections/{cid}/tools/{tool}/call",
+                            body={"arguments": arguments})

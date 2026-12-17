@@ -1,0 +1,93 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  async function api(path, options = {}) {
+    const key = window.localStorage.getItem("oae.api_key") || "";
+    const headers = { ...(options.headers || {}) };
+    if (key) headers.Authorization = `Bearer ${key}`;
+    if (options.body) headers["Content-Type"] = "application/json";
+    const response = await fetch(path, { ...options, headers });
+    let payload = {};
+    try { payload = await response.json(); } catch { /* status fallback */ }
+    if (!response.ok && response.status !== 202) {
+      throw new Error(typeof payload.detail === "string" ? payload.detail : `Request failed (${response.status}).`);
+    }
+    return payload;
+  }
+
+  function message(text, type = "") {
+    const el = $("tools-message");
+    if (el) { el.textContent = text; el.className = `inline-message${type ? ` message-${type}` : ""}`; }
+  }
+
+  async function refresh() {
+    if (!$("tool-connections-list")) return;
+    try {
+      const [{ connections }, { approvals }, { events }] = await Promise.all([
+        api("/v1/tool-connections"),
+        api("/v1/tool-call-approvals?status=pending"),
+        api("/v1/tool-connection-events?limit=10"),
+      ]);
+      $("tool-connections-list").innerHTML = connections.length ? connections.map((c) => `
+        <div class="tool-connection">
+          <div><strong>${esc(c.name)}</strong> <span class="tool-kind">${esc(c.kind)}</span>
+          <small>${esc(c.status)} · ${(c.tools || []).length} tools${c.has_credential ? " · credential stored" : ""}</small></div>
+          <div class="tool-actions">
+            <button class="button button-secondary" type="button" data-tool-test="${esc(c.id)}">Test &amp; discover</button>
+            <button class="button button-quiet" type="button" data-tool-delete="${esc(c.id)}">Remove</button>
+          </div>
+          <div class="tool-tools">${(c.tools || []).map((t) => `<span class="tool-chip" title="${esc(t.description || "")}">${esc(t.name)}${t.read_only ? "" : " · approval"}</span>`).join("")}</div>
+        </div>`).join("") : '<p class="muted">No tools connected yet.</p>';
+      $("tool-approvals-list").innerHTML = approvals.length ? approvals.map((a) => `
+        <div class="tool-connection"><div><strong>${esc(a.tool_name)}</strong>
+        <small>requested by ${esc(a.requested_by)}</small></div>
+        <div class="tool-actions">
+          <button class="button button-primary" type="button" data-approval-approve="${esc(a.id)}">Approve &amp; run</button>
+          <button class="button button-quiet" type="button" data-approval-reject="${esc(a.id)}">Reject</button>
+        </div></div>`).join("") : '<p class="muted">Nothing waiting.</p>';
+      $("tool-events-list").innerHTML = events.length ? events.map((e) =>
+        `<p class="tool-event">${esc(e.created_at)} — ${esc(e.event_type.replaceAll("_", " "))}</p>`).join("")
+        : '<p class="muted">No activity yet.</p>';
+    } catch (error) {
+      message(error.message);
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const form = $("tool-connect-form");
+    if (!form) return;
+    const kind = $("tool-kind");
+    const syncUrl = () => { $("tool-url-label").hidden = !["mcp_http", "http_api"].includes(kind.value); };
+    kind.addEventListener("change", syncUrl); syncUrl();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        const body = { kind: kind.value, name: $("tool-name").value.trim() };
+        if (!$("tool-url-label").hidden && $("tool-url").value.trim()) body.base_url = $("tool-url").value.trim();
+        if ($("tool-credential").value) body.credential = $("tool-credential").value;
+        const created = await api("/v1/tool-connections", { method: "POST", body: JSON.stringify(body) });
+        $("tool-credential").value = "";
+        message(`Connected ${created.name}. Testing…`, "success");
+        try { await api(`/v1/tool-connections/${created.id}/test`, { method: "POST" }); message("Connected and tools discovered.", "success"); }
+        catch (error) { message(`Connected, but test failed: ${error.message}`); }
+        refresh();
+      } catch (error) { message(error.message); }
+    });
+    document.addEventListener("click", async (event) => {
+      const test = event.target.closest("[data-tool-test]");
+      const del = event.target.closest("[data-tool-delete]");
+      const approve = event.target.closest("[data-approval-approve]");
+      const reject = event.target.closest("[data-approval-reject]");
+      const nav = event.target.closest('[data-panel="tools"]');
+      try {
+        if (nav) refresh();
+        if (test) { await api(`/v1/tool-connections/${test.dataset.toolTest}/test`, { method: "POST" }); message("Tools discovered.", "success"); refresh(); }
+        if (del) { await api(`/v1/tool-connections/${del.dataset.toolDelete}`, { method: "DELETE" }); refresh(); }
+        if (approve) { await api(`/v1/tool-call-approvals/${approve.dataset.approvalApprove}/approve`, { method: "POST", body: "{}" }); message("Approved and executed.", "success"); refresh(); }
+        if (reject) { await api(`/v1/tool-call-approvals/${reject.dataset.approvalReject}/reject`, { method: "POST", body: "{}" }); refresh(); }
+      } catch (error) { message(error.message); }
+    });
+    refresh();
+  });
+})();

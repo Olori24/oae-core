@@ -1,0 +1,14 @@
+/* Connected tools: simple, chat-first registry. */
+.tools-card { margin-bottom: 16px; }
+.tools-form { display: grid; gap: 12px; max-width: 560px; }
+.tools-form label { display: grid; gap: 6px; font-size: 16px; }
+.tools-form input, .tools-form select { min-height: 44px; font-size: 16px; padding: 10px 12px; }
+.tool-connection { display: grid; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--border, #e5e0d5); }
+.tool-connection small { display: block; opacity: .75; margin-top: 2px; }
+.tool-kind { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; opacity: .7; }
+.tool-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.tool-actions .button { min-height: 44px; }
+.tool-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+.tool-chip { font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border, #e5e0d5); }
+.tool-event { margin: 6px 0; font-size: 14px; opacity: .85; }
+@media (max-width: 760px) { .tools-form { max-width: none; } .tool-actions .button { flex: 1; } }
