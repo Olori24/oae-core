@@ -1,109 +1,56 @@
-import http.client
-import sys
-import time
 from pathlib import Path
 
-from oae.core.process_security import ProcessTimeout, popen_absolute_command, worker_python_env
+from oae.core.generated_app_loader import load_generated_app
 from oae.core.project_specification import ProjectSpecification
 
 
 class ApplicationIntegrationVerifier:
-    """Verify that a generated FastAPI backend can serve its health contract."""
+    """Verify that a generated FastAPI backend serves its health contract.
 
-    _LOOPBACK_HOST = "127.0.0.1"
-    _HEALTH_PORT = 8765
-    _MAX_HEALTH_RESPONSE_BYTES = 8_192
+    Uses an in-process ASGI test client instead of spawning uvicorn in a
+    subprocess: on serverless the subprocess interpreter may not resolve
+    the worker's site-packages (ModuleNotFoundError: fastapi/uvicorn),
+    and loopback servers are unreliable in function sandboxes. The ASGI
+    transport exercises the real generated app and routing stack under
+    the worker's exact dependency layout.
+    """
 
     def verify(self, root, specification: ProjectSpecification, timeout=30):
         root = Path(root)
         if specification.framework != "FastAPI":
-            return {
-                "name": "backend/frontend integration",
-                "passed": False,
-                "status": "blocked",
-                "detail": f"Integration verifier requires FastAPI, got {specification.framework}",
-            }
-
-        main = root / "src" / "main.py"
-        if not main.is_file():
+            return self._blocked(
+                f"Integration verifier requires FastAPI, got {specification.framework}"
+            )
+        if not (root / "src" / "main.py").is_file():
             return self._blocked("Missing src/main.py")
-
         if not (root / "src" / "api" / "health.py").is_file():
             return self._blocked("Missing generated health contract")
 
-        command = [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "main:app",
-            "--host",
-            self._LOOPBACK_HOST,
-            "--port",
-            str(self._HEALTH_PORT),
-        ]
-        process = popen_absolute_command(
-            command,
-            cwd=root / "src",
-            capture_output=True,
-            text=True,
-            env=worker_python_env(),
-        )
-
         try:
-            deadline = time.monotonic() + timeout
-            response = None
-            last_error = None
-            while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    break
-                try:
-                    response = self._read_loopback_health()
-                    break
-                except (http.client.HTTPException, OSError, TimeoutError, ValueError) as exc:
-                    last_error = str(exc)
-                    time.sleep(0.25)
+            from fastapi.testclient import TestClient
 
-            if response is None:
-                stderr = process.stderr.read() if process.stderr else ""
-                return {
-                    "name": "backend/frontend integration",
-                    "passed": False,
-                    "status": "failed",
-                    "detail": stderr.strip() or last_error or "Health endpoint did not become available",
-                }
-
-            passed = '"status":"healthy"' in response.replace(" ", "")
+            with load_generated_app(root) as module:
+                app = getattr(module, "app", None)
+                if app is None:
+                    raise AttributeError("Generated main.py exposes no FastAPI app")
+                with TestClient(app, raise_server_exceptions=False) as client:
+                    response = client.get("/health")
+            passed = response.status_code == 200 and response.json().get("status") == "healthy"
             return {
                 "name": "backend/frontend integration",
                 "passed": passed,
                 "status": "passed" if passed else "failed",
-                "detail": response,
+                "detail": response.text[:500],
+                "execution": "in-process ASGI test client (worker dependency layout)",
             }
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except ProcessTimeout:
-                process.kill()
-
-    @classmethod
-    def _read_loopback_health(cls) -> str:
-        """Read only the fixed local health endpoint with a bounded response body."""
-        connection = http.client.HTTPConnection(cls._LOOPBACK_HOST, cls._HEALTH_PORT, timeout=2)
-        try:
-            connection.request("GET", "/health", headers={"Accept": "application/json"})
-            result = connection.getresponse()
-            if result.status != 200:
-                raise ValueError(f"Loopback health endpoint returned HTTP {result.status}")
-            content_type = result.getheader("Content-Type", "").lower()
-            if "application/json" not in content_type:
-                raise ValueError("Loopback health endpoint did not return JSON")
-            body = result.read(cls._MAX_HEALTH_RESPONSE_BYTES + 1)
-            if len(body) > cls._MAX_HEALTH_RESPONSE_BYTES:
-                raise ValueError("Loopback health endpoint exceeded the response size limit")
-            return body.decode("utf-8")
-        finally:
-            connection.close()
+        except Exception as exc:  # generated code failure is evidence
+            return {
+                "name": "backend/frontend integration",
+                "passed": False,
+                "status": "failed",
+                "detail": f"{type(exc).__name__}: {exc}",
+                "execution": "in-process ASGI test client (worker dependency layout)",
+            }
 
     @staticmethod
     def _blocked(detail):

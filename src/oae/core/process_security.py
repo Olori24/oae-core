@@ -165,6 +165,23 @@ def worker_python_env() -> dict[str, str]:
     """
     env = os.environ.copy()
     paths = [p for p in sys.path if p and Path(p).is_dir()]
+    # Also locate site-packages explicitly: serverless builders may put
+    # deps in a layer/target dir that is on the worker's sys.path only
+    # via .pth/site hooks a bare subprocess does not replay.
+    try:
+        import site
+        import sysconfig
+
+        candidates = list(site.getsitepackages())
+        candidates.append(site.getusersitepackages())
+        candidates += [sysconfig.get_paths().get(k, "") for k in ("purelib", "platlib")]
+        for name in ("fastapi", "uvicorn"):
+            spec = __import__("importlib.util", fromlist=["util"]).find_spec(name)
+            if spec is not None and spec.origin:
+                candidates.append(str(Path(spec.origin).resolve().parent.parent))
+        paths += [p for p in candidates if p and Path(p).is_dir()]
+    except Exception:  # env building must never break verification
+        pass
     existing = env.get("PYTHONPATH", "")
     merged = paths + ([existing] if existing else [])
     env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(merged))

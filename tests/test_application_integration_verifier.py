@@ -3,31 +3,6 @@ from oae.core.executable_application_generator import ExecutableApplicationGener
 from oae.core.project_specification import ProjectSpecification
 
 
-class _LoopbackHealthResponse:
-    status = 200
-
-    def getheader(self, name, default=None):
-        return "application/json" if name == "Content-Type" else default
-
-    def read(self, _size):
-        return b'{"status":"healthy"}'
-
-
-class _LoopbackHealthConnection:
-    def __init__(self):
-        self.requested = None
-        self.closed = False
-
-    def request(self, method, path, headers):
-        self.requested = (method, path, headers)
-
-    def getresponse(self):
-        return _LoopbackHealthResponse()
-
-    def close(self):
-        self.closed = True
-
-
 def spec():
     return ProjectSpecification(
         name="Integration Demo",
@@ -50,14 +25,14 @@ def test_health_endpoint_is_live(tmp_path):
     assert '"status":"healthy"' in result["detail"].replace(" ", "")
 
 
-def test_health_reader_uses_only_the_fixed_loopback_health_contract(monkeypatch):
-    import oae.core.application_integration_verifier as module
+def test_health_check_is_in_process_not_subprocess(tmp_path, monkeypatch):
+    # Serverless subprocess interpreters may miss worker site-packages;
+    # the verifier must not spawn uvicorn or open loopback sockets.
+    monkeypatch.setattr("sys.executable", "/nonexistent/python")
+    root = tmp_path / "demo"
+    ExecutableApplicationGenerator().generate(root, spec())
 
-    connection = _LoopbackHealthConnection()
-    monkeypatch.setattr(module.http.client, "HTTPConnection", lambda host, port, timeout: connection)
+    result = ApplicationIntegrationVerifier().verify(root, spec())
 
-    response = ApplicationIntegrationVerifier._read_loopback_health()
-
-    assert response == '{"status":"healthy"}'
-    assert connection.requested == ("GET", "/health", {"Accept": "application/json"})
-    assert connection.closed is True
+    assert result["passed"] is True
+    assert "in-process" in result["execution"]
