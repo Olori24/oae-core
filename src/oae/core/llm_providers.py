@@ -1,0 +1,194 @@
+"""LLM provider abstraction for the OAE brain.
+
+Two adapters: OpenAI-compatible chat completions (OpenAI, Vercel AI
+Gateway, and compatible endpoints) and Anthropic Messages. Transport is
+injectable so tests use a fake provider; no key is ever logged or returned.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from typing import Any, Callable
+from urllib import request
+from urllib.error import HTTPError, URLError
+
+MAX_RESPONSE_BYTES = 1024 * 1024
+Transport = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
+
+
+class LLMUnavailable(RuntimeError):
+    """Raised when no model is configured or the provider fails."""
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    provider: str  # "openai" | "anthropic"
+    model: str
+    api_key: str
+    base_url: str
+    source: str  # "byok" | "env" | "gateway"
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    content: str
+    provider: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+
+def _estimate_tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+def _http_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    req = request.Request(
+        url,
+        data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+        headers={**headers, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with request.urlopen(req, timeout=timeout) as response:  # nosec B310 - https validated by caller config
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+    except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+        raise LLMUnavailable("The configured LLM provider is unavailable.") from exc
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise LLMUnavailable("The LLM provider response was too large.")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise LLMUnavailable("The configured LLM provider is unavailable.") from exc
+    if not isinstance(body, dict):
+        raise LLMUnavailable("The LLM provider returned an invalid response.")
+    return body
+
+
+class OpenAICompatibleProvider:
+    name = "openai"
+
+    def __init__(self, config: LLMConfig, transport: Transport | None = None) -> None:
+        self.config = config
+        self.transport = transport or _http_transport
+
+    def complete(self, messages: list[dict[str, str]], *, max_tokens: int, timeout: float) -> LLMResult:
+        body = self.transport(
+            self.config.base_url.rstrip("/") + "/chat/completions",
+            {"Authorization": f"Bearer {self.config.api_key}"},
+            {"model": self.config.model, "messages": messages, "max_tokens": max_tokens},
+            timeout,
+        )
+        choices = body.get("choices")
+        content = None
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message")
+            if isinstance(message, dict):
+                content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise LLMUnavailable("The LLM provider returned an empty response.")
+        raw_usage = body.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        prompt_text = "".join(m.get("content", "") for m in messages)
+        return LLMResult(
+            content=content.strip(),
+            provider=self.name,
+            model=self.config.model,
+            input_tokens=int(usage.get("prompt_tokens") or _estimate_tokens(prompt_text)),
+            output_tokens=int(usage.get("completion_tokens") or _estimate_tokens(content)),
+        )
+
+
+class AnthropicProvider:
+    name = "anthropic"
+
+    def __init__(self, config: LLMConfig, transport: Transport | None = None) -> None:
+        self.config = config
+        self.transport = transport or _http_transport
+
+    def complete(self, messages: list[dict[str, str]], *, max_tokens: int, timeout: float) -> LLMResult:
+        system = "\n".join(m["content"] for m in messages if m.get("role") == "system")
+        chat = [m for m in messages if m.get("role") in {"user", "assistant"}]
+        payload: dict[str, Any] = {
+            "model": self.config.model,
+            "max_tokens": max_tokens,
+            "messages": chat or [{"role": "user", "content": "Hello"}],
+        }
+        if system:
+            payload["system"] = system
+        body = self.transport(
+            self.config.base_url.rstrip("/") + "/v1/messages",
+            {"x-api-key": self.config.api_key, "anthropic-version": "2023-06-01"},
+            payload,
+            timeout,
+        )
+        blocks = body.get("content")
+        texts = [
+            str(b.get("text"))
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text" and b.get("text")
+        ] if isinstance(blocks, list) else []
+        content = "\n".join(texts).strip()
+        if not content:
+            raise LLMUnavailable("The LLM provider returned an empty response.")
+        raw_usage = body.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        prompt_text = "".join(m.get("content", "") for m in messages)
+        return LLMResult(
+            content=content,
+            provider=self.name,
+            model=self.config.model,
+            input_tokens=int(usage.get("input_tokens") or _estimate_tokens(prompt_text)),
+            output_tokens=int(usage.get("output_tokens") or _estimate_tokens(content)),
+        )
+
+
+def make_provider(config: LLMConfig, transport: Transport | None = None):
+    if config.provider == "anthropic":
+        return AnthropicProvider(config, transport)
+    return OpenAICompatibleProvider(config, transport)
+
+
+_DEFAULTS = {
+    "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
+    "anthropic": ("https://api.anthropic.com", "claude-sonnet-4-5"),
+}
+
+
+def default_base_url(provider: str) -> str:
+    return _DEFAULTS.get(provider, _DEFAULTS["openai"])[0]
+
+
+def default_model(provider: str) -> str:
+    return _DEFAULTS.get(provider, _DEFAULTS["openai"])[1]
+
+
+def env_config() -> LLMConfig | None:
+    """Operator-configured brain from env; legacy gateway key still works."""
+    provider = os.getenv("OAE_LLM_PROVIDER", "").strip().lower()
+    api_key = os.getenv("OAE_LLM_API_KEY", "").strip()
+    if provider and api_key:
+        if provider not in _DEFAULTS:
+            return None
+        return LLMConfig(
+            provider=provider,
+            model=os.getenv("OAE_LLM_MODEL", "").strip() or default_model(provider),
+            api_key=api_key,
+            base_url=os.getenv("OAE_LLM_BASE_URL", "").strip() or default_base_url(provider),
+            source="env",
+        )
+    gateway_key = os.getenv("AI_GATEWAY_API_KEY") or os.getenv("VERCEL_OIDC_TOKEN")
+    if gateway_key:
+        return LLMConfig(
+            provider="openai",
+            model=os.getenv("OAE_AI_MODEL", "alibaba/qwen3-coder-next"),
+            api_key=gateway_key,
+            base_url="https://ai-gateway.vercel.sh/v1",
+            source="gateway",
+        )
+    return None

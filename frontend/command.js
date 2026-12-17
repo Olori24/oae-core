@@ -93,6 +93,15 @@
             <button id="oae-resume-run" type="button" class="oae-continuity-button" disabled>Resume run</button>
             <p id="oae-continuity-status" role="status">Projects, saved context and checkpoints are stored separately from chat history.</p>
           </div>
+          <div class="oae-brain-bar">
+            <span id="oae-brain-status" role="status">Brain: checking…</span>
+            <form id="oae-brain-form" class="oae-brain-form">
+              <label class="oae-select"><span>PROVIDER</span><select id="oae-brain-provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option></select></label>
+              <label class="oae-input-mini"><span>MODEL</span><input id="oae-brain-model" placeholder="default model" /></label>
+              <label class="oae-input-mini"><span>API KEY (BYOK, encrypted)</span><input id="oae-brain-key" type="password" autocomplete="off" placeholder="sk-…" /></label>
+              <button type="submit" class="oae-continuity-button">Connect brain</button>
+            </form>
+          </div>
           <form id="oae-composer-form" class="oae-composer">
             <button id="oae-attach" type="button" class="oae-icon-button" title="Attach document, image, audio or video">＋</button>
             <input id="oae-file" type="file" hidden accept=".pdf,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.mp4,.mp3,.wav,.m4a" multiple />
@@ -127,6 +136,15 @@
   const closeDrawer = () => setDrawer(false);
   const drawerOpen = () => document.querySelector(".oae-command-sidebar")?.classList.contains("is-open");
 
+  async function loadBrainStatus() {
+    try {
+      const r = await api("/v1/brain/status");
+      $("oae-brain-status").textContent = r.brain_mode === "llm"
+        ? `Brain: LLM · ${r.provider} · ${r.model}`
+        : "Brain: heuristic (connect a model key for the full LLM brain)";
+    } catch { $("oae-brain-status").textContent = "Brain: heuristic"; }
+  }
+
   function bind() {
     $("oae-new-session").onclick = async () => { closeDrawer(); await createSession(); };
     $("oae-mode").value = state.mode;
@@ -154,6 +172,19 @@
     $("oae-history-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadSessions($("oae-history-search").value.trim()), 180); });
     $("oae-advanced-toggle").onclick = () => { const shell = $("oae-command-center"); const open = shell.classList.toggle("show-advanced"); $("oae-advanced-toggle").setAttribute("aria-expanded", String(open)); $("oae-advanced-toggle").textContent = open ? "Advanced ▴" : "Advanced ▾"; };
     $("oae-project-create").onclick = createProject;
+    loadBrainStatus();
+    $("oae-brain-form").addEventListener("submit", async e => {
+      e.preventDefault();
+      const apiKey = $("oae-brain-key").value.trim();
+      if (!apiKey) { $("oae-brain-status").textContent = "Brain: paste a model API key to connect (stored encrypted, never shown again)."; return; }
+      try {
+        const body = { provider: $("oae-brain-provider").value, api_key: apiKey };
+        const model = $("oae-brain-model").value.trim(); if (model) body.model = model;
+        const r = await api("/v1/brain/config", { method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
+        $("oae-brain-key").value = "";
+        $("oae-brain-status").textContent = `Brain: LLM · ${r.provider} · ${r.model} (your key, encrypted)`;
+      } catch (err) { $("oae-brain-status").textContent = `Brain: ${err.message}`; }
+    });
     $("oae-repository-add-toggle").onclick = () => {
       const form = $("oae-repository-add-form");
       form.hidden = !form.hidden;

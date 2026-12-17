@@ -87,6 +87,31 @@
         "title": "AIRespondRequest",
         "type": "object"
       },
+      "AIToolPlanRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "prompt": {
+            "maxLength": 4000,
+            "minLength": 3,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 50,
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "title": "AIToolPlanRequest",
+        "type": "object"
+      },
       "AgentDecisionRequest": {
         "additionalProperties": false,
         "properties": {
@@ -271,6 +296,55 @@
           "file"
         ],
         "title": "Body_upload_attachment_v1_conversations__conversation_id__attachments_post",
+        "type": "object"
+      },
+      "BrainConfigWrite": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "maxLength": 500,
+            "minLength": 8,
+            "title": "Api Key",
+            "type": "string"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "provider": {
+            "enum": [
+              "openai",
+              "anthropic"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "api_key"
+        ],
+        "title": "BrainConfigWrite",
         "type": "object"
       },
       "ChangeSetSyncRequest": {
@@ -2861,6 +2935,165 @@
         "summary": "Ai Status",
         "tags": [
           "ai"
+        ]
+      }
+    },
+    "/v1/ai/tool-plan": {
+      "post": {
+        "description": "Propose connected-tool calls; proposals only, writes still need approval.",
+        "operationId": "ai_tool_plan_v1_ai_tool_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIToolPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ai Tool Plan",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/v1/brain/config": {
+      "delete": {
+        "operationId": "delete_brain_config_v1_brain_config_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Brain Config",
+        "tags": [
+          "brain"
+        ]
+      },
+      "put": {
+        "operationId": "put_brain_config_v1_brain_config_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrainConfigWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Brain Config",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/v1/brain/status": {
+      "get": {
+        "operationId": "get_brain_status_v1_brain_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Brain Status",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/v1/brain/usage": {
+      "get": {
+        "operationId": "get_brain_usage_v1_brain_usage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Brain Usage",
+        "tags": [
+          "brain"
         ]
       }
     },
