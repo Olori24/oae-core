@@ -74,6 +74,7 @@ def test_postgres_migration_files_are_ordered_and_present():
         "0101_conversation_history_controls.sql",
         "0102_worker_rls_policies.sql",
         "0103_prompt_missions.sql",
+        "0104_tool_connections.sql",
     ]
 
 
