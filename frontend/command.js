@@ -71,6 +71,7 @@
           <div id="oae-messages" class="oae-messages" aria-live="polite"></div>
         </section>
         <section class="oae-composer-wrap">
+          <button id="oae-advanced-toggle" type="button" class="oae-advanced-toggle" aria-expanded="false">Advanced ▾</button>
           <div class="oae-toolbar">
             <label class="oae-select"><span>MODE</span><select id="oae-mode"><option value="ask">BUILD · from idea</option><option value="plan">PLAN · prepare changes</option><option value="execute">EXECUTE · authorized changes</option></select></label>
             <div class="oae-repository-picker"><label class="oae-select"><span>REPOSITORY</span><select id="oae-repository"><option value="">Current / none</option></select></label><button id="oae-repository-add-toggle" type="button" class="oae-continuity-button" aria-expanded="false">＋ Add repo</button></div>
@@ -151,6 +152,7 @@
     setDrawer(false);
     $("oae-signout").onclick = () => { try { localStorage.removeItem(KEY); localStorage.removeItem(SESSION_KEY); } catch {} location.reload(); };
     $("oae-history-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadSessions($("oae-history-search").value.trim()), 180); });
+    $("oae-advanced-toggle").onclick = () => { const shell = $("oae-command-center"); const open = shell.classList.toggle("show-advanced"); $("oae-advanced-toggle").setAttribute("aria-expanded", String(open)); $("oae-advanced-toggle").textContent = open ? "Advanced ▴" : "Advanced ▾"; };
     $("oae-project-create").onclick = createProject;
     $("oae-repository-add-toggle").onclick = () => {
       const form = $("oae-repository-add-form");
