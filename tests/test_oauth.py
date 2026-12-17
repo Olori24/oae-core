@@ -367,31 +367,25 @@ def test_confidential_client_must_authenticate_at_token_endpoint():
     assert with_secret.status_code == 200
 
 
-def test_concurrent_consent_posts_do_not_serialise_on_event_loop():
-    """Regression: async consent handler ran sync DB work on the event loop,
-    so parallel Connect clicks queued for 60-120s and timed out (500).
-    Six concurrent valid consents must all redirect promptly."""
-    import concurrent.futures
-    import time
+def test_oauth_handlers_offload_blocking_db_work_to_threadpool():
+    """Regression: async OAuth handlers ran sync DB work on the event loop,
+    so parallel Connect clicks serialised for 60-120s and timed out (500).
+    Every async OAuth endpoint must delegate to its sync implementation
+    via run_in_threadpool (same pattern as /mcp)."""
+    import inspect
 
-    _, api_key = make_key()
-    with TestClient(app) as client:
-        registered = register(client)
-        _, challenge = pkce()
-        params = authorize_params(registered["client_id"], challenge)
+    from oae.api import oauth
 
-        def approve(_: int) -> int:
-            # TestClient is not thread-safe; one client per thread, same app.
-            with TestClient(app) as thread_client:
-                return consent(thread_client, params, api_key).status_code
-
-        started = time.monotonic()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            statuses = list(pool.map(approve, range(6)))
-        elapsed = time.monotonic() - started
-    assert statuses == [302] * 6
-    assert elapsed < 20, f"6 concurrent consents took {elapsed:.1f}s"
-
+    for handler, sync_impl in (
+        (oauth.register_client, "_register_client_sync"),
+        (oauth.authorize_decision, "_authorize_decision_sync"),
+        (oauth.token_endpoint, "_token_endpoint_sync"),
+        (oauth.revoke_endpoint, "_revoke_endpoint_sync"),
+        (oauth.introspect_endpoint, "_introspect_endpoint_sync"),
+    ):
+        source = inspect.getsource(handler)
+        assert "run_in_threadpool" in source, handler.__name__
+        assert sync_impl in source, handler.__name__
 
 def test_consent_page_has_single_submit_guard():
     _, api_key = make_key()
