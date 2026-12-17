@@ -1,5 +1,5 @@
-const CACHE_NAME = "oae-core-shell-v1";
-const SHELL = ["/", "/manifest.webmanifest", "/assets/app.css", "/assets/app.js", "/assets/icons/icon-192.svg", "/assets/icons/icon-512.svg"];
+const CACHE_NAME = "oae-core-shell-v2";
+const SHELL = ["/", "/manifest.webmanifest", "/assets/app.css", "/assets/app.js", "/assets/command.css", "/assets/command.js", "/assets/i18n.js", "/assets/multilingual.css", "/assets/multilingual-runtime.js", "/assets/icons/icon-192.svg", "/assets/icons/icon-512.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

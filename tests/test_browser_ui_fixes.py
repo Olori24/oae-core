@@ -58,3 +58,28 @@ def test_conversation_search_no_match_returns_empty(tmp_path, monkeypatch):
     assert wildcard.status_code == 200 and wildcard.json() == []
     match = client.get("/v1/history/conversations", headers=headers, params={"q": "alpha"})
     assert match.status_code == 200 and len(match.json()) == 1
+
+
+def test_index_assets_are_content_versioned():
+    # Platform static layer caches /assets/* for hours; versioned URLs are
+    # how UI fixes reach returning browsers.
+    client = TestClient(app)
+    html = client.get("/").text
+    for asset in ("app.css", "command.css", "command.js", "i18n.js", "app.js"):
+        assert f"/assets/{asset}?v=" in html, asset
+    sw = (ROOT / "frontend/sw.js").read_text()
+    assert "oae-core-shell-v2" in sw
+    # Explicit saved mode wins over restored conversation mode; GET retries.
+    assert "localStorage.getItem(MODE_KEY) ? savedMode()" in COMMAND_JS
+    assert "r.status >= 500" in COMMAND_JS
+
+
+def test_history_empty_search_returns_200(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path}/empty.db")
+    client = TestClient(app)
+    created = client.post("/v1/tenants", json={"name": "empty-search"})
+    headers = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    client.post("/v1/conversations", headers=headers, json={"title": "Alpha"})
+    for params in ({}, {"q": ""}, {"q": "   "}):
+        r = client.get("/v1/history/conversations", headers=headers, params=params)
+        assert r.status_code == 200, r.text
