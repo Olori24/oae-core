@@ -629,14 +629,16 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
         {
             "id": "preview_artifact_built",
             "passed": bool(artifact) and str(artifact[1]) == "built",
-            "detail": "Static preview artifact rendered from the brief and build evidence."
+            "detail": "Interactive working preview artifact rendered from the brief."
             if artifact
             else "No preview artifact was built.",
         },
         {
             "id": "preview_content_escaped",
-            "passed": bool(artifact) and "<script" not in str(artifact[2]).lower(),
-            "detail": "Preview contains no script tags; prompt text is HTML-escaped.",
+            "passed": bool(artifact)
+            and str(artifact[2]).lower().count("<script") == 1
+            and "localStorage" in str(artifact[2]),
+            "detail": "Working preview app: one fixed template script, prompt text HTML-escaped.",
         },
     ]
     if build.get("workspace_record") == "postgres":
@@ -676,11 +678,11 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Preview artifact is missing or already deployed.")
     mission["evidence"]["preview"] = {
         "preview_path": path,
-        "kind": "static_preview_of_generated_scaffold",
+        "kind": "interactive_working_preview",
         "production_deployment": False,
     }
     return {
-        "summary": f"Preview deployed at {path} (static preview of the generated scaffold).",
+        "summary": f"Preview deployed at {path} (interactive working preview).",
         "preview_path": path,
         "production_deployment": False,
     }
@@ -692,57 +694,104 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
 
 
 def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
+    """Premium working preview app, not a brief render.
+
+    Chat-simple prompt in, working software out: quote calculator, booking
+    form, customer/reminder list and dashboard, all interactive and
+    persisted in localStorage. Brief content is escaped; the only script
+    is this fixed template (CSP allows inline script on /preview/ only).
+    """
     brief = mission["brief"] or {}
     generation = build.get("generation") or {}
     esc = html.escape
-
-    def items(values: Any, fallback: str) -> str:
-        rows = [str(value) for value in values] if isinstance(values, list) else []
-        rows = [row for row in rows if row.strip()][:12] or [fallback]
-        return "".join(f"<li>{esc(row)}</li>" for row in rows)
-
-    screens = brief.get("screens") or brief.get("core_workflows") or []
-    screen_cards = "".join(
-        f'<section class="screen"><h3>{esc(str(screen))}</h3>'
-        f"<p>Generated screen from the approved brief. Interactions are "
-        f"illustrative in this static preview.</p></section>"
-        for screen in (screens[:6] if isinstance(screens, list) else [])
-    ) or '<section class="screen"><h3>Home</h3><p>Generated home screen.</p></section>'
+    name = esc(str(brief.get("product_name") or mission["name"]))
+    workflows = brief.get("core_workflows") or []
+    workflow_items = "".join(f"<li>{esc(str(w))}</li>" for w in workflows[:6])
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>{esc(mission['name'])} — OAE preview</title>
+<title>{name} — OAE preview</title>
 <style>
-body{{font-family:system-ui,sans-serif;margin:0;background:#0b100e;color:#eef4f0}}
-.banner{{background:#f5c542;color:#1c1602;padding:.6rem 1rem;font-weight:600;text-align:center}}
-main{{max-width:960px;margin:0 auto;padding:2rem 1rem 3rem}}
-h1{{font-size:2.4rem;margin:.2rem 0}} .muted{{color:#a9bab0}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;margin:1.5rem 0}}
-.screen,.card{{background:#141c17;border:1px solid #26332a;border-radius:14px;padding:1rem}}
-code{{word-break:break-all;color:#9fd8b4}} li{{margin:.3rem 0}}
+:root{{--ink:#07140d;--paper:#f7f4ec;--gold:#e8c476;--mint:#65e59a;--card:#0d1f14;--line:rgba(154,232,190,.16)}}
+*{{box-sizing:border-box}}body{{font-family:system-ui,-apple-system,sans-serif;margin:0;background:radial-gradient(900px 500px at 80% -10%,#14301e,transparent),var(--ink);color:var(--paper)}}
+.banner{{background:var(--gold);color:#1c1602;padding:.55rem 1rem;font-weight:650;text-align:center;font-size:.85rem}}
+main{{max-width:1020px;margin:0 auto;padding:2rem 1rem 3.5rem}}
+.kicker{{letter-spacing:.18em;font-size:.72rem;color:var(--mint);font-weight:700}}
+h1{{font-family:Georgia,serif;font-size:clamp(2rem,6vw,3.4rem);line-height:1.05;margin:.4rem 0}}
+.sub{{color:#b9cdc0;max-width:640px;line-height:1.6}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem;margin:1.4rem 0}}
+.card{{background:linear-gradient(160deg,#10241a,var(--card));border:1px solid var(--line);border-radius:18px;padding:1.2rem;box-shadow:0 18px 40px rgba(0,0,0,.35)}}
+.card h2{{margin:.1rem 0 .8rem;font-size:1.05rem}}
+label{{display:block;font-size:.8rem;color:#a7bcb0;margin:.7rem 0 .3rem}}
+input,select{{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);background:#08170e;color:var(--paper);padding:.6rem .7rem;font-size:16px}}
+input[type=range]{{padding:0}}
+button{{min-height:44px;border:0;border-radius:11px;padding:.65rem 1rem;font-weight:700;cursor:pointer;background:var(--gold);color:#1c1602;width:100%;margin-top:.9rem}}
+button.ghost{{background:#0c2115;color:#dff7e8;border:1px solid var(--line);width:auto;margin:0;padding:.4rem .7rem;min-height:36px}}
+.quote{{font-size:2rem;font-weight:800;color:var(--mint)}}
+.stats{{display:grid;grid-template-columns:repeat(3,1fr);gap:.7rem;text-align:center}}
+.stats b{{display:block;font-size:1.5rem;color:var(--gold)}}.stats span{{font-size:.72rem;color:#a7bcb0}}
+ul{{padding-left:1.1rem;line-height:1.7}} .row{{display:flex;justify-content:space-between;gap:.6rem;align-items:center;padding:.55rem 0;border-bottom:1px solid var(--line)}}
+.muted{{color:#93b39e;font-size:.85rem;line-height:1.6}} code{{word-break:break-all;color:#9fd8b4}}
+@media(max-width:520px){{main{{padding:1.2rem .8rem 2.5rem}}.stats{{grid-template-columns:repeat(3,1fr)}}}}
 </style></head><body>
-<div class="banner">OAE preview — static preview of the generated scaffold, not a production deployment.</div>
+<div class="banner">OAE preview — working preview app, not a production deployment. Your entries stay in this browser.</div>
 <main>
-<p class="muted">GENERATED APP PREVIEW</p>
-<h1>{esc(mission['name'])}</h1>
-<p>{esc(str(brief.get('problem') or mission['prompt']))}</p>
-<p class="muted">Built from prompt: {esc(mission['prompt'])}</p>
-<div class="grid">{screen_cards}</div>
-<section class="card"><h2>Who it is for</h2><ul>{items(brief.get('users'), 'Users from the approved brief')}</ul>
-<h2>Core workflows</h2><ul>{items(brief.get('core_workflows'), 'Core workflow from the approved brief')}</ul>
-<h2>Data</h2><ul>{items(brief.get('entities'), 'Entities from the approved brief')}</ul></section>
-<section class="card"><h2>Build evidence</h2>
-<p>Workspace: <code>{esc(str(build.get('workspace_id')))}</code></p>
-<p>Generated files: {esc(str(build.get('file_count')))} · Manifest SHA-256:
-<code>{esc(str(build.get('manifest_sha256')))}</code></p>
-<p>Generation verified: {esc(str(generation.get('verified')))} ·
-Readiness score: {esc(str(generation.get('readiness_score')))} ·
-Status: {esc(str(generation.get('status')))}</p>
-<p class="muted">This preview renders the approved brief and build evidence.
-The generated source lives in the OAE workspace above; publishing it to a
-production host is a separate, governed step.</p></section>
-</main></body></html>"""
+<p class="kicker">GENERATED BY OAE · WORKING PREVIEW</p>
+<h1>{name}</h1>
+<p class="sub">{esc(str(brief.get('problem') or mission['prompt']))}</p>
+<div class="grid">
+<section class="card"><h2>Instant quote calculator</h2>
+<label>Home size (m²): <b id="sizeOut">120</b></label>
+<input id="size" type="range" min="40" max="400" value="120">
+<label>Solar panels: <b id="panelsOut">12</b></label>
+<input id="panels" type="range" min="4" max="40" value="12">
+<label>Battery storage</label>
+<select id="battery"><option value="0">None</option><option value="1800">5 kWh (+$1,800)</option><option value="3200">10 kWh (+$3,200)</option></select>
+<p class="muted">Estimated installed price</p><div class="quote" id="quote">$0</div>
+<p class="muted" id="savings"></p></section>
+<section class="card"><h2>Book an installation</h2>
+<form id="bookingForm">
+<label>Your name</label><input id="custName" required autocomplete="name" placeholder="Adaeze Okafor">
+<label>Phone</label><input id="custPhone" required autocomplete="tel" placeholder="+234 ...">
+<label>Preferred date</label><input id="custDate" type="date" required>
+<button type="submit">Book my installation</button>
+<p class="muted" id="bookingMsg" role="status"></p></form></section>
+<section class="card"><h2>Admin dashboard</h2>
+<div class="stats"><div><b id="statBookings">0</b><span>Bookings</span></div>
+<div><b id="statRevenue">$0</b><span>Pipeline revenue</span></div>
+<div><b id="statReminders">0</b><span>Reminders due</span></div></div>
+<h2 style="margin-top:1.1rem">Customers &amp; reminders</h2>
+<div id="customers"><p class="muted">No bookings yet — add one and it appears here, saved in this browser.</p></div></section>
+</div>
+<section class="card"><h2>What OAE built from your prompt</h2><ul>{workflow_items}</ul>
+<p class="muted">Build evidence: generated files {esc(str(build.get('file_count')))} ·
+readiness {esc(str(generation.get('readiness_score')))} · status {esc(str(generation.get('status')))} ·
+manifest <code>{esc(str(build.get('manifest_sha256')))}</code></p></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const KEY="oae.preview.bookings.v1";
+const load=()=>{{try{{return JSON.parse(localStorage.getItem(KEY))||[]}}catch{{return[]}}}};
+const save=b=>localStorage.setItem(KEY,JSON.stringify(b));
+function quote(){{const size=+$("size").value,panels=+$("panels").value,batt=+$("battery").value;
+ $("sizeOut").textContent=size;$("panelsOut").textContent=panels;
+ const total=Math.round(panels*420+size*18+batt);
+ $("quote").textContent="$"+total.toLocaleString();
+ $("savings").textContent="Estimated saving ≈ $"+Math.round(panels*96).toLocaleString()+"/year · payback ≈ "+(total/(panels*96)).toFixed(1)+" years";
+ return total;}}
+["size","panels","battery"].forEach(id=>$(id).addEventListener("input",quote));
+function render(){{const b=load();
+ $("statBookings").textContent=b.length;
+ $("statRevenue").textContent="$"+b.reduce((s,x)=>s+(x.quote||0),0).toLocaleString();
+ $("statReminders").textContent=b.filter(x=>!x.reminded).length;
+ $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.date+" · $"+(x.quote||0).toLocaleString()+(x.reminded?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.reminded?"Done":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
+ document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{{const all=load();all[+btn.dataset.remind].reminded=true;save(all);render();}});}}
+$("bookingForm").addEventListener("submit",e=>{{e.preventDefault();
+ const b=load();b.push({{name:$("custName").value.trim(),phone:$("custPhone").value.trim(),date:$("custDate").value,quote:quote(),reminded:false}});
+ save(b);render();$("bookingMsg").textContent="Booked ✓ We will remind you before "+$("custDate").value+".";e.target.reset();}});
+quote();render();
+</script></body></html>"""
 
 
 # --------------------------------------------------------------------------

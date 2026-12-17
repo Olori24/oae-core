@@ -101,6 +101,11 @@
   .oae-menu-toggle{display:grid;place-items:center}
   .oae-command-sidebar{display:flex;position:fixed;inset:0 auto 0 0;width:min(300px,86vw);z-index:120;transform:translateX(-105%);transition:transform .22s ease;box-shadow:24px 0 60px rgba(0,0,0,.45);overflow-y:auto}
   .oae-command-sidebar.is-open{transform:none}
+  .oae-drawer-close{display:grid}
+  .oae-drawer-backdrop{display:block;position:fixed;inset:0;z-index:110;background:rgba(2,8,5,.62);backdrop-filter:blur(2px)}
+  .oae-drawer-backdrop[hidden]{display:none}
+  body.oae-drawer-open{overflow:hidden}
+  .oae-command-sidebar{touch-action:pan-y}
   .oae-command-header{padding:0 12px;gap:10px}
   .oae-status-text{display:none}
   .oae-context-line{max-width:none;font-size:9px}
@@ -202,3 +207,16 @@
   .oae-command-sidebar{width:min(300px,92vw)}
   .oae-examples button{padding:10px 11px}
 }
+
+/* Mobile drawer escape routes: close button, backdrop, swipe, Esc, back. */
+.oae-drawer-close{display:none;margin-left:auto;width:44px;height:44px;border:1px solid rgba(154,232,190,.25);border-radius:10px;background:#0c2115;color:#dff7e8;font-size:16px;cursor:pointer;place-items:center}
+.oae-drawer-backdrop{display:none}
+
+
+
+/* Chat-first calm workspace: advanced controls hidden until requested. */
+.oae-advanced-toggle{align-self:flex-end;min-height:36px;border:1px solid rgba(154,232,190,.18);border-radius:999px;background:transparent;color:#a7bcb0;font:600 11px system-ui,sans-serif;padding:.35rem .8rem;cursor:pointer}
+#oae-command-center:not(.show-advanced) .oae-continuity-bar,
+#oae-command-center:not(.show-advanced) .oae-repository-picker,
+#oae-command-center:not(.show-advanced) .oae-input-mini{display:none}
+.oae-composer-wrap{display:flex;flex-direction:column}

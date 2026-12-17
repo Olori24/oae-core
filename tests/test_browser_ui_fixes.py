@@ -83,3 +83,51 @@ def test_history_empty_search_returns_200(tmp_path, monkeypatch):
     for params in ({}, {"q": ""}, {"q": "   "}):
         r = client.get("/v1/history/conversations", headers=headers, params=params)
         assert r.status_code == 200, r.text
+
+
+def test_mobile_drawer_has_escape_routes_and_persistence():
+    # CEO phone screenshot: drawer covered screen with no way back.
+    for marker in ('id="oae-drawer-close"', 'id="oae-drawer-backdrop"',
+                   'aria-controls="oae-command-sidebar"', "closeDrawer",
+                   '"Escape"', '"popstate"', "touchstart", "touchend",
+                   "dx < -48", "setDrawer(false)"):
+        assert marker in COMMAND_JS, marker
+    # Selecting a conversation or starting a new one closes the drawer.
+    assert "closeDrawer(); await openSession" in COMMAND_JS
+    assert "closeDrawer(); await createSession" in COMMAND_JS
+    # Backdrop + close button only on mobile; scroll locked while open.
+    assert ".oae-drawer-backdrop[hidden]{display:none}" in COMMAND_CSS
+    assert "body.oae-drawer-open{overflow:hidden}" in COMMAND_CSS
+    # Persistence: conversation, mode and project survive reload.
+    assert 'localStorage.setItem(SESSION_KEY, state.conversation.id)' in COMMAND_JS
+    assert 'localStorage.getItem(SESSION_KEY)' in COMMAND_JS
+    assert 'localStorage.setItem("oae.active_project", id)' in COMMAND_JS
+
+
+def test_detailed_prompt_brief_is_specific_and_build_ready():
+    from oae.core.product_builder import _fallback
+    brief = _fallback(
+        "Build a premium booking app for a solar installation business: "
+        "instant quote calculator by home size and panels, booking form with "
+        "date picker, customer list with reminder status, and an admin "
+        "dashboard with revenue and upcoming jobs. Mobile-first.")
+    assert brief.product_name == "Solar Booking Studio"
+    assert brief.build_ready and brief.missing == []
+    assert any("quote" in w.lower() for w in brief.core_workflows)
+    assert "Customer" in brief.entities and brief.notifications
+
+
+def test_preview_is_working_app_not_brief_render():
+    from oae.api.prompt_missions import render_preview_html
+    from oae.core.product_builder import _fallback
+    brief = _fallback("Build a premium booking app for a solar business: "
+                      "quote calculator, booking form, dashboard")
+    html = render_preview_html(
+        {"name": brief.product_name, "prompt": "x<script>alert(1)</script>",
+         "brief": brief.to_dict()},
+        {"file_count": 10, "manifest_sha256": "abc",
+         "generation": {"readiness_score": 100, "status": "production_candidate"}})
+    for marker in ("Instant quote calculator", "Book an installation",
+                   "Admin dashboard", "localStorage", "bookingForm"):
+        assert marker in html, marker
+    assert "<script>alert(1)</script>" not in html
