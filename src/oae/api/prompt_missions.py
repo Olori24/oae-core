@@ -1,0 +1,1059 @@
+"""Prompt-to-preview missions: one prompt, visible stages, honest evidence.
+
+Flow: prompt -> plan (product brief + engineering plan) -> approval gate
+(approver role) -> build job (greenfield scaffold generation) -> verify job
+(evidence checks) -> deploy-preview job (static preview artifact served at a
+signed URL). Progress is a per-mission event timeline the UI long-polls.
+
+Governance boundary: build/verify/deploy here only do what the existing
+greenfield-workspace endpoint already allows a requester to do -- generate a
+scaffold into an isolated workspace and render a static preview of it. They
+do not mutate repositories, run arbitrary shell commands, or publish code,
+so they are not ``build`` worker-authorization jobs. The approval gate is a
+mission-level product decision recorded with the approving principal; an
+owner approving their own mission is recorded as ``self_approved`` rather
+than hidden. The preview is labelled as a preview of the generated
+scaffold, never as a production deployment.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html
+import json
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from oae.api.auth import (
+    TenantPrincipal,
+    require_approver_principal,
+    require_principal,
+    require_requester_principal,
+)
+from oae.api.config import settings
+from oae.api.db import db
+from oae.api.durable_jobs import DurableJobRepository
+from oae.api.workspace_manager import WorkspaceManager
+from oae.api.workspace_paths import resolve_workspace_root
+from oae.core.engineering_planner import build_engineering_plan
+from oae.core.product_builder import build_product_brief
+from oae.core.vertical_slice_mission import VerticalSliceMission
+
+router = APIRouter(tags=["prompt-missions"])
+
+STAGE_ORDER = ("plan", "approval", "build", "verify", "deploy_preview")
+STAGE_TITLES = {
+    "plan": "Plan",
+    "approval": "Approval gate",
+    "build": "Build generated app",
+    "verify": "Verify evidence",
+    "deploy_preview": "Deploy preview",
+}
+JOB_STAGES = ("build", "verify", "deploy_preview")
+TERMINAL_STATUSES = {"preview_ready", "rejected", "verification_failed", "failed"}
+
+
+class PromptMissionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    prompt: str = Field(min_length=10, max_length=4000)
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+
+
+class PromptMissionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# --------------------------------------------------------------------------
+# Schema (SQLite dev + PostgreSQL prod; tracked migration 0103 mirrors this)
+# --------------------------------------------------------------------------
+
+_SQLITE_DDL = (
+    """CREATE TABLE IF NOT EXISTS prompt_missions (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, prompt TEXT NOT NULL,
+        name TEXT NOT NULL, status TEXT NOT NULL, stages TEXT NOT NULL,
+        brief TEXT NOT NULL, plan TEXT NOT NULL, evidence TEXT NOT NULL,
+        workspace_id TEXT, created_by TEXT NOT NULL, approved_by TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (tenant_id, id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS prompt_mission_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL, tenant_id TEXT NOT NULL, mission_id TEXT NOT NULL,
+        event_type TEXT NOT NULL, stage TEXT, message TEXT NOT NULL,
+        data TEXT NOT NULL, created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS prompt_preview_artifacts (
+        mission_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
+        html TEXT NOT NULL, sha256 TEXT NOT NULL, status TEXT NOT NULL,
+        created_at TEXT NOT NULL, deployed_at TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_prompt_missions_tenant_created "
+    "ON prompt_missions(tenant_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_prompt_mission_events_mission_seq "
+    "ON prompt_mission_events(tenant_id, mission_id, seq)",
+)
+
+_POSTGRES_DDL = (
+    """CREATE TABLE IF NOT EXISTS prompt_missions (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, prompt TEXT NOT NULL,
+        name TEXT NOT NULL, status TEXT NOT NULL, stages JSONB NOT NULL,
+        brief JSONB NOT NULL, plan JSONB NOT NULL, evidence JSONB NOT NULL,
+        workspace_id TEXT, created_by TEXT NOT NULL, approved_by TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (tenant_id, id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS prompt_mission_events (
+        seq BIGSERIAL PRIMARY KEY,
+        id TEXT NOT NULL, tenant_id TEXT NOT NULL, mission_id TEXT NOT NULL,
+        event_type TEXT NOT NULL, stage TEXT, message TEXT NOT NULL,
+        data JSONB NOT NULL, created_at TEXT NOT NULL,
+        UNIQUE (tenant_id, id),
+        FOREIGN KEY (tenant_id, mission_id)
+            REFERENCES prompt_missions (tenant_id, id) ON DELETE CASCADE
+    )""",
+    # Preview artifacts are served by signed URL without a tenant session,
+    # so this table intentionally has no RLS policy; the app only serves a
+    # row whose status is 'deployed' and whose HMAC token verifies.
+    """CREATE TABLE IF NOT EXISTS prompt_preview_artifacts (
+        mission_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
+        html TEXT NOT NULL, sha256 TEXT NOT NULL, status TEXT NOT NULL,
+        created_at TEXT NOT NULL, deployed_at TEXT
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_prompt_missions_tenant_created "
+    "ON prompt_missions(tenant_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_prompt_mission_events_mission_seq "
+    "ON prompt_mission_events(tenant_id, mission_id, seq)",
+    "ALTER TABLE prompt_missions ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE prompt_mission_events ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE prompt_missions FORCE ROW LEVEL SECURITY",
+    "ALTER TABLE prompt_mission_events FORCE ROW LEVEL SECURITY",
+    "DROP POLICY IF EXISTS prompt_missions_tenant_isolation ON prompt_missions",
+    """CREATE POLICY prompt_missions_tenant_isolation ON prompt_missions
+        USING (tenant_id = current_setting('oae.tenant_id', true))
+        WITH CHECK (tenant_id = current_setting('oae.tenant_id', true))""",
+    "DROP POLICY IF EXISTS prompt_mission_events_tenant_isolation ON prompt_mission_events",
+    """CREATE POLICY prompt_mission_events_tenant_isolation ON prompt_mission_events
+        USING (tenant_id = current_setting('oae.tenant_id', true))
+        WITH CHECK (tenant_id = current_setting('oae.tenant_id', true))""",
+)
+
+_ENSURE_LOCK = threading.Lock()
+_ENSURED: set[str] = set()
+
+
+def _ensure_tables() -> None:
+    backend = settings.database_backend
+    key = f"{backend}:{settings.resolved_database_url}"
+    with _ENSURE_LOCK:
+        if key in _ENSURED:
+            return
+        with db() as conn:
+            if backend == "postgres":
+                exists = conn.execute(
+                    "SELECT 1 FROM information_schema.tables "
+                    "WHERE table_schema = current_schema() AND table_name = 'prompt_missions'"
+                ).fetchone()
+                if not exists:
+                    # Serialise concurrent API instances creating the schema.
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended('oae:prompt-missions', 0))"
+                    )
+                    for statement in _POSTGRES_DDL:
+                        conn.execute(statement)
+            else:
+                for statement in _SQLITE_DDL:
+                    conn.execute(statement)
+        _ENSURED.add(key)
+
+
+# --------------------------------------------------------------------------
+# Mission record helpers
+# --------------------------------------------------------------------------
+
+
+def _json(value: Any) -> Any:
+    if isinstance(value, str):
+        return json.loads(value) if value else {}
+    return value if value is not None else {}
+
+
+def _initial_stages() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": stage,
+            "title": STAGE_TITLES[stage],
+            "status": "pending",
+            "started_at": None,
+            "completed_at": None,
+            "detail": None,
+            "evidence": {},
+        }
+        for stage in STAGE_ORDER
+    ]
+
+
+def _stage(mission: dict[str, Any], stage_id: str) -> dict[str, Any]:
+    return next(item for item in mission["stages"] if item["id"] == stage_id)
+
+
+def _row_to_mission(row) -> dict[str, Any]:
+    return {
+        "id": str(row[0]),
+        "tenant_id": str(row[1]),
+        "prompt": str(row[2]),
+        "name": str(row[3]),
+        "status": str(row[4]),
+        "stages": _json(row[5]),
+        "brief": _json(row[6]),
+        "plan": _json(row[7]),
+        "evidence": _json(row[8]),
+        "workspace_id": row[9],
+        "created_by": str(row[10]),
+        "approved_by": row[11],
+        "attempts": int(row[12]),
+        "created_at": str(row[13]),
+        "updated_at": str(row[14]),
+    }
+
+
+_COLUMNS = (
+    "id,tenant_id,prompt,name,status,stages,brief,plan,evidence,workspace_id,"
+    "created_by,approved_by,attempts,created_at,updated_at"
+)
+
+
+def _get_mission(tenant_id: str, mission_id: str) -> dict[str, Any] | None:
+    _ensure_tables()
+    with db(tenant_id) as conn:
+        row = conn.execute(
+            f"SELECT {_COLUMNS} FROM prompt_missions WHERE id=? AND tenant_id=?",
+            (mission_id, tenant_id),
+        ).fetchone()
+    return _row_to_mission(row) if row else None
+
+
+def _save_mission(mission: dict[str, Any]) -> None:
+    mission["updated_at"] = _now()
+    with db(mission["tenant_id"]) as conn:
+        conn.execute(
+            "UPDATE prompt_missions SET name=?,status=?,stages=?,brief=?,plan=?,"
+            "evidence=?,workspace_id=?,approved_by=?,attempts=?,updated_at=? "
+            "WHERE id=? AND tenant_id=?",
+            (
+                mission["name"],
+                mission["status"],
+                json.dumps(mission["stages"]),
+                json.dumps(mission["brief"]),
+                json.dumps(mission["plan"]),
+                json.dumps(mission["evidence"]),
+                mission["workspace_id"],
+                mission["approved_by"],
+                mission["attempts"],
+                mission["updated_at"],
+                mission["id"],
+                mission["tenant_id"],
+            ),
+        )
+
+
+def _emit(
+    mission: dict[str, Any],
+    event_type: str,
+    message: str,
+    *,
+    stage: str | None = None,
+    data: dict[str, Any] | None = None,
+) -> None:
+    with db(mission["tenant_id"]) as conn:
+        conn.execute(
+            "INSERT INTO prompt_mission_events"
+            "(id,tenant_id,mission_id,event_type,stage,message,data,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (
+                str(uuid4()),
+                mission["tenant_id"],
+                mission["id"],
+                event_type,
+                stage,
+                message,
+                json.dumps(data or {}),
+                _now(),
+            ),
+        )
+
+
+def _derive_name(prompt: str, brief: dict[str, Any]) -> str:
+    brief_name = str(brief.get("product_name") or "").strip()
+    if brief_name and brief_name.lower() not in {"new product", "new oae product", "product"}:
+        return brief_name[:120]
+    words = [
+        word.strip(".,:;!?()[]{}\"'")
+        for word in prompt.split()
+        if word.lower().strip(".,:;!?") not in {
+            "build", "create", "make", "develop", "launch", "a", "an", "the",
+            "app", "application", "website", "platform", "system", "for", "me", "please",
+        }
+    ]
+    title = " ".join(words[:4]).strip().title()
+    return (title or "New OAE product")[:120]
+
+
+def _preview_token(mission_id: str) -> str:
+    secret = settings.api_key_pepper or os.getenv("SECRET_KEY", "").strip()
+    if not secret:
+        if settings.app_env == "production":
+            raise RuntimeError(
+                "Preview signing requires API_KEY_PEPPER or SECRET_KEY in production."
+            )
+        secret = "oae-dev-preview-signing-secret"
+    return hmac.new(
+        secret.encode("utf-8"), f"prompt-preview:{mission_id}".encode(), hashlib.sha256
+    ).hexdigest()[:40]
+
+
+def preview_path(mission_id: str) -> str:
+    return f"/preview/{mission_id}/{_preview_token(mission_id)}"
+
+
+def _public(mission: dict[str, Any], request: Request | None = None) -> dict[str, Any]:
+    result = {key: value for key, value in mission.items() if key != "tenant_id"}
+    result["preview_url"] = None
+    if mission["status"] == "preview_ready":
+        path = preview_path(mission["id"])
+        result["preview_url"] = str(request.base_url).rstrip("/") + path if request else path
+        result["preview_path"] = path
+    result["terminal"] = mission["status"] in TERMINAL_STATUSES
+    return result
+
+
+# --------------------------------------------------------------------------
+# Job enqueue / execution
+# --------------------------------------------------------------------------
+
+
+def _durable() -> bool:
+    return settings.database_backend == "postgres" and settings.durable_jobs_enabled
+
+
+def _enqueue_stage(mission: dict[str, Any], stage: str) -> str:
+    """Enqueue one stage job; returns the job id.
+
+    Durable mode: PostgreSQL queue claimed by the background worker (the
+    approve handler also drains a bounded number inline so progress does
+    not wait for the next worker tick). Local mode: a jobs row executed
+    synchronously by JobRunner, chaining build -> verify -> deploy.
+    """
+    payload = {"stage": stage, "mission_id": mission["id"]}
+    if _durable():
+        job = DurableJobRepository().enqueue(
+            tenant_id=mission["tenant_id"],
+            operation="prompt_mission",
+            payload=payload,
+            idempotency_key=f"prompt-mission:{mission['id']}:{stage}:{mission['attempts']}",
+            priority=80,
+            correlation_id=mission["id"],
+        )
+        return job.id
+    job_id = str(uuid4())
+    now = _now()
+    with db(mission["tenant_id"]) as conn:
+        conn.execute(
+            "INSERT INTO jobs(id,tenant_id,status,operation,payload,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (job_id, mission["tenant_id"], "queued", "prompt_mission", json.dumps(payload), now, now),
+        )
+    from oae.api.job_runner import JobRunner
+
+    JobRunner().run(job_id)
+    return job_id
+
+
+def _drain_durable() -> None:
+    from oae.api.job_runner import JobRunner
+
+    JobRunner().drain_authorized_queue(worker_name="prompt-mission", max_jobs=6)
+
+
+def execute_stage(tenant_id: str, mission_id: str, stage: str) -> dict[str, Any]:
+    """Run one mission stage. Called by JobRunner for operation prompt_mission."""
+    if stage not in JOB_STAGES:
+        raise ValueError(f"Unsupported prompt mission stage: {stage}")
+    mission = _get_mission(tenant_id, mission_id)
+    if mission is None:
+        raise ValueError("Prompt mission not found for tenant.")
+    record = _stage(mission, stage)
+    if record["status"] == "completed":
+        # Lease-expiry replay: stage already done; make sure the chain moved on.
+        _advance(mission, stage)
+        return {"stage": stage, "mission_id": mission_id, "already_completed": True}
+
+    record["status"] = "running"
+    record["started_at"] = _now()
+    mission["status"] = {
+        "build": "building",
+        "verify": "verifying",
+        "deploy_preview": "deploying",
+    }[stage]
+    _save_mission(mission)
+    _emit(mission, f"stage.{stage}.started", f"{STAGE_TITLES[stage]} started.", stage=stage)
+    try:
+        handler = {
+            "build": _run_build,
+            "verify": _run_verify,
+            "deploy_preview": _run_deploy_preview,
+        }[stage]
+        evidence = handler(mission)
+    except Exception as exc:
+        record["status"] = "failed"
+        record["completed_at"] = _now()
+        record["detail"] = f"{type(exc).__name__}: {exc}"[:500]
+        mission["status"] = "failed"
+        _save_mission(mission)
+        _emit(
+            mission,
+            f"stage.{stage}.failed",
+            f"{STAGE_TITLES[stage]} failed: {record['detail']}",
+            stage=stage,
+            data={"error_type": type(exc).__name__},
+        )
+        raise
+
+    record["status"] = "completed"
+    record["completed_at"] = _now()
+    record["evidence"] = evidence
+    record["detail"] = evidence.get("summary")
+    _save_mission(mission)
+    _emit(
+        mission,
+        f"stage.{stage}.completed",
+        str(evidence.get("summary") or f"{STAGE_TITLES[stage]} completed."),
+        stage=stage,
+        data={key: value for key, value in evidence.items() if key != "checks"},
+    )
+    _advance(mission, stage)
+    return {"stage": stage, "mission_id": mission_id, **evidence}
+
+
+def _advance(mission: dict[str, Any], completed_stage: str) -> None:
+    """Chain to the next stage, or finish the mission."""
+    fresh = _get_mission(mission["tenant_id"], mission["id"]) or mission
+    if fresh["status"] in TERMINAL_STATUSES:
+        return
+    if completed_stage == "build":
+        _enqueue_stage(fresh, "verify")
+    elif completed_stage == "verify":
+        if fresh["evidence"].get("verification", {}).get("verified"):
+            _enqueue_stage(fresh, "deploy_preview")
+        else:
+            fresh["status"] = "verification_failed"
+            deploy = _stage(fresh, "deploy_preview")
+            deploy["status"] = "blocked"
+            deploy["detail"] = "Preview deploy blocked: verification did not pass."
+            _save_mission(fresh)
+            _emit(
+                fresh,
+                "mission.verification_failed",
+                "Verification did not pass; preview was not deployed.",
+                stage="verify",
+            )
+    elif completed_stage == "deploy_preview":
+        fresh["status"] = "preview_ready"
+        _save_mission(fresh)
+        _emit(
+            fresh,
+            "mission.preview_ready",
+            "Preview deployed. Open the preview URL to see the generated app.",
+            stage="deploy_preview",
+            data={"preview_path": preview_path(fresh["id"])},
+        )
+
+
+def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
+    name = mission["name"]
+    description = mission["prompt"]
+    if settings.database_backend == "postgres":
+        record, manifest, generation = WorkspaceManager().provision_greenfield_with_result(
+            tenant_id=mission["tenant_id"], name=name, description=description
+        )
+        mission["workspace_id"] = record.id
+        build_evidence = {
+            "workspace_id": record.id,
+            "workspace_record": "postgres",
+            "workspace_persistent": generation.get("workspace_persistent"),
+            "file_count": record.file_count,
+            "size_bytes": record.size_bytes,
+            "manifest_sha256": record.manifest_sha256,
+            "manifest_entries": [
+                {"path": entry.relative_path, "sha256": entry.sha256, "size_bytes": entry.size_bytes}
+                for entry in manifest.entries[:200]
+            ],
+            "generation": _generation_evidence(generation),
+        }
+    else:
+        # SQLite/dev: no durable workspace record exists, so generate into
+        # the workspace root directly (same path as the bootstrap build
+        # stage) and label the evidence as local/ephemeral.
+        workspace_id = str(uuid4())
+        root, persistent = resolve_workspace_root()
+        content_root = root / "prompt-missions" / mission["id"] / "content"
+        content_root.mkdir(parents=True, exist_ok=True)
+        generation = VerticalSliceMission().run(
+            content_root, name=name, description=description
+        )
+        entries = _local_manifest(content_root)
+        mission["workspace_id"] = workspace_id
+        build_evidence = {
+            "workspace_id": workspace_id,
+            "workspace_record": "local_ephemeral",
+            "workspace_persistent": persistent,
+            "file_count": len(entries),
+            "size_bytes": sum(entry["size_bytes"] for entry in entries),
+            "manifest_sha256": hashlib.sha256(
+                json.dumps(entries, sort_keys=True).encode()
+            ).hexdigest(),
+            "manifest_entries": entries[:200],
+            "generation": _generation_evidence(generation),
+        }
+    mission["evidence"]["build"] = build_evidence
+    preview_html = render_preview_html(mission, build_evidence)
+    with db(mission["tenant_id"]) as conn:
+        conn.execute(
+            "INSERT INTO prompt_preview_artifacts"
+            "(mission_id,tenant_id,html,sha256,status,created_at,deployed_at) "
+            "VALUES(?,?,?,?,?,?,NULL) "
+            "ON CONFLICT(mission_id) DO UPDATE SET html=EXCLUDED.html, "
+            "sha256=EXCLUDED.sha256, status='built', deployed_at=NULL"
+            if settings.database_backend == "postgres"
+            else "INSERT INTO prompt_preview_artifacts"
+            "(mission_id,tenant_id,html,sha256,status,created_at,deployed_at) "
+            "VALUES(?,?,?,?,?,?,NULL) "
+            "ON CONFLICT(mission_id) DO UPDATE SET html=excluded.html, "
+            "sha256=excluded.sha256, status='built', deployed_at=NULL",
+            (
+                mission["id"],
+                mission["tenant_id"],
+                preview_html,
+                hashlib.sha256(preview_html.encode()).hexdigest(),
+                "built",
+                _now(),
+            ),
+        )
+    return {
+        "summary": (
+            f"Generated {name}: {build_evidence['file_count']} files in workspace "
+            f"{build_evidence['workspace_id']}."
+        ),
+        "workspace_id": build_evidence["workspace_id"],
+        "file_count": build_evidence["file_count"],
+        "manifest_sha256": build_evidence["manifest_sha256"],
+        "generation_verified": build_evidence["generation"]["verified"],
+        "readiness_score": build_evidence["generation"]["readiness_score"],
+    }
+
+
+def _generation_evidence(generation: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "status": generation.get("status"),
+        "verified": generation.get("verified") is True,
+        "readiness_score": generation.get("readiness_score"),
+        "blockers": generation.get("blockers") or [],
+    }
+
+
+def _local_manifest(content_root: Path) -> list[dict[str, Any]]:
+    entries = []
+    for path in sorted(content_root.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        entries.append(
+            {
+                "path": path.relative_to(content_root).as_posix(),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size_bytes": len(data),
+            }
+        )
+    return entries
+
+
+def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
+    build = mission["evidence"].get("build") or {}
+    generation = build.get("generation") or {}
+    with db(mission["tenant_id"]) as conn:
+        artifact = conn.execute(
+            "SELECT sha256,status,html FROM prompt_preview_artifacts WHERE mission_id=?",
+            (mission["id"],),
+        ).fetchone()
+        workspace_state = None
+        if build.get("workspace_record") == "postgres" and mission["workspace_id"]:
+            row = conn.execute(
+                "SELECT state FROM workspaces WHERE id=? AND tenant_id=?",
+                (mission["workspace_id"], mission["tenant_id"]),
+            ).fetchone()
+            workspace_state = str(row[0]) if row else None
+    checks = [
+        {
+            "id": "generation_verified",
+            "passed": generation.get("verified") is True,
+            "detail": f"Generation status {generation.get('status')}, "
+            f"readiness {generation.get('readiness_score')}, "
+            f"blockers {generation.get('blockers') or []}.",
+        },
+        {
+            "id": "workspace_files_present",
+            "passed": int(build.get("file_count") or 0) > 0,
+            "detail": f"{build.get('file_count') or 0} generated files recorded in the manifest.",
+        },
+        {
+            "id": "manifest_hash_recorded",
+            "passed": bool(build.get("manifest_sha256")),
+            "detail": f"Manifest SHA-256 {build.get('manifest_sha256')}.",
+        },
+        {
+            "id": "preview_artifact_built",
+            "passed": bool(artifact) and str(artifact[1]) == "built",
+            "detail": "Static preview artifact rendered from the brief and build evidence."
+            if artifact
+            else "No preview artifact was built.",
+        },
+        {
+            "id": "preview_content_escaped",
+            "passed": bool(artifact) and "<script" not in str(artifact[2]).lower(),
+            "detail": "Preview contains no script tags; prompt text is HTML-escaped.",
+        },
+    ]
+    if build.get("workspace_record") == "postgres":
+        checks.append(
+            {
+                "id": "workspace_ready",
+                "passed": workspace_state == "ready",
+                "detail": f"Workspace state is {workspace_state}.",
+            }
+        )
+    verified = all(check["passed"] for check in checks)
+    mission["evidence"]["verification"] = {"verified": verified, "checks": checks}
+    return {
+        "summary": (
+            f"Verification passed ({len(checks)}/{len(checks)} checks)."
+            if verified
+            else "Verification did not pass: "
+            + ", ".join(check["id"] for check in checks if not check["passed"])
+            + "."
+        ),
+        "verified": verified,
+        "checks": checks,
+    }
+
+
+def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
+    if not mission["evidence"].get("verification", {}).get("verified"):
+        raise ValueError("Preview deploy requires passing verification evidence.")
+    path = preview_path(mission["id"])  # raises in production without a signing secret
+    with db(mission["tenant_id"]) as conn:
+        changed = conn.execute(
+            "UPDATE prompt_preview_artifacts SET status='deployed',deployed_at=? "
+            "WHERE mission_id=? AND tenant_id=? AND status='built'",
+            (_now(), mission["id"], mission["tenant_id"]),
+        ).rowcount
+    if changed != 1:
+        raise ValueError("Preview artifact is missing or already deployed.")
+    mission["evidence"]["preview"] = {
+        "preview_path": path,
+        "kind": "static_preview_of_generated_scaffold",
+        "production_deployment": False,
+    }
+    return {
+        "summary": f"Preview deployed at {path} (static preview of the generated scaffold).",
+        "preview_path": path,
+        "production_deployment": False,
+    }
+
+
+# --------------------------------------------------------------------------
+# Preview rendering (escaped, script-free, honest labelling)
+# --------------------------------------------------------------------------
+
+
+def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
+    brief = mission["brief"] or {}
+    generation = build.get("generation") or {}
+    esc = html.escape
+
+    def items(values: Any, fallback: str) -> str:
+        rows = [str(value) for value in values] if isinstance(values, list) else []
+        rows = [row for row in rows if row.strip()][:12] or [fallback]
+        return "".join(f"<li>{esc(row)}</li>" for row in rows)
+
+    screens = brief.get("screens") or brief.get("core_workflows") or []
+    screen_cards = "".join(
+        f'<section class="screen"><h3>{esc(str(screen))}</h3>'
+        f"<p>Generated screen from the approved brief. Interactions are "
+        f"illustrative in this static preview.</p></section>"
+        for screen in (screens[:6] if isinstance(screens, list) else [])
+    ) or '<section class="screen"><h3>Home</h3><p>Generated home screen.</p></section>'
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{esc(mission['name'])} — OAE preview</title>
+<style>
+body{{font-family:system-ui,sans-serif;margin:0;background:#0b100e;color:#eef4f0}}
+.banner{{background:#f5c542;color:#1c1602;padding:.6rem 1rem;font-weight:600;text-align:center}}
+main{{max-width:960px;margin:0 auto;padding:2rem 1rem 3rem}}
+h1{{font-size:2.4rem;margin:.2rem 0}} .muted{{color:#a9bab0}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;margin:1.5rem 0}}
+.screen,.card{{background:#141c17;border:1px solid #26332a;border-radius:14px;padding:1rem}}
+code{{word-break:break-all;color:#9fd8b4}} li{{margin:.3rem 0}}
+</style></head><body>
+<div class="banner">OAE preview — static preview of the generated scaffold, not a production deployment.</div>
+<main>
+<p class="muted">GENERATED APP PREVIEW</p>
+<h1>{esc(mission['name'])}</h1>
+<p>{esc(str(brief.get('problem') or mission['prompt']))}</p>
+<p class="muted">Built from prompt: {esc(mission['prompt'])}</p>
+<div class="grid">{screen_cards}</div>
+<section class="card"><h2>Who it is for</h2><ul>{items(brief.get('users'), 'Users from the approved brief')}</ul>
+<h2>Core workflows</h2><ul>{items(brief.get('core_workflows'), 'Core workflow from the approved brief')}</ul>
+<h2>Data</h2><ul>{items(brief.get('entities'), 'Entities from the approved brief')}</ul></section>
+<section class="card"><h2>Build evidence</h2>
+<p>Workspace: <code>{esc(str(build.get('workspace_id')))}</code></p>
+<p>Generated files: {esc(str(build.get('file_count')))} · Manifest SHA-256:
+<code>{esc(str(build.get('manifest_sha256')))}</code></p>
+<p>Generation verified: {esc(str(generation.get('verified')))} ·
+Readiness score: {esc(str(generation.get('readiness_score')))} ·
+Status: {esc(str(generation.get('status')))}</p>
+<p class="muted">This preview renders the approved brief and build evidence.
+The generated source lives in the OAE workspace above; publishing it to a
+production host is a separate, governed step.</p></section>
+</main></body></html>"""
+
+
+# --------------------------------------------------------------------------
+# HTTP API
+# --------------------------------------------------------------------------
+
+
+@router.post("/v1/prompt-missions", status_code=201)
+def create_prompt_mission(
+    data: PromptMissionCreate,
+    request: Request,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    principal = require_requester_principal(principal)
+    _ensure_tables()
+    brief = build_product_brief(data.prompt)
+    name = data.name or _derive_name(data.prompt, brief)
+    plan = build_engineering_plan(
+        objective=data.prompt, greenfield=True, security_required=True
+    ).to_dict()
+    now = _now()
+    stages = _initial_stages()
+    stages[0].update(
+        status="completed",
+        started_at=now,
+        completed_at=now,
+        detail="Product brief and engineering plan ready for approval.",
+        evidence={
+            "brief_ready": bool(brief.get("build_ready")),
+            "missing": brief.get("missing") or [],
+            "plan_steps": [step.get("id") for step in plan.get("steps", [])],
+        },
+    )
+    stages[1].update(status="awaiting", started_at=now, detail="Waiting for an approver.")
+    mission = {
+        "id": str(uuid4()),
+        "tenant_id": principal.tenant_id,
+        "prompt": data.prompt,
+        "name": name,
+        "status": "awaiting_approval",
+        "stages": stages,
+        "brief": brief,
+        "plan": plan,
+        "evidence": {},
+        "workspace_id": None,
+        "created_by": principal.principal_id,
+        "approved_by": None,
+        "attempts": 0,
+        "created_at": now,
+        "updated_at": now,
+    }
+    with db(principal.tenant_id) as conn:
+        conn.execute(
+            "INSERT INTO prompt_missions"
+            "(id,tenant_id,prompt,name,status,stages,brief,plan,evidence,workspace_id,"
+            "created_by,approved_by,attempts,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,NULL,?,NULL,0,?,?)",
+            (
+                mission["id"],
+                mission["tenant_id"],
+                mission["prompt"],
+                mission["name"],
+                mission["status"],
+                json.dumps(stages),
+                json.dumps(brief),
+                json.dumps(plan),
+                json.dumps({}),
+                mission["created_by"],
+                now,
+                now,
+            ),
+        )
+    _emit(mission, "mission.created", f"Mission created from prompt for {name}.", stage="plan")
+    _emit(
+        mission,
+        "plan.ready",
+        "Plan ready. No code has been generated yet; approval is required to build.",
+        stage="plan",
+        data={"missing": brief.get("missing") or []},
+    )
+    _emit(
+        mission,
+        "approval.requested",
+        "Approval gate open: an approver must approve the plan before build starts.",
+        stage="approval",
+    )
+    return _public(mission, request)
+
+
+@router.get("/v1/prompt-missions")
+def list_prompt_missions(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    _ensure_tables()
+    with db(principal.tenant_id) as conn:
+        rows = conn.execute(
+            f"SELECT {_COLUMNS} FROM prompt_missions WHERE tenant_id=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (principal.tenant_id, limit),
+        ).fetchall()
+    return [_public(_row_to_mission(row), request) for row in rows]
+
+
+@router.get("/v1/prompt-missions/{mission_id}")
+def get_prompt_mission(
+    mission_id: str,
+    request: Request,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    return _public(mission, request)
+
+
+def _decide(
+    mission_id: str,
+    data: PromptMissionDecision,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    principal: TenantPrincipal,
+    *,
+    approved: bool,
+):
+    principal = require_approver_principal(principal)
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    if mission["status"] != "awaiting_approval":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Mission is {mission['status']}; the approval gate is not open.",
+        )
+    gate = _stage(mission, "approval")
+    gate["status"] = "completed" if approved else "rejected"
+    gate["completed_at"] = _now()
+    gate["evidence"] = {
+        "decided_by": principal.principal_id,
+        "decided_role": principal.role,
+        "self_approved": approved and principal.principal_id == mission["created_by"],
+        "reason": data.reason,
+    }
+    gate["detail"] = (
+        f"Approved by {principal.principal_id} ({principal.role})."
+        if approved
+        else f"Rejected by {principal.principal_id} ({principal.role}). No build was started."
+    )
+    mission["approved_by"] = principal.principal_id if approved else None
+    mission["status"] = "building" if approved else "rejected"
+    _save_mission(mission)
+    _emit(
+        mission,
+        "approval.approved" if approved else "approval.rejected",
+        gate["detail"],
+        stage="approval",
+        data=gate["evidence"],
+    )
+    if approved:
+        _emit(
+            mission,
+            "build.queued",
+            "Build job queued.",
+            stage="build",
+            data={"durable": _durable()},
+        )
+        _enqueue_stage(mission, "build")
+        if _durable():
+            background_tasks.add_task(_drain_durable)
+        mission = _get_mission(principal.tenant_id, mission_id) or mission
+    return _public(mission, request)
+
+
+@router.post("/v1/prompt-missions/{mission_id}/approve")
+def approve_prompt_mission(
+    mission_id: str,
+    data: PromptMissionDecision,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    return _decide(mission_id, data, background_tasks, request, principal, approved=True)
+
+
+@router.post("/v1/prompt-missions/{mission_id}/reject")
+def reject_prompt_mission(
+    mission_id: str,
+    data: PromptMissionDecision,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    return _decide(mission_id, data, background_tasks, request, principal, approved=False)
+
+
+@router.post("/v1/prompt-missions/{mission_id}/retry")
+def retry_prompt_mission(
+    mission_id: str,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    principal = require_approver_principal(principal)
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    if mission["status"] not in {"failed", "verification_failed"}:
+        raise HTTPException(
+            status_code=409, detail=f"Mission is {mission['status']}; only failed missions retry."
+        )
+    mission["attempts"] += 1
+    for stage_id in JOB_STAGES:
+        record = _stage(mission, stage_id)
+        if record["status"] in {"failed", "blocked"}:
+            record.update(status="pending", started_at=None, completed_at=None, detail=None)
+    # A verification failure means generation evidence was not good enough;
+    # regenerate from build rather than re-checking the same artifact.
+    if mission["status"] == "verification_failed":
+        for stage_id in JOB_STAGES:
+            record = _stage(mission, stage_id)
+            record.update(status="pending", started_at=None, completed_at=None, detail=None)
+        mission["evidence"].pop("verification", None)
+    mission["status"] = "building"
+    _save_mission(mission)
+    _emit(
+        mission,
+        "mission.retry_requested",
+        f"Retry {mission['attempts']} requested by {principal.principal_id}.",
+        data={"attempts": mission["attempts"]},
+    )
+    next_stage = next(
+        stage_id
+        for stage_id in JOB_STAGES
+        if _stage(mission, stage_id)["status"] != "completed"
+    )
+    _emit(
+        mission,
+        f"{next_stage}.queued",
+        f"{STAGE_TITLES[next_stage]} job queued for retry.",
+        stage=next_stage,
+        data={"durable": _durable()},
+    )
+    _enqueue_stage(mission, next_stage)
+    if _durable():
+        background_tasks.add_task(_drain_durable)
+    return _public(_get_mission(principal.tenant_id, mission_id) or mission, request)
+
+
+@router.get("/v1/prompt-missions/{mission_id}/events")
+def poll_prompt_mission_events(
+    mission_id: str,
+    after: int = Query(default=0, ge=0),
+    timeout: float = Query(default=0, ge=0, le=25),
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    """Long-poll the mission timeline (same pattern as /v1/events/poll)."""
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    deadline = time.monotonic() + timeout
+    while True:
+        with db(principal.tenant_id) as conn:
+            rows = conn.execute(
+                "SELECT seq,id,event_type,stage,message,data,created_at "
+                "FROM prompt_mission_events WHERE tenant_id=? AND mission_id=? AND seq>? "
+                "ORDER BY seq ASC LIMIT 200",
+                (principal.tenant_id, mission_id, after),
+            ).fetchall()
+        events = [
+            {
+                "seq": int(row[0]),
+                "id": str(row[1]),
+                "event_type": str(row[2]),
+                "stage": row[3],
+                "message": str(row[4]),
+                "data": _json(row[5]),
+                "created_at": str(row[6]),
+            }
+            for row in rows
+        ]
+        if events or time.monotonic() >= deadline:
+            fresh = _get_mission(principal.tenant_id, mission_id) or mission
+            return {
+                "events": events,
+                "cursor": events[-1]["seq"] if events else after,
+                "next_after": events[-1]["seq"] if events else after,
+                "status": fresh["status"],
+                "terminal": fresh["status"] in TERMINAL_STATUSES,
+                "stages": fresh["stages"],
+            }
+        time.sleep(min(0.25, max(deadline - time.monotonic(), 0)))
+
+
+@router.get("/preview/{mission_id}/{token}", include_in_schema=False)
+def serve_preview(mission_id: str, token: str):
+    """Serve a deployed static preview to whoever holds the signed URL."""
+    _ensure_tables()
+    if not hmac.compare_digest(token, _preview_token(mission_id)):
+        raise HTTPException(status_code=404, detail="Preview not found")
+    with db() as conn:
+        row = conn.execute(
+            "SELECT html,status FROM prompt_preview_artifacts WHERE mission_id=?",
+            (mission_id,),
+        ).fetchone()
+    if not row or str(row[1]) != "deployed":
+        raise HTTPException(status_code=404, detail="Preview not found")
+    return HTMLResponse(
+        str(row[0]),
+        headers={
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
