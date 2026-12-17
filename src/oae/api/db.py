@@ -347,7 +347,7 @@ def _get_pool(database_url: str):
                 "keepalives_idle": 30,
                 "keepalives_interval": 10,
                 "keepalives_count": 3,
-                "options": "-c statement_timeout=20000 -c lock_timeout=10000",
+                "options": "-c statement_timeout=30000 -c lock_timeout=15000",
             },
         )
         _POOLS[database_url] = pool
