@@ -20,6 +20,7 @@ from oae.api.workspace_models import (
     WorkspaceRecord,
     WorkspaceState,
 )
+from oae.api.workspace_paths import resolve_workspace_root
 from oae.core.process_security import run_git, validate_git_ref, validate_repository_url
 from oae.core.vertical_slice_mission import VerticalSliceMission
 
@@ -250,7 +251,7 @@ class WorkspaceManager:
         repository: WorkspaceRepository | None = None,
         materializer: RevisionMaterializer | None = None,
     ):
-        self.root = (root or Path(settings.workspace_root)).expanduser().resolve()
+        self.root, self.workspace_persistent = resolve_workspace_root(root)
         self.repository = repository or PostgresWorkspaceRepository()
         self.materializer = materializer or GitRevisionMaterializer()
 
@@ -372,7 +373,7 @@ class WorkspaceManager:
             self.repository.mark_ready(tenant_id, workspace_id, ready_at)
             mission_result = dict(mission_result)
             mission_result["root"] = str(final_root / "content")
-            mission_result["workspace_persistent"] = True
+            mission_result["workspace_persistent"] = self.workspace_persistent
             return record.model_copy(update={"state": WorkspaceState.READY, "ready_at": ready_at}), manifest, mission_result
         except Exception:
             shutil.rmtree(staging_root, ignore_errors=True)

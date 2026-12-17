@@ -920,6 +920,17 @@
             "title": "Created At",
             "type": "string"
           },
+          "failure_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Code"
+          },
           "id": {
             "title": "Id",
             "type": "string"

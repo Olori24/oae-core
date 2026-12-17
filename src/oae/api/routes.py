@@ -56,6 +56,7 @@ def _sse_response(
     fetch: Callable[[int], list[RealtimeEvent]],
 ) -> StreamingResponse:
     def stream() -> Iterator[str]:
+        yield ": connected\nretry: 3000\n\n"
         cursor = after
         pending = initial_events
         heartbeat_at = time.monotonic()
@@ -64,7 +65,12 @@ def _sse_response(
             events = pending
             pending = []
             if not events:
-                events = fetch(cursor)
+                try:
+                    events = fetch(cursor)
+                except Exception:
+                    yield 'event: stream.error\ndata: {"reason":"event_fetch_failed","retry":true}\n\n'
+                    time.sleep(max(settings.sse_poll_seconds, 0.1))
+                    continue
             for event in events:
                 sequence = cursor_for(event)
                 if sequence <= cursor:
@@ -73,7 +79,7 @@ def _sse_response(
                 yield f"id: {sequence}\nevent: {event.event_type}\ndata: {envelope}\n\n"
                 cursor = sequence
             now = time.monotonic()
-            if not events and now - heartbeat_at >= settings.sse_heartbeat_seconds:
+            if not events and now - heartbeat_at >= min(settings.sse_heartbeat_seconds, 5):
                 yield ": keep-alive\n\n"
                 heartbeat_at = now
             if not events:
@@ -83,7 +89,7 @@ def _sse_response(
     return StreamingResponse(
         stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 
@@ -701,7 +707,7 @@ def list_jobs(
     tenant_id: str = Depends(require_tenant),
 ) -> list[JobResponse]:
     cursor = _decode_cursor(after)
-    query = "SELECT id,status,operation,payload,result,created_at,updated_at FROM jobs WHERE tenant_id=?"
+    query = "SELECT id,status,operation,payload,result,created_at,updated_at,failure_code FROM jobs WHERE tenant_id=?"
     params: list[object] = [tenant_id]
     if cursor:
         query += " AND (created_at < ? OR (created_at = ? AND id < ?))"
@@ -716,7 +722,7 @@ def list_jobs(
     return [
         JobResponse(
             id=r[0], status=r[1], operation=r[2], payload=json.loads(r[3]),
-            result=json.loads(r[4]) if r[4] else None, created_at=_timestamp(r[5]), updated_at=_timestamp(r[6])
+            result=json.loads(r[4]) if r[4] else None, failure_code=r[7], created_at=_timestamp(r[5]), updated_at=_timestamp(r[6])
         ) for r in page
     ]
 
@@ -725,14 +731,14 @@ def list_jobs(
 def get_job(job_id: str, tenant_id: str = Depends(require_tenant)) -> JobResponse:
     with db(tenant_id) as conn:
         row = conn.execute(
-            "SELECT id,status,operation,payload,result,created_at,updated_at FROM jobs WHERE id=? AND tenant_id=?",
+            "SELECT id,status,operation,payload,result,created_at,updated_at,failure_code FROM jobs WHERE id=? AND tenant_id=?",
             (job_id, tenant_id),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Job not found")
     return JobResponse(
         id=row[0], status=row[1], operation=row[2], payload=json.loads(row[3]),
-        result=json.loads(row[4]) if row[4] else None, created_at=_timestamp(row[5]), updated_at=_timestamp(row[6])
+        result=json.loads(row[4]) if row[4] else None, failure_code=row[7], created_at=_timestamp(row[5]), updated_at=_timestamp(row[6])
     )
 
 
