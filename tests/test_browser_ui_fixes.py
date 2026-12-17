@@ -1,0 +1,60 @@
+"""Regression tests for live-browser UI defects (contrast, i18n, search, mobile)."""
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from oae.api.app import app
+from oae.api.config import settings
+
+ROOT = Path(__file__).resolve().parents[1]
+COMMAND_CSS = (ROOT / "frontend/command.css").read_text()
+COMMAND_JS = (ROOT / "frontend/command.js").read_text()
+I18N_JS = (ROOT / "frontend/i18n.js").read_text()
+RUNTIME_JS = (ROOT / "frontend/multilingual-runtime.js").read_text()
+
+
+def test_continuity_and_history_controls_are_dark_on_dark():
+    # White surfaces + near-white dark-theme ink caused white-on-white text.
+    assert ".oae-continuity-button{background:#0c2115;color:#dff7e8" in COMMAND_CSS
+    assert ".oae-continuity-bar{background:#091a10" in COMMAND_CSS
+    assert ".oae-history-search{background:#0b1d13;color:#e6f3eb" in COMMAND_CSS
+    assert ".oae-session-row .oae-session.is-current{background:#12301d" in COMMAND_CSS
+    assert ".oae-language-select{" in COMMAND_CSS
+
+
+def test_english_restore_and_footer_i18n():
+    # Returning to English must replace the translated text, not skip it.
+    assert "translated !== original" not in RUNTIME_JS
+    assert "node.nodeValue.trim() !== translated" in RUNTIME_JS
+    for source in ("OAE · Controlled beta", "Read-only repository analysis",
+                   "Understand · Verify · Record", "Sign out"):
+        assert source in I18N_JS
+
+
+def test_mobile_drawer_signout_and_mode_persistence():
+    assert 'id="oae-menu-toggle"' in COMMAND_JS
+    assert 'id="oae-signout"' in COMMAND_JS
+    assert ".oae-command-sidebar.is-open{transform:none}" in COMMAND_CSS
+    assert 'const MODE_KEY = "oae.mode"' in COMMAND_JS
+    assert "persistMode(state.mode)" in COMMAND_JS
+    # New project gives visible feedback on cancel, busy, success and error.
+    assert "New project cancelled" in COMMAND_JS
+    assert 'button.textContent = "Creating…"' in COMMAND_JS
+
+
+def test_conversation_search_no_match_returns_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path/'search.db'}")
+    client = TestClient(app)
+    created = client.post("/v1/tenants", json={"name": "search"})
+    assert created.status_code == 201, created.text
+    headers = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    conv = client.post("/v1/conversations", headers=headers, json={"title": "Alpha session"})
+    assert conv.status_code == 201, conv.text
+    no_match = client.get("/v1/history/conversations", headers=headers,
+                          params={"q": "zzz-no-such-conversation-zzz"})
+    assert no_match.status_code == 200, no_match.text
+    assert no_match.json() == []
+    wildcard = client.get("/v1/history/conversations", headers=headers, params={"q": "%_"})
+    assert wildcard.status_code == 200 and wildcard.json() == []
+    match = client.get("/v1/history/conversations", headers=headers, params={"q": "alpha"})
+    assert match.status_code == 200 and len(match.json()) == 1

@@ -52,12 +52,14 @@ def list_history(q: str | None = Query(default=None,max_length=300), include_arc
         params: list[Any]=[principal.tenant_id]
         if not include_archived:
             sql += " AND s.archived_at IS NULL"
-        if q:
-            # Escape LIKE wildcards so "%"/"_" search literally instead of
-            # matching every conversation in the tenant.
-            escaped = q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            sql += " AND (lower(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND lower(m.content) LIKE ? ESCAPE '\\'))"
-            params.extend(["%"+escaped+"%","%"+escaped+"%"])
+        query = (q or "").strip().lower()
+        if query:
+            # strpos is literal substring search on both SQLite and Postgres:
+            # no LIKE wildcards/ESCAPE dialect differences, and a no-match
+            # search simply returns an empty list.
+            fn = "strpos" if settings.database_backend == "postgres" else "instr"
+            sql += f" AND ({fn}(lower(coalesce(c.title,'')), ?) > 0 OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND {fn}(lower(coalesce(m.content,'')), ?) > 0))"
+            params.extend([query, query])
         sql += " ORDER BY c.updated_at DESC LIMIT ?"
         params.append(limit)
         rows=conn.execute(sql,tuple(params)).fetchall()

@@ -72,3 +72,40 @@
 .oae-continuity-button:disabled{opacity:.45;cursor:not-allowed}
 .oae-continuity-bar p{flex:1 1 100%;margin:0;color:var(--muted,#697874);font-size:11px;line-height:1.5}
 @media(max-width:640px){.oae-continuity-bar{padding:9px;gap:6px}.oae-continuity-button{flex:1 1 42%;min-height:36px}.oae-continuity-bar .oae-select{flex-basis:100%}}
+
+/* Browser UI fixes: dark-surface contrast, header spacing, mobile drawer.
+   Continuity/history controls previously used white surfaces with the dark
+   theme's near-white --ink, rendering white-on-white. */
+.oae-continuity-bar{background:#091a10;border-color:rgba(154,232,190,.16);color:#dff7e8;margin:0 0 10px}
+.oae-continuity-button{background:#0c2115;color:#dff7e8;border-color:rgba(154,232,190,.25)}
+.oae-continuity-button:hover:not(:disabled){background:#14301e;border-color:#65e59a;color:#f4faf6}
+.oae-continuity-button:disabled{color:#7d9687;background:#0a1a10;opacity:1}
+.oae-continuity-bar p{color:#93b39e}
+.oae-history-search{background:#0b1d13;color:#e6f3eb;border-color:rgba(154,232,190,.22)}
+.oae-history-search::placeholder{color:#7d9687}
+.oae-session-row .oae-session.is-current{background:#12301d;border:1px solid rgba(101,229,154,.35)}
+.oae-session-row .oae-session.is-current strong{color:#eafff2}
+.oae-session-row .oae-session.is-current small{color:#9fd8b4}
+.oae-session-actions button{color:#93b39e}
+.oae-session-actions button:hover{color:#eafff2;background:#14301e}
+.oae-command-header{gap:16px}
+.oae-header-left{display:flex;align-items:center;gap:9px;min-width:0;flex:0 0 auto}
+.oae-context-line{flex:1 1 auto;text-align:right}
+.oae-language-select{flex:0 0 auto;max-width:128px;height:34px;padding:0 8px;border:1px solid rgba(154,232,190,.25);border-radius:8px;background:#0c2115;color:#dff7e8;font:600 11px system-ui,sans-serif;cursor:pointer}
+.oae-language-select option{background:#07140d;color:#dff7e8}
+.oae-menu-toggle{display:none;width:38px;height:38px;border:1px solid rgba(154,232,190,.25);border-radius:9px;background:#0c2115;color:#dff7e8;font-size:17px;cursor:pointer}
+.oae-signout{display:block;width:100%;margin-top:12px;min-height:38px;border:1px solid rgba(154,232,190,.25);border-radius:9px;background:#0c2115;color:#dff7e8;font:600 12px system-ui,sans-serif;cursor:pointer}
+.oae-signout:hover,.oae-menu-toggle:hover{background:#14301e;border-color:#65e59a}
+#oae-command-center button:focus-visible,#oae-command-center input:focus-visible,#oae-command-center select:focus-visible,#oae-command-center textarea:focus-visible{outline:2px solid #65e59a;outline-offset:2px}
+@media(max-width:760px){
+  .oae-menu-toggle{display:grid;place-items:center}
+  .oae-command-sidebar{display:flex;position:fixed;inset:0 auto 0 0;width:min(300px,86vw);z-index:120;transform:translateX(-105%);transition:transform .22s ease;box-shadow:24px 0 60px rgba(0,0,0,.45);overflow-y:auto}
+  .oae-command-sidebar.is-open{transform:none}
+  .oae-command-header{padding:0 12px;gap:10px}
+  .oae-status-text{display:none}
+  .oae-context-line{max-width:none;font-size:9px}
+  .oae-language-select{max-width:104px}
+  .oae-toolbar{flex-wrap:wrap;overflow:visible}
+  .oae-composer-wrap{max-height:62dvh;overflow-y:auto}
+  .oae-continuity-button{min-height:40px}
+}

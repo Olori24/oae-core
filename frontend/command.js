@@ -1,8 +1,11 @@
 (() => {
   const KEY = "oae.api_key";
   const SESSION_KEY = "oae.active_conversation";
+  const MODE_KEY = "oae.mode";
+  const savedMode = () => { try { const m = localStorage.getItem(MODE_KEY); return ["ask","plan","execute"].includes(m) ? m : "ask"; } catch { return "ask"; } };
+  const persistMode = (m) => { try { localStorage.setItem(MODE_KEY, m); } catch {} };
   let searchTimer = null;
-  const state = { conversation: null, mode: "ask", repositories: [], projects: [], projectId: "", latestRun: null, recognition: null, busy: false, mounted: false, pendingFiles: [] };
+  const state = { conversation: null, mode: savedMode(), repositories: [], projects: [], projectId: "", latestRun: null, recognition: null, busy: false, mounted: false, pendingFiles: [] };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
   const key = () => localStorage.getItem(KEY) || "";
@@ -30,11 +33,11 @@
         <div class="oae-session-label">CONVERSATION HISTORY</div>
         <input id="oae-history-search" class="oae-history-search" type="search" placeholder="Search conversations…" aria-label="Search conversations" />
         <div id="oae-session-list" class="oae-session-list"></div>
-        <div class="oae-command-sidebar-foot"><span class="oae-ready-dot"></span> Governed control plane</div>
+        <div class="oae-command-sidebar-foot"><span class="oae-ready-dot"></span> Governed control plane<button id="oae-signout" type="button" class="oae-signout">Sign out</button></div>
       </aside>
       <main class="oae-command-main">
         <header class="oae-command-header">
-          <div><span class="oae-status-dot"></span><span>OAE</span><span class="oae-status-text">Ready</span></div>
+          <div class="oae-header-left"><button id="oae-menu-toggle" type="button" class="oae-menu-toggle" aria-label="Menu" aria-expanded="false">☰</button><span class="oae-status-dot"></span><span>OAE</span><span class="oae-status-text">Ready</span></div>
           <div class="oae-context-line" id="oae-context-line">No repository selected</div>
         </header>
         <section class="oae-chat-stage">
@@ -93,6 +96,9 @@
 
   function bind() {
     $("oae-new-session").onclick = createSession;
+    $("oae-mode").value = state.mode;
+    $("oae-menu-toggle").onclick = () => { const sb = document.querySelector(".oae-command-sidebar"); const open = sb.classList.toggle("is-open"); $("oae-menu-toggle").setAttribute("aria-expanded", String(open)); };
+    $("oae-signout").onclick = () => { try { localStorage.removeItem(KEY); localStorage.removeItem(SESSION_KEY); } catch {} location.reload(); };
     $("oae-history-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadSessions($("oae-history-search").value.trim()), 180); });
     $("oae-project-create").onclick = createProject;
     $("oae-repository-add-toggle").onclick = () => {
@@ -116,7 +122,7 @@
     $("oae-attach").onclick = () => $("oae-file").click();
     $("oae-file").onchange = uploadFiles;
     $("oae-mic").onclick = toggleVoice;
-    $("oae-mode").onchange = async e => { state.mode = e.target.value; if (state.conversation) await updateContext(); };
+    $("oae-mode").onchange = async e => { state.mode = e.target.value; persistMode(state.mode); if (state.conversation) await updateContext(); };
     $("oae-repository").onchange = updateContext;
     $("oae-workspace").onchange = updateContext;
     $("oae-input").addEventListener("input", () => autoSizeInput());
@@ -143,16 +149,22 @@
   }
 
   async function createProject() {
+    const button = $("oae-project-create");
+    const status = $("oae-continuity-status");
+    status.textContent = "Creating a project… enter a name to continue.";
     const name = prompt("Project name");
-    if (!name?.trim()) return;
+    if (!name?.trim()) { status.textContent = "New project cancelled. No project was created."; toast("New project cancelled."); return; }
     const description = prompt("What is this project for?", "") || "";
+    button.disabled = true; button.textContent = "Creating…"; status.textContent = `Creating project “${name.trim()}”…`;
     try {
       const project = await api("/v1/projects", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:name.trim(),description})});
       await loadProjects(); state.projectId = project.id; $("oae-project-select").value = project.id;
       localStorage.setItem("oae.active_project", project.id);
       await loadProjectContinuity();
       $("oae-continuity-status").textContent = `Project “${project.name}” created. Its state is isolated from other projects.`;
-    } catch(e) { toast(e.message); }
+      toast(`Project “${project.name}” created.`);
+    } catch(e) { status.textContent = `Project could not be created: ${e.message}`; toast(e.message); }
+    finally { button.disabled = false; button.textContent = "New project"; }
   }
 
   async function loadProjectContinuity() {
@@ -296,7 +308,7 @@
       await loadSessions();
       const savedId = localStorage.getItem(SESSION_KEY);
       const restored = savedId ? await api(`/v1/conversations/${encodeURIComponent(savedId)}`).catch(() => null) : null;
-      if (restored) { state.conversation = restored; state.mode = restored.mode; $("oae-mode").value = restored.mode; render(); }
+      if (restored) { state.conversation = restored; state.mode = restored.mode || savedMode(); persistMode(state.mode); $("oae-mode").value = state.mode; render(); }
       else await createSession();
       if (state.conversation) $("oae-attachment-status").textContent = "Conversation restored";
       await loadProjectContinuity();
@@ -332,7 +344,7 @@
 
   async function createSession() {
     try {
-      state.mode = $("oae-mode")?.value || "ask";
+      state.mode = $("oae-mode")?.value || savedMode(); persistMode(state.mode);
       state.conversation = await api("/v1/conversations", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({ mode:state.mode, repository_id:$("oae-repository")?.value || null, workspace_id:$("oae-workspace")?.value.trim() || null })
@@ -349,7 +361,7 @@
   }
 
   async function openSession(id) {
-    try { state.conversation = await api(`/v1/conversations/${encodeURIComponent(id)}`); localStorage.setItem(SESSION_KEY, state.conversation.id); state.mode=state.conversation.mode; $("oae-mode").value=state.mode; render(); await loadSessions($("oae-history-search").value.trim()); await loadProjectContinuity(); } catch(e) { toast(e.message); }
+    try { state.conversation = await api(`/v1/conversations/${encodeURIComponent(id)}`); localStorage.setItem(SESSION_KEY, state.conversation.id); state.mode=state.conversation.mode || savedMode(); persistMode(state.mode); $("oae-mode").value=state.mode; render(); await loadSessions($("oae-history-search").value.trim()); await loadProjectContinuity(); } catch(e) { toast(e.message); }
   }
 
   async function updateContext() {
@@ -359,7 +371,7 @@
         method:"PATCH", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({mode:$("oae-mode").value, repository_id:$("oae-repository").value || null, workspace_id:$("oae-workspace").value.trim() || null})
       });
-      state.mode=state.conversation.mode; renderContext();
+      state.mode=state.conversation.mode || savedMode(); persistMode(state.mode); renderContext();
     } catch(e) { toast(e.message); }
   }
 
