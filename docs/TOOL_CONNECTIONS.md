@@ -36,3 +36,7 @@ API: `GET /v1/tool-connections/catalog`, `POST|GET /v1/tool-connections`,
 - MCP client is Streamable HTTP only (no stdio subprocess servers).
 - No OAuth flow for connecting third-party tools yet; bearer tokens only.
 - Web search uses a public HTML endpoint and may degrade; fetch is primary.
+
+## Vercel
+
+Built-in `vercel` kind: connect with a Vercel API token (encrypted at rest, never returned). Read tools: `list_projects`, `list_deployments`, `get_deployment` (optional `team_id`). Write tool: `create_deployment` (name, target preview/production, optional git_source) — approval-gated like all writes. All calls go to the fixed `https://api.vercel.com` host (no user-supplied URL, SSRF-safe).

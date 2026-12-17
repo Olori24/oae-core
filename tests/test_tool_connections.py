@@ -139,6 +139,32 @@ def test_ssrf_and_validation(tmp_path, monkeypatch):
     assert bad_kind.status_code == 422
     catalog = client.get("/v1/tool-connections/catalog", headers=headers)
     assert {item["kind"] for item in catalog.json()["catalog"]} == {
-        "mcp_http", "github", "http_api", "web"}
+        "mcp_http", "github", "vercel", "http_api", "web"}
     unauthenticated = client.get("/v1/tool-connections")
     assert unauthenticated.status_code == 401
+
+
+def test_vercel_read_and_deploy_approval_gate(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    headers = _tenant(client)
+    calls = []
+    def fake(method, url, **kw):
+        calls.append((method, url, kw.get("headers", {}).get("Authorization")))
+        return httpx.Response(200, json={"projects": [], "deployments": [], "id": "dpl_1"})
+    monkeypatch.setattr(tc, "_http_request", fake)
+    missing = client.post("/v1/tool-connections", headers=headers, json={"kind": "vercel", "name": "Vercel"})
+    assert missing.status_code == 422
+    created = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "vercel", "name": "Vercel", "credential": "vercel-token-value"})
+    assert created.status_code == 201, created.text
+    assert "vercel-token-value" not in created.text
+    cid = created.json()["id"]
+    read = client.post(f"/v1/tool-connections/{cid}/tools/list_projects/call", headers=headers, json={"arguments": {}})
+    assert read.status_code == 200 and read.json()["status"] == "executed"
+    assert calls[-1][1].startswith("https://api.vercel.com/v9/projects")
+    deploy = client.post(f"/v1/tool-connections/{cid}/tools/create_deployment/call",
+                         headers=headers, json={"arguments": {"name": "demo", "target": "preview"}})
+    assert deploy.status_code == 202
+    assert all(c[0] == "GET" for c in calls)  # deploy not executed before approval
+    events = client.get("/v1/tool-connection-events", headers=headers).json()["events"]
+    assert "vercel-token-value" not in str(events)

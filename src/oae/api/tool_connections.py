@@ -52,7 +52,7 @@ from oae.api.db import db
 
 router = APIRouter(tags=["tool-connections"])
 
-KINDS = ("mcp_http", "github", "http_api", "web")
+KINDS = ("mcp_http", "github", "vercel", "http_api", "web")
 MAX_RESPONSE_BYTES = 512 * 1024
 HTTP_TIMEOUT_SECONDS = 20.0
 _WRITE_NAME = re.compile(
@@ -73,6 +73,13 @@ CATALOG = [
         "kind": "github",
         "name": "GitHub",
         "description": "Read repositories/issues; creating issues needs approval.",
+        "needs_url": False,
+        "needs_credential": True,
+    },
+    {
+        "kind": "vercel",
+        "name": "Vercel",
+        "description": "Read projects/deployments; creating deployments needs approval.",
         "needs_url": False,
         "needs_credential": True,
     },
@@ -100,6 +107,16 @@ BUILTIN_TOOLS: dict[str, list[dict[str, Any]]] = {
          "inputSchema": {"type": "object", "properties": {"repository": {"type": "string"}}, "required": ["repository"]}},
         {"name": "create_issue", "description": "Create an issue (write, approval required)", "read_only": False,
          "inputSchema": {"type": "object", "properties": {"repository": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}}, "required": ["repository", "title"]}},
+    ],
+    "vercel": [
+        {"name": "list_projects", "description": "List Vercel projects", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"team_id": {"type": "string"}}}},
+        {"name": "list_deployments", "description": "List recent deployments, optionally for a project", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"project_id": {"type": "string"}, "team_id": {"type": "string"}}}},
+        {"name": "get_deployment", "description": "Get one deployment by id or URL", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"deployment_id": {"type": "string"}, "team_id": {"type": "string"}}, "required": ["deployment_id"]}},
+        {"name": "create_deployment", "description": "Create a deployment (write, approval required)", "read_only": False,
+         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "target": {"type": "string", "enum": ["production", "preview"]}, "git_source": {"type": "object"}, "team_id": {"type": "string"}}, "required": ["name"]}},
     ],
     "http_api": [
         {"name": "request", "description": "HTTP request under the connection base URL; non-GET needs approval", "read_only": False,
@@ -469,6 +486,46 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
         if response.status_code >= 400:
             raise HTTPException(502, f"GitHub returned HTTP {response.status_code}.")
         return response.json()
+    if kind == "vercel":
+        if not credential:
+            raise HTTPException(422, "Vercel connection needs an API token credential.")
+        headers = {"Authorization": f"Bearer {credential}", "User-Agent": "oae-core"}
+        team = str(arguments.get("team_id") or "")
+        if team and not re.fullmatch(r"[\w-]+", team):
+            raise HTTPException(422, "team_id is invalid.")
+        suffix = f"?teamId={quote(team)}" if team else ""
+        if tool_name == "list_projects":
+            response = _http_request("GET", f"https://api.vercel.com/v9/projects{suffix}", headers=headers)
+        elif tool_name == "list_deployments":
+            project = str(arguments.get("project_id") or "")
+            if project and not re.fullmatch(r"[\w.-]+", project):
+                raise HTTPException(422, "project_id is invalid.")
+            query = "&".join(x for x in [f"teamId={quote(team)}" if team else "", f"projectId={quote(project)}" if project else "", "limit=20"] if x)
+            response = _http_request("GET", f"https://api.vercel.com/v6/deployments?{query}", headers=headers)
+        elif tool_name == "get_deployment":
+            dep = str(arguments.get("deployment_id") or "")
+            if not re.fullmatch(r"[\w.-]+", dep):
+                raise HTTPException(422, "deployment_id is invalid.")
+            response = _http_request("GET", f"https://api.vercel.com/v13/deployments/{quote(dep)}{suffix}", headers=headers)
+        elif tool_name == "create_deployment":
+            name = str(arguments.get("name") or "")
+            if not re.fullmatch(r"[\w.-]+", name):
+                raise HTTPException(422, "name is invalid.")
+            target = str(arguments.get("target") or "preview")
+            if target not in ("production", "preview"):
+                raise HTTPException(422, "target must be production or preview.")
+            deploy_body: dict[str, Any] = {"name": name, "target": target}
+            git_source = arguments.get("git_source")
+            if git_source is not None:
+                if not isinstance(git_source, dict):
+                    raise HTTPException(422, "git_source must be an object.")
+                deploy_body["gitSource"] = git_source
+            response = _http_request("POST", f"https://api.vercel.com/v13/deployments{suffix}", headers=headers, json_body=deploy_body)
+        else:
+            raise HTTPException(404, "Unknown Vercel tool.")
+        if response.status_code >= 400:
+            raise HTTPException(502, f"Vercel returned HTTP {response.status_code}.")
+        return response.json()
     if kind == "http_api":
         if tool_name != "request":
             raise HTTPException(404, "Unknown HTTP tool.")
@@ -555,6 +612,10 @@ def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depen
         base_url = validate_public_url(body.base_url)
     elif body.kind == "github":
         base_url = "https://api.github.com"
+    elif body.kind == "vercel":
+        if not body.credential:
+            raise HTTPException(422, "credential (Vercel API token) is required for this kind.")
+        base_url = "https://api.vercel.com"
     connection_id = str(uuid4())
     encrypted = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
     tools = [dict(tool) for tool in BUILTIN_TOOLS[body.kind]]
