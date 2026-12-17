@@ -54,11 +54,21 @@ class FrontendBuildVerifier:
 
         npm = shutil.which("npm")
         if npm is None:
+            # Worker/serverless environments often have no Node toolchain.
+            # That is an environment limitation, not a generated-code
+            # defect: report an honest optional skip (never a pass, never
+            # a blocker) so build evidence stays truthful.
             return {
                 "name": "frontend build",
                 "passed": False,
-                "status": "blocked",
-                "detail": "npm is not installed in the verification environment",
+                "status": "skipped",
+                "optional": True,
+                "blocking": False,
+                "detail": (
+                    "Skipped: npm is not installed in the verification "
+                    "environment; frontend build contract is present but "
+                    "was not executed"
+                ),
                 "returncode": None,
             }
 

@@ -113,3 +113,54 @@ def test_events_poll_empty_keeps_cursor(monkeypatch):
     monkeypatch.setattr(routes, "RealtimeEventStore", Store)
     result = routes.poll_tenant_events(after=5, timeout=0, tenant_id="t1")
     assert result == {"events": [], "cursor": 5, "next_after": 5}
+
+
+def test_backend_contract_in_process_no_subprocess(tmp_path, monkeypatch):
+    from oae.core.application_verification_engine import ApplicationVerificationEngine
+    from oae.core.project_bootstrap_orchestrator import ProjectBootstrapOrchestrator
+    from oae.core.project_specification import ProjectSpecification
+
+    spec = ProjectSpecification(name="InProc", description="d", language="Python",
+                                framework="FastAPI", database="SQLite",
+                                testing_framework="pytest")
+    root = tmp_path / "demo"
+    ProjectBootstrapOrchestrator().bootstrap(root, spec)
+    # Simulate serverless: subprocess interpreter would fail; in-process must not use it.
+    monkeypatch.setattr("sys.executable", "/nonexistent/python")
+    result = ApplicationVerificationEngine().verify(root, spec, execute_frontend_build=True,
+                                                   execute_integration=True)
+    assert result["execution"]["backend"]["passed"] is True
+    assert "in-process" in result["execution"]["backend"]["execution"]
+    assert result["execution"]["integration"]["passed"] is True
+
+
+def test_frontend_npm_missing_is_optional_skip(tmp_path, monkeypatch):
+    from oae.core.frontend_build_verifier import FrontendBuildVerifier
+    from oae.core.project_bootstrap_orchestrator import ProjectBootstrapOrchestrator
+    from oae.core.project_specification import ProjectSpecification
+
+    spec = ProjectSpecification(name="SkipDemo", description="d", language="Python",
+                                framework="FastAPI", database="SQLite",
+                                testing_framework="pytest")
+    root = tmp_path / "demo"
+    ProjectBootstrapOrchestrator().bootstrap(root, spec)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    check = FrontendBuildVerifier().verify(root, execute_build=True)
+    assert check["status"] == "skipped" and check["passed"] is False
+    assert check["optional"] is True and check["blocking"] is False
+
+    from oae.core.application_verification_engine import ApplicationVerificationEngine
+    result = ApplicationVerificationEngine().verify(root, spec, execute_frontend_build=True,
+                                                   execute_integration=True)
+    assert result["status"] == "verified_with_skips"
+    assert result["skipped"] == ["frontend build"]
+
+
+def test_worker_python_env_includes_site_packages():
+    import os
+    import site
+
+    from oae.core.process_security import worker_python_env
+
+    parts = worker_python_env()["PYTHONPATH"].split(os.pathsep)
+    assert any(p in parts for p in site.getsitepackages())
