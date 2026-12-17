@@ -381,7 +381,9 @@ def test_concurrent_consent_posts_do_not_serialise_on_event_loop():
         params = authorize_params(registered["client_id"], challenge)
 
         def approve(_: int) -> int:
-            return consent(client, params, api_key).status_code
+            # TestClient is not thread-safe; one client per thread, same app.
+            with TestClient(app) as thread_client:
+                return consent(thread_client, params, api_key).status_code
 
         started = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
