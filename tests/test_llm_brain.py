@@ -24,6 +24,8 @@ def _client(tmp_path, monkeypatch):
     for name in ("OAE_LLM_PROVIDER", "OAE_LLM_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", None)
+    # No DNS in CI sandboxes; URL validation itself is covered by tool tests.
+    monkeypatch.setattr(brain, "validate_public_url", lambda url: url)
     return TestClient(app)
 
 
@@ -78,7 +80,6 @@ def test_byok_encrypted_and_brief_inference(tmp_path, monkeypatch):
 
     transport = _fake_transport([json.dumps(BRIEF)])
     monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", transport)
-    monkeypatch.setattr(brain, "validate_public_url", lambda url: url)
     mission = client.post("/v1/prompt-missions", headers=headers,
                           json={"prompt": "Build an app for my solar business"})
     assert mission.status_code == 201, mission.text
