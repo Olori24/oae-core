@@ -60,6 +60,7 @@ class JobResponse(_StrictModel):
     operation: str
     payload: dict
     result: dict | None = None
+    failure_code: str | None = None
     created_at: datetime
     updated_at: datetime
 

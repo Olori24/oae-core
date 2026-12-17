@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     operation TEXT NOT NULL,
     payload TEXT NOT NULL,
     result TEXT,
+    failure_code TEXT,
     authorization_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -131,6 +132,8 @@ POSTGRES_STATEMENTS = (
         status TEXT NOT NULL,
         operation TEXT NOT NULL,
         payload TEXT NOT NULL,
+        result TEXT,
+        failure_code TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -285,6 +288,7 @@ def _migrate_sqlite(adapter: _ConnectionAdapter) -> None:
     adapter.execute("CREATE INDEX IF NOT EXISTS idx_api_keys_prefix ON api_keys(key_prefix)")
     try:
         adapter.execute("ALTER TABLE jobs ADD COLUMN authorization_id TEXT")
+        adapter.execute("ALTER TABLE jobs ADD COLUMN failure_code TEXT")
     except sqlite3.OperationalError:
         pass
     adapter.execute("""CREATE TABLE IF NOT EXISTS engineering_change_sets (
@@ -402,6 +406,7 @@ def _bootstrap_postgres(adapter: _ConnectionAdapter, database_url: str) -> None:
         for statement in POSTGRES_STATEMENTS:
             adapter.execute(statement)
         adapter.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS result TEXT")
+        adapter.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS failure_code TEXT")
         adapter.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS key_prefix TEXT")
         adapter.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS principal_id TEXT")
         adapter.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS principal_role TEXT")

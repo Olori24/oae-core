@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from oae.api.github_writer import GitHubRepositoryWriter
 from oae.api.mission_results import build_result
 from oae.api.workspace_manager import WorkspaceManager
 from oae.api.workspace_models import WorkspacePurpose
+from oae.api.workspace_paths import allowed_workspace_roots, resolve_workspace_root
 from oae.core.agent_action_executor import execute_agent_action
 from oae.core.ai_gateway import AIGatewayCodingGateway
 from oae.core.autonomous_agent import next_agent_decision
@@ -31,6 +33,25 @@ from oae.core.vertical_slice_mission import VerticalSliceMission
 from oae.providers.open_weight import OpenWeightModelGateway, open_weight_config_from_settings
 
 logger = logging.getLogger("oae.api.job_runner")
+
+
+def _safe_failure_result(operation: str, exc: Exception) -> dict:
+    message = str(exc)
+    message = re.sub(r"https?://\S+", "[url]", message)
+    message = re.sub(r"(?i)(password|token|secret|api[_-]?key)\s*[:=]\s*\S+", r"\1=[redacted]", message)
+    message = re.sub(r"/(?:[\w.-]+/)+[\w.-]*", "[path]", message)
+    message = " ".join(message.split())[:300]
+    return {
+        "schema_version": "1.0",
+        "operation": operation,
+        "summary": "Mission execution failed before a verified engineering result was produced.",
+        "evidence": {"failure_code": "mission_execution_failed", "error_type": type(exc).__name__},
+        "error": "mission_execution_failed",
+        "error_type": type(exc).__name__,
+        "error_message": message,
+        "failure_code": "mission_execution_failed",
+    }
+
 
 
 class JobRunner:
@@ -61,13 +82,7 @@ class JobRunner:
                 "job_execution_failed",
                 extra={"job_id": job_id, "operation": operation, "error_type": type(exc).__name__},
             )
-            result = {
-                "schema_version": "1.0",
-                "operation": operation,
-                "summary": "Mission execution failed before a verified engineering result was produced.",
-                "evidence": {"failure_code": "mission_execution_failed"},
-                "error": "mission_execution_failed",
-            }
+            result = _safe_failure_result(operation, exc)
             status = "failed"
 
         with db() as conn:
@@ -109,7 +124,7 @@ class JobRunner:
                 "leased_job_execution_failed",
                 extra={"job_id": lease.job_id, "operation": lease.operation, "error_type": type(exc).__name__},
             )
-            repository.fail(lease, "mission_execution_failed")
+            repository.fail(lease, "mission_execution_failed", _safe_failure_result(lease.operation, exc))
 
     def _dispatch(
         self,
@@ -211,7 +226,8 @@ class JobRunner:
             description = payload.get("description")
             if not name or not description:
                 raise ValueError("build requires payload.name and payload.description")
-            workspace = Path(settings.workspace_root) / "bootstrap" / job_id
+            workspace_root, workspace_persistent = resolve_workspace_root()
+            workspace = workspace_root / "bootstrap" / job_id
             result = VerticalSliceMission().run(
                 workspace,
                 name=name,
@@ -225,7 +241,7 @@ class JobRunner:
                 operation=operation,
                 payload=payload,
                 summary=f"Application mission {name} reached {result['status']} with readiness score {result['readiness_score']}.",
-                evidence={"mission": result, "workspace": str(workspace), "workspace_persistent": True},
+                evidence={"mission": result, "workspace": str(workspace), "workspace_persistent": workspace_persistent},
             )
 
         raise ValueError(f"Unsupported operation: {operation}")
@@ -239,7 +255,8 @@ class JobRunner:
         if not repository_id or not revision_id:
             raise ValueError("provision requires repository_id and revision_id")
         purpose = WorkspacePurpose(payload.get("purpose", "source"))
-        record, manifest = WorkspaceManager().provision(
+        manager = WorkspaceManager()
+        record, manifest = manager.provision(
             tenant_id=tenant_id,
             repository_id=repository_id,
             revision_id=revision_id,
@@ -255,7 +272,7 @@ class JobRunner:
                 "stage": "provision",
                 "workspace": record.model_dump(mode="json"),
                 "manifest": manifest.model_dump(mode="json"),
-                "workspace_persistent": True,
+                "workspace_persistent": getattr(manager, "workspace_persistent", True),
             },
         )
 
@@ -267,7 +284,8 @@ class JobRunner:
         description = str(payload.get("description", "")).strip()
         if not name or not description:
             raise ValueError("greenfield_provision requires name and description.")
-        record, manifest, mission = WorkspaceManager().provision_greenfield_with_result(
+        manager = WorkspaceManager()
+        record, manifest, mission = manager.provision_greenfield_with_result(
             tenant_id=tenant_id,
             name=name,
             description=description,
@@ -291,7 +309,7 @@ class JobRunner:
                 "manifest": manifest.model_dump(mode="json"),
                 "mission": mission,
                 "verified": verified,
-                "workspace_persistent": True,
+                "workspace_persistent": getattr(manager, "workspace_persistent", True),
             },
         )
 
@@ -1003,12 +1021,9 @@ class JobRunner:
         parsed = urlparse(storage_uri)
         if parsed.scheme != "file" or parsed.netloc not in {"", "localhost"}:
             raise ValueError("Workspace storage URI is not a local governed workspace.")
-        root = Path(settings.workspace_root).expanduser().resolve()
         path = Path(parsed.path).resolve()
-        try:
-            path.relative_to(root)
-        except ValueError as exc:
-            raise ValueError("Workspace path escapes the configured workspace root.") from exc
+        if not any(path == root or root in path.parents for root in allowed_workspace_roots()):
+            raise ValueError("Workspace path escapes the configured workspace root.")
         if not path.is_dir():
             raise ValueError("Workspace storage directory is unavailable.")
         # Workspace records point at the durable container (manifest + content/).

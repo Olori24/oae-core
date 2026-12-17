@@ -257,8 +257,8 @@ class DurableJobRepository:
     def complete(self, lease: JobLease, result: dict[str, Any]) -> None:
         self._finish(lease, status="completed", result=result, failure_code=None)
 
-    def fail(self, lease: JobLease, failure_code: str) -> None:
-        self._finish(lease, status="failed", result=None, failure_code=failure_code)
+    def fail(self, lease: JobLease, failure_code: str, result: dict[str, Any] | None = None) -> None:
+        self._finish(lease, status="failed", result=result, failure_code=failure_code)
 
     def retry(self, lease: JobLease, failure_code: str) -> datetime:
         self._require_postgres()
