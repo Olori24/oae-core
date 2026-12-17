@@ -306,7 +306,7 @@ def _handle_sync(
         if message.get("method") == "tools/call":
             params = message.get("params")
             tool_name = params.get("name") if isinstance(params, dict) else None
-            required = TOOL_SCOPES.get(tool_name, "oae:read")
+            required = TOOL_SCOPES.get(tool_name, "oae:read") if isinstance(tool_name, str) else "oae:read"
         if required not in principal.scopes:
             challenge = (
                 f'Bearer resource_metadata="{resource_metadata_url}", '
