@@ -1,6 +1,8 @@
+import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -171,7 +173,21 @@ def landing_page():
             "<h1>OAE frontend unavailable</h1><p>frontend/index.html is missing.</p>",
             status_code=503,
         )
-    return HTMLResponse(_FRONTEND.read_text(encoding="utf-8"))
+    html = _FRONTEND.read_text(encoding="utf-8")
+    # Cache-busting: the platform static layer serves /assets/* with a
+    # multi-hour max-age and bypasses our no-cache middleware, so unversioned
+    # asset URLs keep stale UI fixes from reaching returning browsers.
+    # Version each asset URL by content hash; index itself is no-cache.
+    def _versioned(match: re.Match) -> str:
+        rel = match.group(1)
+        asset = _FRONTEND.parent / rel.removeprefix("/assets/")
+        try:
+            digest = hashlib.sha256(asset.read_bytes()).hexdigest()[:12]
+        except OSError:
+            return rel
+        return f"{rel}?v={digest}"
+    html = re.sub(r'(/assets/[A-Za-z0-9_./-]+\.(?:css|js))"', lambda m: _versioned(m) + '"', html)
+    return HTMLResponse(html)
 
 
 def main() -> None:

@@ -12,7 +12,17 @@
 
   async function api(path, options = {}) {
     const headers = { ...(options.headers || {}), Authorization: `Bearer ${key()}` };
-    const r = await fetch(path, { ...options, headers });
+    let r;
+    try { r = await fetch(path, { ...options, headers }); }
+    catch (e) {
+      if ((options.method || "GET") !== "GET") throw e;
+      await new Promise(res => setTimeout(res, 600));
+      r = await fetch(path, { ...options, headers });
+    }
+    if (r.status >= 500 && (options.method || "GET") === "GET") {
+      await new Promise(res => setTimeout(res, 600));
+      r = await fetch(path, { ...options, headers });
+    }
     let body = {};
     try { body = await r.json(); } catch {}
     if (!r.ok) throw new Error(body.detail || body.error || `Request failed (${r.status})`);
@@ -308,7 +318,7 @@
       await loadSessions();
       const savedId = localStorage.getItem(SESSION_KEY);
       const restored = savedId ? await api(`/v1/conversations/${encodeURIComponent(savedId)}`).catch(() => null) : null;
-      if (restored) { state.conversation = restored; state.mode = restored.mode || savedMode(); persistMode(state.mode); $("oae-mode").value = state.mode; render(); }
+      if (restored) { state.conversation = restored; state.mode = (localStorage.getItem(MODE_KEY) ? savedMode() : (restored.mode || savedMode())); persistMode(state.mode); $("oae-mode").value = state.mode; render(); }
       else await createSession();
       if (state.conversation) $("oae-attachment-status").textContent = "Conversation restored";
       await loadProjectContinuity();
@@ -361,7 +371,7 @@
   }
 
   async function openSession(id) {
-    try { state.conversation = await api(`/v1/conversations/${encodeURIComponent(id)}`); localStorage.setItem(SESSION_KEY, state.conversation.id); state.mode=state.conversation.mode || savedMode(); persistMode(state.mode); $("oae-mode").value=state.mode; render(); await loadSessions($("oae-history-search").value.trim()); await loadProjectContinuity(); } catch(e) { toast(e.message); }
+    try { state.conversation = await api(`/v1/conversations/${encodeURIComponent(id)}`); localStorage.setItem(SESSION_KEY, state.conversation.id); state.mode=(localStorage.getItem(MODE_KEY) ? savedMode() : (state.conversation.mode || savedMode())); persistMode(state.mode); $("oae-mode").value=state.mode; render(); await loadSessions($("oae-history-search").value.trim()); await loadProjectContinuity(); } catch(e) { toast(e.message); }
   }
 
   async function updateContext() {
@@ -371,7 +381,7 @@
         method:"PATCH", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({mode:$("oae-mode").value, repository_id:$("oae-repository").value || null, workspace_id:$("oae-workspace").value.trim() || null})
       });
-      state.mode=state.conversation.mode || savedMode(); persistMode(state.mode); renderContext();
+      state.mode=(localStorage.getItem(MODE_KEY) ? savedMode() : (state.conversation.mode || savedMode())); persistMode(state.mode); renderContext();
     } catch(e) { toast(e.message); }
   }
 
