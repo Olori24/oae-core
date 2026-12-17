@@ -365,3 +365,40 @@ def test_confidential_client_must_authenticate_at_token_endpoint():
         "client_secret": registered["client_secret"],
     })
     assert with_secret.status_code == 200
+
+
+def test_concurrent_consent_posts_do_not_serialise_on_event_loop():
+    """Regression: async consent handler ran sync DB work on the event loop,
+    so parallel Connect clicks queued for 60-120s and timed out (500).
+    Ten concurrent valid consents must all redirect promptly."""
+    import concurrent.futures
+    import time
+
+    _, api_key = make_key()
+    with TestClient(app) as client:
+        registered = register(client)
+        _, challenge = pkce()
+        params = authorize_params(registered["client_id"], challenge)
+
+        def approve(_: int) -> int:
+            return consent(client, params, api_key).status_code
+
+        started = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+            statuses = list(pool.map(approve, range(10)))
+        elapsed = time.monotonic() - started
+    assert statuses == [302] * 10
+    assert elapsed < 10, f"10 concurrent consents took {elapsed:.1f}s"
+
+
+def test_consent_page_has_single_submit_guard():
+    _, api_key = make_key()
+    with TestClient(app) as client:
+        registered = register(client)
+        _, challenge = pkce()
+        params = authorize_params(registered["client_id"], challenge)
+        page = client.get("/oauth/authorize", params=params)
+    assert page.status_code == 200
+    assert 'id="consent-form"' in page.text
+    assert "Connecting…" in page.text
+    assert "script-src 'unsafe-inline'" in page.headers["content-security-policy"]

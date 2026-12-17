@@ -100,7 +100,7 @@ async def security_headers(request: Request, call_next):
         # posts back to this origin; never frameable (clickjacking).
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-            "form-action 'self'; style-src 'unsafe-inline'"
+            "form-action 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
         )
     elif request.url.path in {"/docs", "/redoc"}:
         # FastAPI's Swagger/ReDoc pages load their UI bundle from jsDelivr and include

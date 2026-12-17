@@ -50,6 +50,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
 
 from oae.api.auth import TenantPrincipal, hash_key, require_principal
 from oae.api.config import settings
@@ -245,13 +246,21 @@ def _parse_scopes(raw: str | None) -> list[str] | None:
 
 @router.post("/oauth/register", summary="Dynamic client registration (RFC 7591)", status_code=201)
 async def register_client(request: Request) -> JSONResponse:
-    limited = _rate_limit(request, "oauth-register", 20)
-    if limited:
-        return limited
+    # Parse the body on the event loop, then run every blocking database
+    # call in the threadpool: sync DB work inside an async handler stalls
+    # the whole serverless instance (consent POSTs queued behind each
+    # other for 60-120s in production).
     try:
         body = await request.json()
     except Exception:
         return _error(400, "invalid_client_metadata", "Request body must be JSON.")
+    return await run_in_threadpool(_register_client_sync, request, body)
+
+
+def _register_client_sync(request: Request, body: Any) -> JSONResponse:
+    limited = _rate_limit(request, "oauth-register", 20)
+    if limited:
+        return limited
     if not isinstance(body, dict):
         return _error(400, "invalid_client_metadata", "Request body must be a JSON object.")
 
@@ -413,7 +422,7 @@ def _consent_page(*, title: str, client: dict | None = None, scopes: list[str] |
     form = ""
     if client is not None and params is not None:
         form = f"""
-        <form method="post" action="/oauth/authorize">
+        <form method="post" action="/oauth/authorize" id="consent-form">
           {hidden}
           <label for="api_key">Your OAE workspace API key</label>
           <input id="api_key" name="api_key" type="password" required
@@ -460,7 +469,25 @@ def _consent_page(*, title: str, client: dict | None = None, scopes: list[str] |
   {f'<p><strong>{html.escape(client["client_name"])}</strong> is asking to work with your OAE workspace:</p><ul>{scope_items}</ul>' if client else ''}
   {form}
   <footer>Open Autonomous Engineer · governed engineering, human approval</footer>
-</main></body></html>"""
+</main>
+<script>
+  // One submission only: repeated Connect clicks queued duplicate consent
+  // POSTs behind each other and made the hang worse. Show progress instead.
+  document.getElementById("consent-form")?.addEventListener("submit", (event) => {{
+    const buttons = event.currentTarget.querySelectorAll("button[type=submit]");
+    const chosen = event.submitter;
+    if (chosen) {{
+      // Preserve the decision explicitly: disabling the submitter can
+      // drop its value from the submitted form data in some browsers.
+      const hidden = document.createElement("input");
+      hidden.type = "hidden"; hidden.name = "decision"; hidden.value = chosen.value;
+      event.currentTarget.appendChild(hidden);
+    }}
+    buttons.forEach((button) => {{ button.disabled = true; }});
+    if (chosen && chosen.value === "approve") chosen.textContent = "Connecting…";
+  }});
+</script>
+</body></html>"""
     return HTMLResponse(content=body, headers={"Cache-Control": "no-store"})
 
 
@@ -482,10 +509,14 @@ def authorize(request: Request):
 
 @router.post("/oauth/authorize", include_in_schema=False)
 async def authorize_decision(request: Request):
+    form = {key: str(value) for key, value in (await request.form()).items()}
+    return await run_in_threadpool(_authorize_decision_sync, request, form)
+
+
+def _authorize_decision_sync(request: Request, form: dict[str, str]):
     limited = _rate_limit(request, "oauth-authorize", 60)
     if limited:
         return limited
-    form = {key: str(value) for key, value in (await request.form()).items()}
     params = {name: form.get(name, "") for name in
               ("client_id", "redirect_uri", "response_type", "scope", "state",
                "code_challenge", "code_challenge_method", "resource")}
@@ -540,8 +571,16 @@ async def authorize_decision(request: Request):
              params["resource"] or None,
              _iso(_now() + timedelta(seconds=CODE_TTL_SECONDS)), _iso(_now())),
         )
-    _audit(principal.tenant_id, client["id"], "authorization_granted",
-           principal.principal_id, {"scope": " ".join(scopes), "role": principal.role})
+        # Audit in the same transaction: one less connection round-trip on
+        # the consent path, and the grant is never recorded without its code.
+        conn.execute(
+            "INSERT INTO oauth_events(id,tenant_id,client_id,event_type,principal_id,detail,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (str(uuid4()), principal.tenant_id, client["id"], "authorization_granted",
+             principal.principal_id,
+             json.dumps({"scope": " ".join(scopes), "role": principal.role})[:2000],
+             _iso(_now())),
+        )
     return redirect_with({"code": code})
 
 
@@ -645,10 +684,14 @@ async def _form(request: Request) -> dict[str, str]:
 
 @router.post("/oauth/token", summary="Token endpoint (code exchange + refresh rotation)")
 async def token_endpoint(request: Request) -> JSONResponse:
+    form = await _form(request)
+    return await run_in_threadpool(_token_endpoint_sync, request, form)
+
+
+def _token_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse:
     limited = _rate_limit(request, "oauth-token", 60)
     if limited:
         return limited
-    form = await _form(request)
     client = _authenticate_client(request, form)
     if isinstance(client, JSONResponse):
         return client
@@ -739,10 +782,14 @@ async def token_endpoint(request: Request) -> JSONResponse:
 
 @router.post("/oauth/revoke", summary="Token revocation (RFC 7009)")
 async def revoke_endpoint(request: Request) -> JSONResponse:
+    form = await _form(request)
+    return await run_in_threadpool(_revoke_endpoint_sync, request, form)
+
+
+def _revoke_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse:
     limited = _rate_limit(request, "oauth-token", 60)
     if limited:
         return limited
-    form = await _form(request)
     client = _authenticate_client(request, form)
     if isinstance(client, JSONResponse):
         return client
@@ -762,10 +809,14 @@ async def revoke_endpoint(request: Request) -> JSONResponse:
 
 @router.post("/oauth/introspect", summary="Token introspection (RFC 7662)")
 async def introspect_endpoint(request: Request) -> JSONResponse:
+    form = await _form(request)
+    return await run_in_threadpool(_introspect_endpoint_sync, request, form)
+
+
+def _introspect_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse:
     limited = _rate_limit(request, "oauth-token", 60)
     if limited:
         return limited
-    form = await _form(request)
     authorization = request.headers.get("authorization", "")
     authenticated = False
     if authorization.startswith("Bearer "):

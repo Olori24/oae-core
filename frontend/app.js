@@ -22,7 +22,21 @@
     const headers = { ...(options.headers || {}) };
     if (state.key) headers.Authorization = `Bearer ${state.key}`;
     if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    const response = await fetch(path, { ...options, headers });
+    // Bounded wait: a hung function must surface as a retryable error,
+    // not a button spinning forever (create-workspace 500/504 reports).
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    let response;
+    try {
+      response = await fetch(path, { ...options, headers, signal: controller.signal });
+    } catch (error) {
+      if (error?.name === "AbortError") {
+        throw new Error("The service took too long to respond. Please try again.");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     let payload = {};
     try { payload = await response.json(); } catch { /* keep the status-based fallback */ }
     if (!response.ok) throw new Error(errorText(payload, `Request failed (${response.status}).`));
