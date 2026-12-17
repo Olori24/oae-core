@@ -83,3 +83,22 @@ def test_history_empty_search_returns_200(tmp_path, monkeypatch):
     for params in ({}, {"q": ""}, {"q": "   "}):
         r = client.get("/v1/history/conversations", headers=headers, params=params)
         assert r.status_code == 200, r.text
+
+
+def test_mobile_drawer_has_escape_routes_and_persistence():
+    # CEO phone screenshot: drawer covered screen with no way back.
+    for marker in ('id="oae-drawer-close"', 'id="oae-drawer-backdrop"',
+                   'aria-controls="oae-command-sidebar"', "closeDrawer",
+                   '"Escape"', '"popstate"', "touchstart", "touchend",
+                   "dx < -48", "setDrawer(false)"):
+        assert marker in COMMAND_JS, marker
+    # Selecting a conversation or starting a new one closes the drawer.
+    assert "closeDrawer(); await openSession" in COMMAND_JS
+    assert "closeDrawer(); await createSession" in COMMAND_JS
+    # Backdrop + close button only on mobile; scroll locked while open.
+    assert ".oae-drawer-backdrop[hidden]{display:none}" in COMMAND_CSS
+    assert "body.oae-drawer-open{overflow:hidden}" in COMMAND_CSS
+    # Persistence: conversation, mode and project survive reload.
+    assert 'localStorage.setItem(SESSION_KEY, state.conversation.id)' in COMMAND_JS
+    assert 'localStorage.getItem(SESSION_KEY)' in COMMAND_JS
+    assert 'localStorage.setItem("oae.active_project", id)' in COMMAND_JS

@@ -202,3 +202,14 @@
   .oae-command-sidebar{width:min(300px,92vw)}
   .oae-examples button{padding:10px 11px}
 }
+
+/* Mobile drawer escape routes: close button, backdrop, swipe, Esc, back. */
+.oae-drawer-close{display:none;margin-left:auto;width:44px;height:44px;border:1px solid rgba(154,232,190,.25);border-radius:10px;background:#0c2115;color:#dff7e8;font-size:16px;cursor:pointer;place-items:center}
+.oae-drawer-backdrop{display:none}
+@media(max-width:760px){
+  .oae-drawer-close{display:grid}
+  .oae-drawer-backdrop{display:block;position:fixed;inset:0;z-index:110;background:rgba(2,8,5,.62);backdrop-filter:blur(2px)}
+  .oae-drawer-backdrop[hidden]{display:none}
+  body.oae-drawer-open{overflow:hidden}
+  .oae-command-sidebar{width:min(320px,88vw);touch-action:pan-y}
+}

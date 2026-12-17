@@ -37,8 +37,9 @@
     const shell = document.createElement("section");
     shell.id = "oae-command-center";
     shell.innerHTML = `
-      <aside class="oae-command-sidebar">
-        <div class="oae-command-brand"><span class="oae-orbit">O</span><div><strong>OAE</strong><small>ENGINEERING AGENT</small></div></div>
+      <div id="oae-drawer-backdrop" class="oae-drawer-backdrop" hidden></div>
+      <aside class="oae-command-sidebar" id="oae-command-sidebar" aria-label="Conversation history">
+        <div class="oae-command-brand"><span class="oae-orbit">O</span><div><strong>OAE</strong><small>ENGINEERING AGENT</small></div><button id="oae-drawer-close" type="button" class="oae-drawer-close" aria-label="Close menu">✕</button></div>
         <button id="oae-new-session" class="oae-new-session">＋ New engineering session</button>
         <div class="oae-session-label">CONVERSATION HISTORY</div>
         <input id="oae-history-search" class="oae-history-search" type="search" placeholder="Search conversations…" aria-label="Search conversations" />
@@ -47,7 +48,7 @@
       </aside>
       <main class="oae-command-main">
         <header class="oae-command-header">
-          <div class="oae-header-left"><button id="oae-menu-toggle" type="button" class="oae-menu-toggle" aria-label="Menu" aria-expanded="false">☰</button><span class="oae-status-dot"></span><span>OAE</span><span class="oae-status-text">Ready</span></div>
+          <div class="oae-header-left"><button id="oae-menu-toggle" type="button" class="oae-menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="oae-command-sidebar">☰</button><span class="oae-status-dot"></span><span>OAE</span><span class="oae-status-text">Ready</span></div>
           <div class="oae-context-line" id="oae-context-line">No repository selected</div>
         </header>
         <section class="oae-chat-stage">
@@ -108,10 +109,46 @@
     bootstrap();
   }
 
+  let drawerHistoryPushed = false;
+  function setDrawer(open, {fromHistory = false} = {}) {
+    const sb = document.querySelector(".oae-command-sidebar");
+    const backdrop = $("oae-drawer-backdrop");
+    if (!sb) return;
+    sb.classList.toggle("is-open", open);
+    if (backdrop) backdrop.hidden = !open;
+    document.body.classList.toggle("oae-drawer-open", open);
+    $("oae-menu-toggle")?.setAttribute("aria-expanded", String(open));
+    if (open && !drawerHistoryPushed && !fromHistory) {
+      try { history.pushState({oaeDrawer: true}, ""); drawerHistoryPushed = true; } catch {}
+    }
+    if (!open) drawerHistoryPushed = false;
+  }
+  const closeDrawer = () => setDrawer(false);
+  const drawerOpen = () => document.querySelector(".oae-command-sidebar")?.classList.contains("is-open");
+
   function bind() {
-    $("oae-new-session").onclick = createSession;
+    $("oae-new-session").onclick = async () => { closeDrawer(); await createSession(); };
     $("oae-mode").value = state.mode;
-    $("oae-menu-toggle").onclick = () => { const sb = document.querySelector(".oae-command-sidebar"); const open = sb.classList.toggle("is-open"); $("oae-menu-toggle").setAttribute("aria-expanded", String(open)); };
+    $("oae-menu-toggle").onclick = () => setDrawer(!drawerOpen());
+    $("oae-drawer-close").onclick = closeDrawer;
+    $("oae-drawer-backdrop").onclick = closeDrawer;
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && drawerOpen()) closeDrawer(); });
+    window.addEventListener("popstate", () => { if (drawerOpen()) setDrawer(false, {fromHistory: true}); });
+    // Swipe-left on the drawer (or backdrop) closes it, like native apps.
+    let touchStartX = null, touchStartY = null;
+    const drawerTouchStart = e => { const t = e.changedTouches?.[0]; if (t) { touchStartX = t.clientX; touchStartY = t.clientY; } };
+    const drawerTouchEnd = e => {
+      const t = e.changedTouches?.[0];
+      if (!t || touchStartX === null) return;
+      const dx = t.clientX - touchStartX, dy = Math.abs(t.clientY - touchStartY);
+      if (dx < -48 && dy < 80 && drawerOpen()) closeDrawer();
+      touchStartX = touchStartY = null;
+    };
+    document.querySelector(".oae-command-sidebar")?.addEventListener("touchstart", drawerTouchStart, {passive: true});
+    document.querySelector(".oae-command-sidebar")?.addEventListener("touchend", drawerTouchEnd, {passive: true});
+    $("oae-drawer-backdrop")?.addEventListener("touchstart", drawerTouchStart, {passive: true});
+    $("oae-drawer-backdrop")?.addEventListener("touchend", drawerTouchEnd, {passive: true});
+    setDrawer(false);
     $("oae-signout").onclick = () => { try { localStorage.removeItem(KEY); localStorage.removeItem(SESSION_KEY); } catch {} location.reload(); };
     $("oae-history-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadSessions($("oae-history-search").value.trim()), 180); });
     $("oae-project-create").onclick = createProject;
@@ -337,7 +374,7 @@
       $("oae-session-list").innerHTML = sessions.length
         ? sessions.map(s => `<div class="oae-session-row"><button class="oae-session ${state.conversation?.id === s.id ? "is-current" : ""}" data-id="${esc(s.id)}"><strong>${esc(s.title)}</strong><small>${esc(s.mode.toUpperCase())} · ${esc(new Date(s.updated_at).toLocaleDateString())}</small></button><div class="oae-session-actions"><button type="button" data-rename="${esc(s.id)}" aria-label="Rename conversation" title="Rename">✎</button><button type="button" data-archive="${esc(s.id)}" aria-label="Archive conversation" title="Archive">↧</button><button type="button" data-delete="${esc(s.id)}" aria-label="Delete conversation" title="Delete">×</button></div></div>`).join("")
         : '<div class="oae-session-empty">No matching conversations.</div>';
-      document.querySelectorAll(".oae-session[data-id]").forEach(b => b.onclick = () => openSession(b.dataset.id));
+      document.querySelectorAll(".oae-session[data-id]").forEach(b => b.onclick = async () => { closeDrawer(); await openSession(b.dataset.id); });
       document.querySelectorAll("[data-rename]").forEach(b => b.onclick = async () => {
         const item = sessions.find(s => s.id === b.dataset.rename); const title = prompt("Rename conversation", item?.title || "");
         if (!title?.trim()) return;
