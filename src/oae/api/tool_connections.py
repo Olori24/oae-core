@@ -514,13 +514,13 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
             target = str(arguments.get("target") or "preview")
             if target not in ("production", "preview"):
                 raise HTTPException(422, "target must be production or preview.")
-            body: dict[str, Any] = {"name": name, "target": target}
+            deploy_body: dict[str, Any] = {"name": name, "target": target}
             git_source = arguments.get("git_source")
             if git_source is not None:
                 if not isinstance(git_source, dict):
                     raise HTTPException(422, "git_source must be an object.")
-                body["gitSource"] = git_source
-            response = _http_request("POST", f"https://api.vercel.com/v13/deployments{suffix}", headers=headers, json_body=body)
+                deploy_body["gitSource"] = git_source
+            response = _http_request("POST", f"https://api.vercel.com/v13/deployments{suffix}", headers=headers, json_body=deploy_body)
         else:
             raise HTTPException(404, "Unknown Vercel tool.")
         if response.status_code >= 400:
