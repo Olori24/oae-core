@@ -14,9 +14,9 @@ import json
 import re
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
-from oae.mcp.client import OaeApiClient, OaeApiError
+from oae.mcp.client import OaeApiError
 
 _GITHUB_REPO_URL = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$")
 _GITHUB_EXTERNAL_ID = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -25,6 +25,29 @@ _SHA256 = re.compile(r"^[a-fA-F0-9]{64}$")
 _BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 _MAX_PAYLOAD_BYTES = 64 * 1024
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "succeeded", "cancelled", "canceled"})
+
+
+class OaeToolClient(Protocol):
+    """Client seam shared by the stdio HTTP client and the in-process
+    Streamable HTTP adapter. Both must enforce identical governance:
+    the HTTP client via the API, the in-process adapter by calling the
+    same route handlers with the authenticated principal."""
+
+    def health(self) -> Any: ...
+    def whoami(self) -> Any: ...
+    def list_repositories(self, *, limit: int, cursor: str | None) -> Any: ...
+    def register_repository(self, body: dict[str, Any]) -> Any: ...
+    def pin_revision(self, repository_id: str, body: dict[str, Any]) -> Any: ...
+    def create_job(self, body: dict[str, Any]) -> Any: ...
+    def list_jobs(self, *, limit: int, cursor: str | None) -> Any: ...
+    def get_job(self, job_id: str) -> Any: ...
+    def list_workspaces(
+        self, *, limit: int, cursor: str | None, repository_id: str | None
+    ) -> Any: ...
+    def request_authorization(self, body: dict[str, Any]) -> Any: ...
+    def get_authorization(self, authorization_id: str) -> Any: ...
+    def approve_authorization(self, authorization_id: str, body: dict[str, Any]) -> Any: ...
+    def revoke_authorization(self, authorization_id: str) -> Any: ...
 
 
 class ToolInputError(ValueError):
@@ -320,7 +343,7 @@ def _validate_payload(payload: Any) -> dict[str, Any]:
 
 
 def call_tool(
-    client: OaeApiClient,
+    client: OaeToolClient,
     name: str,
     arguments: dict[str, Any] | None,
     *,

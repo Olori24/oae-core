@@ -5,12 +5,26 @@ AI tools such as Claude can work through OAE's governed engineering loop —
 **understand → plan → authorize → execute → verify → preserve evidence** —
 instead of receiving unrestricted shell or filesystem access.
 
-The server is a thin, authenticated client of the existing OAE HTTP API. It
-never touches the database, the filesystem, or a shell. Tenant isolation,
-principal roles, rate limits, and worker-authorization checks remain
-server-side, exactly as for any other API client. It is implemented with the
-Python standard library only (newline-delimited JSON-RPC 2.0 over stdio), so
-it adds no new dependency or supply-chain surface.
+Two transports expose the identical governed tool surface:
+
+- **stdio** (`oae-mcp` / `python -m oae.mcp`): a thin, authenticated client
+  of the OAE HTTP API for local hosts such as Claude Desktop/Code.
+  Implemented with the Python standard library only (newline-delimited
+  JSON-RPC 2.0), so it adds no new dependency or supply-chain surface.
+- **Streamable HTTP** (`POST /mcp` on the API itself, e.g.
+  `https://oae.nsos.top/mcp`): stateless JSON-RPC for remote clients,
+  authenticated with the same tenant/principal API key as a bearer token.
+  Tool calls dispatch in-process to the same route handlers with the
+  authenticated principal, so there is no second, weaker code path.
+
+Neither transport touches the filesystem or a shell, and neither adds a
+database tool. Tenant isolation, principal roles, rate limits, and
+worker-authorization checks remain server-side, exactly as for any other
+API client.
+
+Submission pack (listing copy, reviewer test prompts, privacy, honest
+OAuth status): [MCP_SUBMISSION.md](MCP_SUBMISSION.md) ·
+[PRIVACY.md](PRIVACY.md).
 
 Machine-readable summary: [`mcp-manifest.json`](../mcp-manifest.json).
 Example client configs: [`examples/mcp/`](../examples/mcp/).
@@ -118,27 +132,79 @@ approver principal key. Keep it disabled/unused in the requesting agent's
 client; approval is a human governance act, not a step the requesting model
 should perform for itself.
 
-## ChatGPT
+## Remote MCP over Streamable HTTP (`POST /mcp`)
 
-ChatGPT **cannot launch a local stdio server**. Custom MCP servers in ChatGPT
-are called from OpenAI's infrastructure and require a **public HTTPS
-Streamable HTTP endpoint with OAuth** (or OpenAI's Secure MCP Tunnel for
-private servers); there is no field for a fixed API key/header. The stdio
-server in this repository therefore does **not** connect to ChatGPT directly,
-and it must not be exposed publicly without authentication to make it do so.
+The API serves MCP directly at `POST /mcp` (production:
+`https://oae.nsos.top/mcp`). One JSON-RPC message per POST; notifications
+return `202` with no body, requests return a single JSON-RPC response
+object (no SSE stream is offered, so `GET`/`DELETE /mcp` return `405`,
+as the Streamable HTTP spec permits). The transport is **stateless**: no
+`Mcp-Session-Id` is issued or required, and JSON-RPC batching is rejected
+(removed from MCP in 2025-06-18). Bodies are capped at 256 KiB,
+`Content-Type: application/json` is required, an unsupported
+`MCP-Protocol-Version` header returns `400`, and requests are rate-limited
+per tenant with the control-plane budget.
 
-[`examples/mcp/chatgpt-remote.example.json`](../examples/mcp/chatgpt-remote.example.json)
-shows the shape a future hosted OAE remote endpoint would take in the
-Responses API `mcp` tool. Shipping that endpoint is a separate, deliberate
-step: Streamable HTTP transport, OAuth 2.1 resource-server validation mapping
-tokens to OAE tenant principals, per-tool approval (`require_approval:
-"always"` for write tools), and the same governed tool definitions reused
-from `src/oae/mcp/tools.py`. Until then, Claude Desktop/Code (stdio) are the
-supported MCP clients, and ChatGPT users can use the OAE HTTP API directly.
+**Authentication is required on every request**, including `initialize`
+and `tools/list` (so `oae_health` is also authenticated over HTTP, unlike
+stdio): `Authorization: Bearer <tenant/principal API key>`. Use a viewer
+key for read-only access, operator to create missions, approver only for
+authorization decisions — the same least-privilege rules as stdio, and
+keep the approver key in a separate client entry. Unauthenticated requests
+return `401` with a `WWW-Authenticate: Bearer resource_metadata="..."`
+challenge pointing at the discovery document below.
+
+```bash
+curl -s https://oae.nsos.top/mcp \
+  -H "Authorization: Bearer $OAE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Clients that can send a static bearer header work today, for example
+Claude Code remote MCP ([`examples/mcp/claude-code-remote.mcp.json`](../examples/mcp/claude-code-remote.mcp.json),
+key via the `OAE_API_KEY` environment variable), MCP Inspector, or an API
+`mcp` tool with an `authorization` value
+([`examples/mcp/chatgpt-remote.example.json`](../examples/mcp/chatgpt-remote.example.json);
+keep `require_approval: "always"` so write tools stay human-gated).
+
+Operators: set `PUBLIC_BASE_URL=https://oae.nsos.top` in production so
+discovery metadata and the auth challenge use the canonical origin rather
+than a Host header behind a TLS-terminating proxy. Optionally set
+`MCP_ALLOWED_ORIGINS` to lock browser-origin callers to an allowlist;
+empty allows any Origin to *present* a bearer key (remote MCP clients are
+usually server-side and send varying/no Origin, and there is no
+cookie/ambient auth to abuse).
+
+### OAuth status — discovery ready, authorization server not yet
+
+`GET /.well-known/oauth-protected-resource` (and the path-inserted
+`/.well-known/oauth-protected-resource/mcp`) publishes RFC 9728
+protected-resource metadata: the `/mcp` resource identifier,
+`bearer_methods_supported: ["header"]`, and the planned scope vocabulary
+`oae:read` / `oae:write` / `oae:approve` (mapped to viewer/operator/
+approver roles, which are what actually gate tools today).
+
+**`authorization_servers` is intentionally empty.** OAE does not yet run
+an OAuth authorization server and does not issue or validate OAuth access
+tokens; a tenant API key presented as a bearer token is not OAuth.
+Clients whose connector flow requires OAuth — the ChatGPT app's custom
+connectors and Claude.ai custom connectors — therefore **cannot connect
+yet**, and this endpoint must not be submitted to them as if they could.
+Remaining work, in order: authorization server (authorization code +
+PKCE, client registration, consent UI), token validation (JWT signature/
+audience/expiry or introspection) mapping tokens to tenant principals,
+scope enforcement per tool, and revocation. The checklist lives in
+[MCP_SUBMISSION.md](MCP_SUBMISSION.md). Until then, ChatGPT users can use
+the Responses API `mcp` tool with `authorization` set to a tenant key, or
+the OAE HTTP API directly.
 
 ## Protocol notes
 
-- Transport: stdio, newline-delimited JSON-RPC 2.0; stdout is protocol-only.
+- Transports: stdio (newline-delimited JSON-RPC 2.0; stdout is
+  protocol-only) and stateless Streamable HTTP (`POST /mcp`, JSON
+  responses, notifications `202`, `GET`/`DELETE` `405`).
 - Lifecycle: `initialize` → `notifications/initialized` → `ping`,
   `tools/list`, `tools/call`. Protocol versions `2024-11-05`, `2025-03-26`,
   `2025-06-18`, and `2025-11-25` are negotiated.
@@ -151,10 +217,14 @@ supported MCP clients, and ChatGPT users can use the OAE HTTP API directly.
 ## Tests
 
 ```bash
-pytest tests/test_mcp_server.py -q
+pytest tests/test_mcp_server.py tests/test_mcp_http.py -q
 ```
 
 Coverage includes lifecycle negotiation, tool-surface governance (no
 shell/filesystem/key tools), build-without-authorization refusal, evidence
 extraction, authorization route mapping, key-redaction on API errors, base-URL
-validation, and manifest/example-config consistency.
+validation, manifest/example-config consistency, and for HTTP: bearer
+auth + discovery challenge, tenant isolation, viewer/operator role
+enforcement, protocol guards (405/406/413/415, batching, protocol-version
+header), Origin allowlist, per-tenant rate limiting, and honest OAuth
+metadata.

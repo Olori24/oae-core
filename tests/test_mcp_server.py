@@ -278,7 +278,10 @@ def test_client_from_env():
 def test_manifest_and_examples_match_tool_surface():
     manifest = json.loads((REPO_ROOT / "mcp-manifest.json").read_text())
     assert [tool["name"] for tool in manifest["tools"]] == list(TOOL_NAMES)
-    assert manifest["transport"] == "stdio"
+    assert manifest["transport"] == ["stdio", "streamable-http"]
+    assert manifest["remote"]["endpoint_path"] == "/mcp"
+    # OAuth discovery exists but no authorization server is claimed.
+    assert "no authorization server" in manifest["remote"]["oauth_status"]
     assert {var["name"] for var in manifest["environment"]} == {
         "OAE_BASE_URL", "OAE_API_KEY", "OAE_MCP_TIMEOUT_SECONDS"}
 
@@ -291,8 +294,17 @@ def test_manifest_and_examples_match_tool_surface():
     chatgpt = json.loads((REPO_ROOT / "examples" / "mcp" / "chatgpt-remote.example.json").read_text())
     assert chatgpt["type"] == "mcp"
     assert chatgpt["server_url"].startswith("https://")
-    # The example must not pretend a stdio server is directly reachable.
+    assert chatgpt["server_url"].endswith("/mcp")
+    assert chatgpt["require_approval"] == "always"
+    # The example must not pretend OAuth or stdio reachability exists.
+    assert "OAuth" in chatgpt["_comment"]
     assert "stdio" in chatgpt["_comment"]
+
+    remote = json.loads((REPO_ROOT / "examples" / "mcp" / "claude-code-remote.mcp.json").read_text())
+    server = next(iter(remote["mcpServers"].values()))
+    assert server["type"] == "http"
+    assert server["url"].endswith("/mcp")
+    assert server["headers"]["Authorization"].startswith("Bearer ")
 
 
 def test_tool_schemas_are_json_serializable():

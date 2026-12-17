@@ -400,15 +400,22 @@ For exact request/response schemas, the running OpenAPI document at `/docs` is a
 
 AI tools such as Claude Desktop can drive OAE's governed loop (repository
 analysis → bounded missions → worker authorization → persisted evidence)
-through the Model Context Protocol, without shell or filesystem access:
+through the Model Context Protocol, without shell or filesystem access.
+The same 15 governed tools are served over two transports:
 
 ```bash
-OAE_BASE_URL=https://YOUR-OAE-DOMAIN OAE_API_KEY=... oae-mcp   # stdio transport
+OAE_BASE_URL=https://YOUR-OAE-DOMAIN OAE_API_KEY=... oae-mcp   # stdio (local hosts)
+# Streamable HTTP for remote clients: POST https://oae.nsos.top/mcp
+# with Authorization: Bearer <tenant API key>
 ```
 
 See [docs/MCP.md](docs/MCP.md) for the tool list, governance rules, Claude
 Desktop/Code setup, example configs in `examples/mcp/`, the machine-readable
-`mcp-manifest.json`, and the ChatGPT remote-endpoint requirements.
+`mcp-manifest.json`, and the honest OAuth status (discovery metadata is
+live; there is no authorization server yet, so ChatGPT-app/Claude.ai
+custom connectors cannot connect until that ships).
+[docs/MCP_SUBMISSION.md](docs/MCP_SUBMISSION.md) is the submission pack
+with reviewer test prompts.
 
 ---
 

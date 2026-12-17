@@ -1,12 +1,15 @@
 {
-  "$schema_note": "Local OAE MCP manifest. Not an MCP registry submission; see docs/MCP.md.",
+  "$schema_note": "Local OAE MCP manifest. Not an MCP registry submission; see docs/MCP.md and docs/MCP_SUBMISSION.md.",
   "name": "oae-core",
   "title": "OAE \u00b7 Open Autonomous Engineer",
   "version": "0.6.0",
-  "description": "Governed engineering control plane for AI-assisted software teams: repository analysis, bounded missions, worker authorization, and persisted evidence. Thin client of the authenticated OAE HTTP API; no shell or filesystem access.",
+  "description": "Governed engineering control plane for AI-assisted software teams: repository analysis, bounded missions, worker authorization, and persisted evidence. Same 15 tools over stdio (thin client of the authenticated OAE HTTP API) and Streamable HTTP (POST /mcp on the API itself); no shell or filesystem access.",
   "homepage": "https://github.com/Olori24/oae-core",
   "license": "Apache-2.0",
-  "transport": "stdio",
+  "transport": [
+    "stdio",
+    "streamable-http"
+  ],
   "command": "oae-mcp",
   "args": [],
   "alternative_command": {
@@ -161,6 +164,20 @@
   "clients": {
     "claude_desktop": "examples/mcp/claude-desktop.json",
     "claude_code": "examples/mcp/claude-code.mcp.json",
-    "chatgpt": "Remote Streamable HTTP + OAuth required; stdio is not directly reachable from ChatGPT. See docs/MCP.md."
+    "claude_code_remote": "examples/mcp/claude-code-remote.mcp.json",
+    "chatgpt": "examples/mcp/chatgpt-remote.example.json (Responses API mcp tool with authorization=<tenant API key>; ChatGPT app custom connector still requires OAuth - see docs/MCP_SUBMISSION.md)"
+  },
+  "remote": {
+    "endpoint_path": "/mcp",
+    "production_endpoint": "https://oae.nsos.top/mcp",
+    "stateless": true,
+    "auth": "Authorization: Bearer <tenant/principal API key> on every request",
+    "oauth_protected_resource_metadata": "/.well-known/oauth-protected-resource",
+    "oauth_status": "Discovery metadata only: no authorization server yet (authorization_servers is empty), no OAuth tokens issued or validated. ChatGPT-app/Claude.ai custom connectors require OAuth and cannot connect until that ships; header-capable clients work today with a tenant API key.",
+    "scopes_supported": [
+      "oae:read",
+      "oae:write",
+      "oae:approve"
+    ]
   }
 }

@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlparse
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -52,6 +53,17 @@ class Settings(BaseSettings):
     open_weight_model_max_output_tokens: int = 1_024
     open_weight_model_max_response_chars: int = 16_000
     coding_brain_model: str = ""
+    # Canonical public origin (scheme + host, no path), e.g.
+    # https://oae.nsos.top. Used for MCP OAuth protected-resource metadata
+    # and the WWW-Authenticate challenge, where the resource identifier
+    # must be stable and must not depend on a spoofable Host header or a
+    # TLS-terminating proxy. Empty = derive from the request (dev only).
+    public_base_url: str = ""
+    # Optional Origin allowlist for POST /mcp (MCP_ALLOWED_ORIGINS).
+    # Empty = any Origin may present a bearer key (remote MCP clients are
+    # server-side and send varying/no Origin; there is no cookie/ambient
+    # auth to abuse). Set it to lock browser-origin callers down.
+    mcp_allowed_origins: Annotated[list[str], NoDecode] = []
 
     @field_validator("app_env", "database_url", "api_key_pepper", mode="before")
     @classmethod
@@ -106,10 +118,10 @@ class Settings(BaseSettings):
             return defaults[info.field_name]
         return value
 
-    @field_validator("cors_origins", "allowed_hosts", "open_weight_model_allowed_models", mode="before")
+    @field_validator("cors_origins", "allowed_hosts", "open_weight_model_allowed_models", "mcp_allowed_origins", mode="before")
     @classmethod
     def parse_list_setting(cls, value, info):
-        default = [] if info.field_name == "open_weight_model_allowed_models" else ["*"]
+        default = [] if info.field_name in {"open_weight_model_allowed_models", "mcp_allowed_origins"} else ["*"]
         if value is None:
             return default
         if isinstance(value, list):
@@ -133,6 +145,23 @@ class Settings(BaseSettings):
     def normalize_app_env(cls, value: str) -> str:
         # "Production"/" production " must not bypass the production checks.
         return value.strip().lower() or "development"
+
+    @field_validator("public_base_url", mode="after")
+    @classmethod
+    def check_public_base_url(cls, value: str) -> str:
+        raw = (value or "").strip().rstrip("/")
+        if not raw:
+            return ""
+        parsed = urlparse(raw)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("PUBLIC_BASE_URL must be an http(s) origin")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("PUBLIC_BASE_URL must not contain credentials, query, or fragment")
+        if parsed.path not in {"", "/"}:
+            raise ValueError("PUBLIC_BASE_URL must be an origin without a path")
+        if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("PUBLIC_BASE_URL must use HTTPS unless it points at localhost")
+        return raw
 
     @field_validator(
         "max_job_seconds",

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "oae-remote": {
+      "type": "http",
+      "url": "https://oae.nsos.top/mcp",
+      "headers": {
+        "Authorization": "Bearer ${OAE_API_KEY}"
+      }
+    }
+  }
+}

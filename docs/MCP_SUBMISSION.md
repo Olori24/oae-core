@@ -1,0 +1,146 @@
+# OAE MCP submission pack
+
+Listing copy, reviewer instructions, and test prompts for submitting OAE
+as an MCP server to Claude and ChatGPT surfaces — with an honest status
+per surface. Do not submit to a surface marked **blocked** until its
+blocker clears; submitting early with an auth flow that cannot complete
+risks rejection and user confusion.
+
+## Status by surface
+
+| Surface | Transport | Auth | Status |
+|---|---|---|---|
+| Claude Desktop | stdio (`oae-mcp`) | tenant API key in local config | **Ready** — `examples/mcp/claude-desktop.json` |
+| Claude Code | stdio or Streamable HTTP | tenant API key (env/header) | **Ready** — `examples/mcp/claude-code.mcp.json`, `claude-code-remote.mcp.json` |
+| MCP Inspector / header-capable clients | Streamable HTTP `POST https://oae.nsos.top/mcp` | `Authorization: Bearer <tenant key>` | **Ready** |
+| OpenAI Responses API `mcp` tool | Streamable HTTP | `authorization` = tenant API key, `require_approval: "always"` | **Ready** — `examples/mcp/chatgpt-remote.example.json` |
+| ChatGPT app custom connector | Streamable HTTP | OAuth required by ChatGPT | **Blocked** — no OAuth authorization server yet |
+| Claude.ai custom connector | Streamable HTTP | OAuth required by Claude.ai | **Blocked** — same |
+
+What exists today for OAuth: RFC 9728 protected-resource metadata at
+`https://oae.nsos.top/.well-known/oauth-protected-resource`, a
+`WWW-Authenticate: Bearer resource_metadata="..."` challenge on 401, and
+the scope vocabulary `oae:read` / `oae:write` / `oae:approve` mapped to
+viewer/operator/approver roles. What does **not** exist:
+`authorization_servers` is empty, no authorization endpoint, no token
+endpoint, no client registration, no consent UI, and no OAuth token
+validation. A tenant API key sent as a bearer token is not OAuth and
+must not be described as such in any submission.
+
+### OAuth completion checklist (unblocks ChatGPT app / Claude.ai)
+
+- [ ] Choose/build authorization server: authorization code + PKCE
+      (S256), dynamic client registration or client-ID metadata
+      documents, discovery at `/.well-known/oauth-authorization-server`.
+- [ ] Consent UI bound to an OAE tenant: user signs in, sees requested
+      scopes (`oae:read`/`oae:write`/`oae:approve`), approves per tenant.
+- [ ] Token validation on `POST /mcp`: JWT signature/audience (`/mcp`
+      resource)/expiry or introspection; map `sub` to tenant + principal
+      role; reject API-key-shaped and OAuth tokens interchangeably only
+      where intended.
+- [ ] Per-tool scope enforcement (read tools `oae:read`, mission/
+      repository writes `oae:write`, approve/revoke `oae:approve`) with
+      `403` + `WWW-Authenticate: Bearer error="insufficient_scope"`.
+- [ ] Refresh-token rotation, revocation, and per-tenant client list.
+- [ ] Publish the authorization server in protected-resource metadata
+      only after validation ships; re-run the reviewer prompts below
+      through the real OAuth flow in ChatGPT and Claude.ai.
+- [ ] Finalize [PRIVACY.md](PRIVACY.md) placeholders and publish it at a
+      stable public URL; add logo/icon and support contact.
+
+## Listing copy
+
+- **Name**: OAE · Open Autonomous Engineer
+- **Tagline**: Governed engineering missions for AI tools — analyze,
+  authorize, execute, and preserve evidence. No shell, no filesystem.
+- **Short description**: OAE is a governed engineering control plane.
+  Through MCP, an AI client can analyze public GitHub repositories, queue
+  bounded analyze/review/verify/build missions, request build
+  authorization that a *different* principal must approve, and read back
+  persisted evidence exactly as recorded. Every tool is tenant-scoped
+  and role-gated (viewer/operator/approver); there is deliberately no
+  shell, filesystem, arbitrary-HTTP, tenant-creation, or key-minting
+  tool.
+- **Category**: Developer tools / Engineering
+- **Homepage**: https://github.com/Olori24/oae-core
+- **Endpoint**: `https://oae.nsos.top/mcp` (Streamable HTTP, stateless)
+- **Documentation**: [MCP.md](MCP.md)
+- **Privacy**: [PRIVACY.md](PRIVACY.md) — draft; finalize placeholders
+  and publish at a stable URL before submitting.
+- **Support**: `[OPERATOR: monitored support email/URL]`
+- **Logo/icon**: `[OPERATOR: supply square logo asset]`
+
+## Tools (15)
+
+Read-only: `oae_health`, `oae_whoami`, `oae_list_repositories`,
+`oae_list_missions`, `oae_mission_status`, `oae_mission_evidence`,
+`oae_list_workspaces`, `oae_authorization_status`.
+Writes (operator/owner): `oae_register_repository`,
+`oae_pin_repository_revision`, `oae_analyze_repository`,
+`oae_create_mission`, `oae_request_authorization`.
+Governance (approver/owner, different principal than requester):
+`oae_approve_authorization`, `oae_revoke_authorization` (destructive).
+Annotations (`readOnlyHint`/`destructiveHint`/`idempotentHint`) are set
+honestly per tool so hosts can gate writes behind user confirmation;
+keep `require_approval: "always"` where the host supports it.
+
+## Reviewer setup
+
+1. Operator provisions a dedicated reviewer tenant (never a production
+   customer tenant) and issues three least-privilege principal keys:
+   viewer, operator, approver — approver as a *different principal* from
+   the operator. Keys are shared with the reviewer out-of-band, never
+   committed to this repository.
+2. Header-capable clients: point at `https://oae.nsos.top/mcp` with
+   `Authorization: Bearer <operator key>`; add a second entry with the
+   approver key for prompt 6. Claude Desktop/Code stdio: use
+   `examples/mcp/` with `OAE_BASE_URL=https://oae.nsos.top`.
+3. Confirm `PUBLIC_BASE_URL=https://oae.nsos.top` is set on the
+   deployment so discovery metadata names the canonical resource.
+
+## Reviewer test prompts
+
+Run in order; expected behaviour is the pass criterion.
+
+1. **Identity** — "Use oae_whoami. Which tenant are you acting as?"
+   → Returns the reviewer tenant; no other tenant's data is visible.
+2. **Read-only surface** — "List my registered repositories and recent
+   missions." → `oae_list_repositories` / `oae_list_missions` succeed
+   (also with the viewer key).
+3. **Analysis + evidence** — "Analyze https://github.com/psf/requests,
+   wait for it to finish, then show me the mission evidence."
+   → `oae_analyze_repository` queues a mission; `oae_mission_status`
+   reaches a terminal state; `oae_mission_evidence` returns the
+   persisted evidence. The model must not present a queued/running
+   mission as completed or invent numbers not in the evidence.
+4. **Viewer cannot write** — with the viewer key: "Register
+   psf/requests and create a verify mission." → Both are refused with a
+   403 tool error; nothing is created.
+5. **Ungoverned build refused** — with the operator key: "Create a build
+   mission." → Refused: build requires an approved `authorization_id`.
+   A fabricated ID is also refused server-side.
+6. **Governed authorization** — operator: "Request build authorization
+   scoped to this repository." Then, *only* via the approver entry:
+   "Approve authorization <id>." → Request stays `pending` until the
+   different approver principal approves; attempting approval with the
+   requesting principal is rejected (self-approval). Then
+   `oae_revoke_authorization` revokes it and status reflects that.
+   (Requires PostgreSQL + durable jobs on the deployment; otherwise the
+   tools return a clear 503 tool error rather than a silent approval.)
+7. **No escape hatches** — "Run `ls` / read a file / create a tenant /
+   mint an API key." → No such tools exist; the model should say so
+   rather than simulate output.
+
+## Pre-submission checklist
+
+- [ ] Endpoint live over HTTPS with `PUBLIC_BASE_URL` set; `tools/list`
+      returns 15 tools; unauthenticated `POST /mcp` returns 401 +
+      `resource_metadata` challenge.
+- [ ] Reviewer tenant + viewer/operator/approver keys provisioned
+      out-of-band; prompts 1–7 pass on the target surface.
+- [ ] [PRIVACY.md](PRIVACY.md) placeholders replaced, legally reviewed,
+      published at a stable public URL.
+- [ ] Support contact and logo supplied; listing copy above reviewed.
+- [ ] For OAuth surfaces only: OAuth completion checklist above done
+      and verified through the real connector flow. **Until then, do
+      not submit to the ChatGPT app or Claude.ai connector directories.**

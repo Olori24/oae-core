@@ -1,7 +1,8 @@
 {
-  "_comment": "EXAMPLE ONLY for a future hosted OAE remote MCP endpoint. ChatGPT cannot launch a local stdio server; it requires a public HTTPS Streamable HTTP endpoint with OAuth. Do not point this at the stdio server or expose it without authentication. See docs/MCP.md.",
+  "_comment": "Responses API mcp tool shape for the hosted OAE Streamable HTTP endpoint. Set authorization to a least-privilege tenant API key (viewer/operator); require_approval stays always for write tools. This is NOT the ChatGPT app custom-connector flow: that requires OAuth, which OAE does not issue yet (discovery metadata at /.well-known/oauth-protected-resource has empty authorization_servers). The stdio server is not reachable from ChatGPT. See docs/MCP.md.",
   "type": "mcp",
   "server_label": "oae",
-  "server_url": "https://YOUR-OAE-DOMAIN/mcp",
+  "server_url": "https://oae.nsos.top/mcp",
+  "authorization": "YOUR-OAE-API-KEY",
   "require_approval": "always"
 }

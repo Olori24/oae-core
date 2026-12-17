@@ -1,0 +1,346 @@
+"""MCP Streamable HTTP transport for OAE (``POST /mcp``).
+
+This is the remote counterpart of the stdio server in ``oae.mcp.server``:
+the same governed 15-tool surface, the same JSON-RPC lifecycle
+(``initialize`` / ``notifications/initialized`` / ``ping`` / ``tools/list``
+/ ``tools/call``), served statelessly over HTTP so remote MCP clients can
+reach it. Responses are single JSON objects (the Streamable HTTP spec
+allows this instead of an SSE stream); ``GET /mcp`` therefore returns
+405, as the spec permits when no server-initiated stream is offered, and
+no ``Mcp-Session-Id`` is issued.
+
+Authentication today is the existing tenant/principal API key presented as
+``Authorization: Bearer <key>`` on every request, validated by the same
+``require_principal`` used by the REST API. Tool calls dispatch in-process
+to the same route handlers with that principal, so tenant isolation, role
+checks (viewer/operator/approver), control-plane rate limits, and the
+worker-authorization / self-approval rules are enforced identically --
+there is no second, weaker code path, and no shell/filesystem/database
+tool is added.
+
+OAuth status (honest): ``GET /.well-known/oauth-protected-resource``
+publishes RFC 9728 protected-resource metadata and 401 responses carry a
+``WWW-Authenticate: Bearer resource_metadata="..."`` challenge, so the
+discovery half of the MCP authorization flow is in place. There is **no
+authorization server yet** -- ``authorization_servers`` is empty, no
+OAuth access tokens are issued or validated, and clients that require an
+OAuth flow (the ChatGPT app's custom connectors, Claude.ai custom
+connectors) cannot connect until an authorization server (authorization
+code + PKCE, client registration, consent) and token validation mapping
+tokens to tenant principals ship. Clients that can send a static bearer
+header (Claude Code remote MCP, MCP Inspector, API ``mcp`` tools with an
+``authorization`` value) work today with a tenant API key. See
+docs/MCP.md and docs/MCP_SUBMISSION.md.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from oae.api import routes
+from oae.api.auth import TenantPrincipal, require_principal
+from oae.api.config import settings
+from oae.api.rate_limits import RateLimitExceeded, rate_limiter
+from oae.api.schemas import (
+    JobCreate,
+    RepositoryCreate,
+    RevisionCreate,
+    WorkerAuthorizationCreate,
+    WorkerAuthorizationDecision,
+)
+from oae.mcp.client import OaeApiError
+from oae.mcp.server import SUPPORTED_PROTOCOL_VERSIONS, McpServer
+
+router = APIRouter(tags=["mcp"])
+
+# Planned OAuth scope vocabulary, mapped to today's principal roles
+# (viewer -> oae:read, operator -> +oae:write, approver -> +oae:approve).
+# Published in protected-resource metadata for the future authorization
+# server; role enforcement is what actually gates tools today.
+MCP_SCOPES = ("oae:read", "oae:write", "oae:approve")
+
+# Tool payloads are already capped at 64 KiB in the tool layer; this caps
+# the whole JSON-RPC envelope so unauthenticated bodies stay bounded too.
+MAX_MCP_BODY_BYTES = 256 * 1024
+
+
+def _public_base_url(request: Request) -> str:
+    """Canonical origin for resource identifiers (never a spoofed Host)."""
+    if settings.public_base_url:
+        return settings.public_base_url
+    return str(request.base_url).rstrip("/")
+
+
+def _rpc_error(
+    status_code: int,
+    code: int,
+    message: str,
+    *,
+    headers: dict[str, str] | None = None,
+    request_id: Any = None,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}},
+        headers=headers,
+    )
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
+    if isinstance(value, list):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+class _InProcessOaeClient:
+    """Governed tool client dispatching to the REST route handlers.
+
+    Mirrors ``OaeApiClient`` (the stdio server's HTTP client) method for
+    method, but calls the handlers directly with the already-authenticated
+    principal instead of making a loopback HTTP request. Handler-raised
+    ``HTTPException``/validation errors become ``OaeApiError`` with the
+    same status/message shape the HTTP client produces, so tool errors
+    read identically on both transports. The raw API key is never stored.
+    """
+
+    def __init__(self, principal: TenantPrincipal, background_tasks: BackgroundTasks) -> None:
+        self._principal = principal
+        self._background_tasks = background_tasks
+
+    def _call(self, handler: Callable[[], Any]) -> Any:
+        try:
+            return _jsonable(handler())
+        except HTTPException as exc:
+            detail = exc.detail
+            text = detail if isinstance(detail, str) else json.dumps(detail)[:500]
+            raise OaeApiError(
+                f"OAE API returned HTTP {exc.status_code}: {text}", status=exc.status_code
+            ) from exc
+        except ValidationError as exc:
+            # loc/msg only: pydantic's full error echo includes input values.
+            problems = "; ".join(
+                f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+                for err in exc.errors()[:5]
+            )
+            raise OaeApiError(f"OAE API returned HTTP 422: {problems}", status=422) from exc
+
+    def health(self) -> Any:
+        return self._call(routes.health)
+
+    def whoami(self) -> Any:
+        return self._call(lambda: routes.me(tenant_id=self._principal.tenant_id))
+
+    def list_repositories(self, *, limit: int, cursor: str | None) -> Any:
+        return self._call(
+            lambda: routes.list_repositories(
+                response=Response(), limit=limit, after=cursor,
+                tenant_id=self._principal.tenant_id,
+            )
+        )
+
+    def register_repository(self, body: dict[str, Any]) -> Any:
+        return self._call(
+            lambda: routes.create_repository(
+                RepositoryCreate.model_validate(body), principal=self._principal
+            )
+        )
+
+    def pin_revision(self, repository_id: str, body: dict[str, Any]) -> Any:
+        return self._call(
+            lambda: routes.pin_repository_revision(
+                repository_id, RevisionCreate.model_validate(body), principal=self._principal
+            )
+        )
+
+    def create_job(self, body: dict[str, Any]) -> Any:
+        # BackgroundTasks are collected and attached to the MCP response,
+        # preserving the REST semantics: the mission is queued (202-style)
+        # and any non-durable runner executes after the response is sent.
+        return self._call(
+            lambda: routes.create_job(
+                JobCreate.model_validate(body), self._background_tasks, principal=self._principal
+            )
+        )
+
+    def list_jobs(self, *, limit: int, cursor: str | None) -> Any:
+        return self._call(
+            lambda: routes.list_jobs(
+                response=Response(), limit=limit, after=cursor,
+                tenant_id=self._principal.tenant_id,
+            )
+        )
+
+    def get_job(self, job_id: str) -> Any:
+        return self._call(
+            lambda: routes.get_job(job_id, tenant_id=self._principal.tenant_id)
+        )
+
+    def list_workspaces(
+        self, *, limit: int, cursor: str | None, repository_id: str | None
+    ) -> Any:
+        return self._call(
+            lambda: routes.list_workspaces(
+                response=Response(), repository_id=repository_id, limit=limit, after=cursor,
+                tenant_id=self._principal.tenant_id,
+            )
+        )
+
+    def request_authorization(self, body: dict[str, Any]) -> Any:
+        return self._call(
+            lambda: routes.request_worker_authorization(
+                WorkerAuthorizationCreate.model_validate(body), principal=self._principal
+            )
+        )
+
+    def get_authorization(self, authorization_id: str) -> Any:
+        return self._call(
+            lambda: routes.get_worker_authorization(
+                authorization_id, tenant_id=self._principal.tenant_id
+            )
+        )
+
+    def approve_authorization(self, authorization_id: str, body: dict[str, Any]) -> Any:
+        return self._call(
+            lambda: routes.approve_worker_authorization(
+                authorization_id,
+                WorkerAuthorizationDecision.model_validate(body),
+                principal=self._principal,
+            )
+        )
+
+    def revoke_authorization(self, authorization_id: str) -> Any:
+        return self._call(
+            lambda: routes.revoke_worker_authorization(
+                authorization_id, principal=self._principal
+            )
+        )
+
+
+def _handle_sync(
+    *, authorization: str | None, resource_metadata_url: str, raw_body: bytes
+) -> Response:
+    """Authenticate, rate-limit, and dispatch one JSON-RPC message.
+
+    Runs in a threadpool: principal lookup and tool handlers are blocking
+    database work, and ``oae_mission_status`` may wait (bounded) inline.
+    """
+    try:
+        principal = require_principal(authorization)
+    except HTTPException:
+        challenge = f'Bearer resource_metadata="{resource_metadata_url}"'
+        if authorization:
+            challenge += ', error="invalid_token"'
+        return _rpc_error(
+            401, -32001, "Bearer tenant API key required",
+            headers={"WWW-Authenticate": challenge},
+        )
+    try:
+        rate_limiter.enforce(
+            scope="mcp-http",
+            subject=principal.tenant_id,
+            limit=settings.api_control_rate_limit_per_minute,
+        )
+    except RateLimitExceeded as exc:
+        return _rpc_error(429, -32002, str(exc), headers={"Retry-After": "60"})
+
+    try:
+        message = json.loads(raw_body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _rpc_error(400, -32700, "Parse error")
+    if isinstance(message, list):
+        # JSON-RPC batching was removed from MCP in 2025-06-18.
+        return _rpc_error(400, -32600, "Invalid Request: batching is not supported")
+    if not isinstance(message, dict):
+        return _rpc_error(400, -32600, "Invalid Request")
+
+    background_tasks = BackgroundTasks()
+    server = McpServer(_InProcessOaeClient(principal, background_tasks))
+    response = server.handle(message)
+    if response is None:
+        # Notification (e.g. notifications/initialized): 202, no body.
+        return Response(status_code=202, background=background_tasks)
+    return JSONResponse(content=response, background=background_tasks)
+
+
+@router.post("/mcp", summary="MCP Streamable HTTP endpoint (JSON-RPC 2.0)")
+async def mcp_endpoint(request: Request) -> Response:
+    """Stateless Streamable HTTP MCP: one JSON-RPC message per POST.
+
+    Requires ``Authorization: Bearer <tenant API key>``. Notifications
+    return 202 with no body; requests return a single JSON-RPC response.
+    """
+    origin = request.headers.get("origin")
+    if origin and settings.mcp_allowed_origins and origin not in settings.mcp_allowed_origins:
+        return _rpc_error(403, -32003, "Origin not allowed")
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        return _rpc_error(415, -32600, "Content-Type must be application/json")
+    accept = request.headers.get("accept", "")
+    if accept and not any(
+        token in accept
+        for token in ("application/json", "text/event-stream", "application/*", "*/*")
+    ):
+        return _rpc_error(406, -32600, "Accept must include application/json")
+    protocol_version = request.headers.get("mcp-protocol-version")
+    if protocol_version and protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
+        return _rpc_error(
+            400, -32600, f"Unsupported MCP-Protocol-Version: {protocol_version}"
+        )
+    raw_body = await request.body()
+    if len(raw_body) > MAX_MCP_BODY_BYTES:
+        return _rpc_error(413, -32600, "Request body too large")
+    resource_metadata_url = f"{_public_base_url(request)}/.well-known/oauth-protected-resource"
+    return await run_in_threadpool(
+        _handle_sync,
+        authorization=request.headers.get("authorization"),
+        resource_metadata_url=resource_metadata_url,
+        raw_body=raw_body,
+    )
+
+
+@router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
+def mcp_stream_not_offered() -> JSONResponse:
+    """No server-initiated SSE stream and no sessions to terminate."""
+    return _rpc_error(
+        405, -32600, "Method not allowed: POST JSON-RPC messages to /mcp",
+        headers={"Allow": "POST"},
+    )
+
+
+@router.get(
+    "/.well-known/oauth-protected-resource",
+    summary="OAuth protected-resource metadata (RFC 9728)",
+)
+@router.get(
+    "/.well-known/oauth-protected-resource/mcp",
+    include_in_schema=False,
+)
+def oauth_protected_resource(request: Request) -> JSONResponse:
+    """Discovery metadata for the MCP resource.
+
+    ``authorization_servers`` is intentionally empty until an OAuth
+    authorization server exists; see the module docstring. Publishing a
+    server here before token validation ships would send clients through
+    a flow whose tokens this API would reject.
+    """
+    base = _public_base_url(request)
+    return JSONResponse(
+        content={
+            "resource": f"{base}/mcp",
+            "authorization_servers": [],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": list(MCP_SCOPES),
+            "resource_name": "OAE · Open Autonomous Engineer (MCP)",
+            "resource_documentation": "https://github.com/Olori24/oae-core/blob/main/docs/MCP.md",
+            "resource_policy_uri": "https://github.com/Olori24/oae-core/blob/main/docs/PRIVACY.md",
+        }
+    )
