@@ -156,6 +156,21 @@ def repository_name_from_url(value: str) -> str:
     return [part for part in urlparse(validated).path.split("/") if part][-1].removesuffix(".git")
 
 
+def worker_python_env() -> dict[str, str]:
+    """Env for generated-app subprocesses sharing the worker interpreter's deps.
+
+    Serverless platforms may install dependencies on a path visible to the
+    worker process (via sys.path) but not to a bare subprocess interpreter,
+    causing ModuleNotFoundError: fastapi. Propagate existing sys.path dirs.
+    """
+    env = os.environ.copy()
+    paths = [p for p in sys.path if p and Path(p).is_dir()]
+    existing = env.get("PYTHONPATH", "")
+    merged = paths + ([existing] if existing else [])
+    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(merged))
+    return env
+
+
 def run_absolute_command(
     command: Sequence[str],
     *,
@@ -187,6 +202,7 @@ def popen_absolute_command(
     stderr=None,
     capture_output: bool = False,
     text: bool = True,
+    env: Mapping[str, str] | None = None,
 ):
     """Start an absolute local executable with the same argument and cwd boundary checks."""
     tokens = _validate_command(command)
@@ -201,6 +217,7 @@ def popen_absolute_command(
         stdout=stdout,
         stderr=stderr,
         text=text,
+        env=env,
     )
 
 

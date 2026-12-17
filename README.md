@@ -390,6 +390,7 @@ An owner can then issue separate principal keys through `POST /v1/principal-keys
 | `GET /v1/jobs/{id}` | Retrieve one authorized job |
 | `GET /v1/events/snapshot` | Recover authenticated event state |
 | `GET /v1/events` | Open tenant-scoped SSE replay |
+| `GET /v1/events/poll?after=&timeout=` | Long-poll JSON fallback where SSE is buffered by the platform (Enzonic/Cloudflare) |
 | `GET /v1/jobs/{id}/events` | Stream one authorized job |
 | `GET /v1/workspaces/{id}/events` | Stream one authorized workspace |
 
