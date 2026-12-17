@@ -14,39 +14,53 @@ risks rejection and user confusion.
 | Claude Code | stdio or Streamable HTTP | tenant API key (env/header) | **Ready** — `examples/mcp/claude-code.mcp.json`, `claude-code-remote.mcp.json` |
 | MCP Inspector / header-capable clients | Streamable HTTP `POST https://oae.nsos.top/mcp` | `Authorization: Bearer <tenant key>` | **Ready** |
 | OpenAI Responses API `mcp` tool | Streamable HTTP | `authorization` = tenant API key, `require_approval: "always"` | **Ready** — `examples/mcp/chatgpt-remote.example.json` |
-| ChatGPT app custom connector | Streamable HTTP | OAuth required by ChatGPT | **Blocked** — no OAuth authorization server yet |
-| Claude.ai custom connector | Streamable HTTP | OAuth required by Claude.ai | **Blocked** — same |
+| ChatGPT app custom connector | Streamable HTTP | OAuth 2.1 (PKCE + dynamic registration) | **Ready to test** — authorization server shipped; live-flow proof in ChatGPT + directory assets remain |
+| Claude.ai custom connector | Streamable HTTP | OAuth 2.1 (PKCE + dynamic registration) | **Ready to test** — same |
 
-What exists today for OAuth: RFC 9728 protected-resource metadata at
-`https://oae.nsos.top/.well-known/oauth-protected-resource`, a
-`WWW-Authenticate: Bearer resource_metadata="..."` challenge on 401, and
-the scope vocabulary `oae:read` / `oae:write` / `oae:approve` mapped to
-viewer/operator/approver roles. What does **not** exist:
-`authorization_servers` is empty, no authorization endpoint, no token
-endpoint, no client registration, no consent UI, and no OAuth token
-validation. A tenant API key sent as a bearer token is not OAuth and
-must not be described as such in any submission.
+What exists for OAuth: a full OAuth 2.1 authorization server in
+`src/oae/api/oauth.py` — RFC 9728 protected-resource metadata naming
+`https://oae.nsos.top` as its authorization server, RFC 8414 metadata at
+`/.well-known/oauth-authorization-server`, dynamic client registration,
+authorization code + mandatory PKCE S256, a consent screen bound to the
+user's workspace API key (scopes capped by key role), 1-hour access
+tokens with per-tool scope enforcement on `POST /mcp`, refresh-token
+rotation with reuse detection, revocation and introspection. Tenant API
+keys keep working for header-capable clients.
 
-### OAuth completion checklist (unblocks ChatGPT app / Claude.ai)
+### Connector instructions (Claude.ai / ChatGPT)
 
-- [ ] Choose/build authorization server: authorization code + PKCE
-      (S256), dynamic client registration or client-ID metadata
-      documents, discovery at `/.well-known/oauth-authorization-server`.
-- [ ] Consent UI bound to an OAE tenant: user signs in, sees requested
-      scopes (`oae:read`/`oae:write`/`oae:approve`), approves per tenant.
-- [ ] Token validation on `POST /mcp`: JWT signature/audience (`/mcp`
-      resource)/expiry or introspection; map `sub` to tenant + principal
-      role; reject API-key-shaped and OAuth tokens interchangeably only
-      where intended.
-- [ ] Per-tool scope enforcement (read tools `oae:read`, mission/
-      repository writes `oae:write`, approve/revoke `oae:approve`) with
-      `403` + `WWW-Authenticate: Bearer error="insufficient_scope"`.
-- [ ] Refresh-token rotation, revocation, and per-tenant client list.
-- [ ] Publish the authorization server in protected-resource metadata
-      only after validation ships; re-run the reviewer prompts below
-      through the real OAuth flow in ChatGPT and Claude.ai.
+1. In Claude.ai (Settings → Connectors → Add custom connector) or
+   ChatGPT (Settings → Connectors → Create), enter the MCP server URL
+   `https://oae.nsos.top/mcp`.
+2. The client discovers the authorization server, registers itself, and
+   redirects to the OAE consent screen.
+3. Paste a workspace API key (viewer for read-only, operator to create
+   missions, approver only if the connector must approve), review the
+   requested scopes (`oae:read` / `oae:write` / `oae:approve`), and
+   choose **Connect**. The client receives short-lived tokens, never the
+   key.
+4. Verify with the reviewer prompts below; disconnecting in the client
+   or revoking the token ends access.
+
+### OAuth completion checklist
+
+- [x] Authorization server: authorization code + PKCE (S256), dynamic
+      client registration, discovery at
+      `/.well-known/oauth-authorization-server`.
+- [x] Consent UI bound to an OAE tenant via workspace API key, scopes
+      shown and capped by key role.
+- [x] Token validation on `POST /mcp` (hashed opaque tokens mapped to
+      tenant + principal role + scopes); API keys still accepted.
+- [x] Per-tool scope enforcement with `403` +
+      `WWW-Authenticate: Bearer error="insufficient_scope"`.
+- [x] Refresh-token rotation with reuse detection, revocation,
+      introspection, audit events.
+- [x] Authorization server published in protected-resource metadata.
+- [ ] Re-run the reviewer prompts through the real OAuth flow in
+      ChatGPT and Claude.ai on the deployed service (live proof).
 - [ ] Finalize [PRIVACY.md](PRIVACY.md) placeholders and publish it at a
       stable public URL; add logo/icon and support contact.
+- [ ] Per-tenant connected-client list / self-serve revocation UI.
 
 ## Listing copy
 
@@ -70,14 +84,16 @@ must not be described as such in any submission.
 - **Support**: `[OPERATOR: monitored support email/URL]`
 - **Logo/icon**: `[OPERATOR: supply square logo asset]`
 
-## Tools (15)
+## Tools (17)
 
 Read-only: `oae_health`, `oae_whoami`, `oae_list_repositories`,
 `oae_list_missions`, `oae_mission_status`, `oae_mission_evidence`,
-`oae_list_workspaces`, `oae_authorization_status`.
+`oae_list_workspaces`, `oae_authorization_status`,
+`oae_list_connected_tools`.
 Writes (operator/owner): `oae_register_repository`,
 `oae_pin_repository_revision`, `oae_analyze_repository`,
-`oae_create_mission`, `oae_request_authorization`.
+`oae_create_mission`, `oae_request_authorization`,
+`oae_call_connected_tool` (connected-tool writes stay approval-gated).
 Governance (approver/owner, different principal than requester):
 `oae_approve_authorization`, `oae_revoke_authorization` (destructive).
 Annotations (`readOnlyHint`/`destructiveHint`/`idempotentHint`) are set

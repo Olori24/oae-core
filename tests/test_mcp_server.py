@@ -280,8 +280,8 @@ def test_manifest_and_examples_match_tool_surface():
     assert [tool["name"] for tool in manifest["tools"]] == list(TOOL_NAMES)
     assert manifest["transport"] == ["stdio", "streamable-http"]
     assert manifest["remote"]["endpoint_path"] == "/mcp"
-    # OAuth discovery exists but no authorization server is claimed.
-    assert "no authorization server" in manifest["remote"]["oauth_status"]
+    # OAuth authorization server is claimed honestly, with remaining gates.
+    assert "OAuth 2.1 authorization server" in manifest["remote"]["oauth_status"]
     assert {var["name"] for var in manifest["environment"]} == {
         "OAE_BASE_URL", "OAE_API_KEY", "OAE_MCP_TIMEOUT_SECONDS"}
 

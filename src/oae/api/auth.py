@@ -33,6 +33,10 @@ class TenantPrincipal:
     key_id: str
     principal_id: str
     role: str
+    # None = workspace API key (full role). A frozenset = OAuth access
+    # token, additionally capped to these scopes (oae:read/write/approve).
+    scopes: frozenset[str] | None = None
+    auth_method: str = "api_key"
 
 
 @dataclass(frozen=True)
@@ -185,6 +189,17 @@ def require_principal(
     raw = authorization.removeprefix("Bearer ").strip()
     if not raw or len(raw) > _MAX_API_KEY_LENGTH:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
+    if raw.startswith("oae_at_"):
+        # OAuth access token (Claude/ChatGPT connectors). Local import:
+        # oauth.py imports require_principal for its consent screen.
+        from oae.api.oauth import authenticate_oauth_token
+
+        principal = authenticate_oauth_token(raw)
+        if principal is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token"
+            )
+        return principal
 
     prefix = raw[:_KEY_PREFIX_LENGTH]
     with db() as conn:
@@ -236,19 +251,30 @@ def require_tenant(
     return require_principal(credentials).tenant_id
 
 
+def _require_scope(principal: TenantPrincipal, scope: str) -> None:
+    if principal.scopes is not None and scope not in principal.scopes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Insufficient scope: {scope} required",
+        )
+
+
 def require_requester_principal(principal: TenantPrincipal) -> TenantPrincipal:
     if principal.role not in _REQUESTER_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Requester role required")
+    _require_scope(principal, "oae:write")
     return principal
 
 
 def require_approver_principal(principal: TenantPrincipal) -> TenantPrincipal:
     if principal.role not in _APPROVER_ROLES:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Approver role required")
+    _require_scope(principal, "oae:approve")
     return principal
 
 
 def require_owner_principal(principal: TenantPrincipal) -> TenantPrincipal:
-    if principal.role != "owner":
+    # OAuth tokens never manage workspace keys, whatever their role/scope.
+    if principal.role != "owner" or principal.scopes is not None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Owner role required")
     return principal

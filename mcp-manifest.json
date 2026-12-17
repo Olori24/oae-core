@@ -185,13 +185,14 @@
     "endpoint_path": "/mcp",
     "production_endpoint": "https://oae.nsos.top/mcp",
     "stateless": true,
-    "auth": "Authorization: Bearer <tenant/principal API key> on every request",
+    "auth": "Authorization: Bearer <tenant/principal API key or OAuth 2.1 access token> on every request",
     "oauth_protected_resource_metadata": "/.well-known/oauth-protected-resource",
-    "oauth_status": "Discovery metadata only: no authorization server yet (authorization_servers is empty), no OAuth tokens issued or validated. ChatGPT-app/Claude.ai custom connectors require OAuth and cannot connect until that ships; header-capable clients work today with a tenant API key.",
+    "oauth_status": "OAuth 2.1 authorization server: dynamic client registration, authorization code + PKCE S256, consent bound to a workspace API key with role-capped scopes (oae:read/write/approve), refresh rotation, revocation. Claude.ai/ChatGPT custom connectors connect to https://oae.nsos.top/mcp; header-capable clients may still use a tenant API key. Directory submission assets/live-flow proof remain.",
     "scopes_supported": [
       "oae:read",
       "oae:write",
       "oae:approve"
-    ]
+    ],
+    "oauth_authorization_server_metadata": "/.well-known/oauth-authorization-server"
   }
 }
