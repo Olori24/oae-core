@@ -197,6 +197,11 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
         missing=missing,
     )
 
+def heuristic_product_brief(text: str, language: str = "en") -> dict[str, Any]:
+    """Deterministic brief inference; labelled heuristic wherever surfaced."""
+    return _fallback(text, language).to_dict()
+
+
 def build_product_brief(text: str, context: list[dict[str, str]] | None = None, language: str = "en") -> dict[str, Any]:
     prompt = """Return ONLY valid JSON for a software product brief.
 Schema:

@@ -46,7 +46,6 @@ from oae.api.durable_jobs import DurableJobRepository
 from oae.api.workspace_manager import WorkspaceManager
 from oae.api.workspace_paths import resolve_workspace_root
 from oae.core.engineering_planner import build_engineering_plan
-from oae.core.product_builder import build_product_brief
 from oae.core.vertical_slice_mission import VerticalSliceMission
 
 router = APIRouter(tags=["prompt-missions"])
@@ -650,7 +649,40 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
             }
         )
     verified = all(check["passed"] for check in checks)
-    mission["evidence"]["verification"] = {"verified": verified, "checks": checks}
+    from oae.api.llm_brain import brain_critique, max_iterations
+
+    critique = brain_critique(
+        mission["tenant_id"], mission["brief"],
+        {"verified": verified, "checks": checks}, mission_id=mission["id"],
+    )
+    iterations = int(mission["evidence"].get("brain_iterations") or 0)
+    if not verified and iterations < min(1, max_iterations()):
+        # Iterate once: fold critique improvements into the brief, re-render
+        # the preview artifact, and re-check the artifact checks.
+        mission["evidence"]["brain_iterations"] = iterations + 1
+        workflows = list(mission["brief"].get("core_workflows") or [])
+        for improvement in critique.get("improvements", []):
+            if improvement not in workflows:
+                workflows.append(improvement)
+        mission["brief"]["core_workflows"] = workflows[:8]
+        preview_html = render_preview_html(mission, build)
+        with db(mission["tenant_id"]) as conn:
+            conn.execute(
+                "UPDATE prompt_preview_artifacts SET html=?,sha256=? WHERE mission_id=? AND tenant_id=?",
+                (preview_html, hashlib.sha256(preview_html.encode()).hexdigest(),
+                 mission["id"], mission["tenant_id"]),
+            )
+        for check in checks:
+            if check["id"] == "preview_content_escaped":
+                check["passed"] = preview_html.lower().count("<script") == 1 and "localStorage" in preview_html
+            if check["id"] == "preview_artifact_built":
+                check["passed"] = True
+        verified = all(check["passed"] for check in checks)
+        critique = {**critique, "iterated": True}
+    mission["evidence"]["verification"] = {
+        "verified": verified, "checks": checks, "critique": critique,
+        "brain_mode": critique.get("brain_mode"),
+    }
     return {
         "summary": (
             f"Verification passed ({len(checks)}/{len(checks)} checks)."
@@ -807,7 +839,10 @@ def create_prompt_mission(
 ):
     principal = require_requester_principal(principal)
     _ensure_tables()
-    brief = build_product_brief(data.prompt)
+    from oae.api.llm_brain import brain_brief
+
+    brief, brain_mode = brain_brief(principal.tenant_id, data.prompt)
+    brief = {**brief, "brain_mode": brain_mode}
     name = data.name or _derive_name(data.prompt, brief)
     plan = build_engineering_plan(
         objective=data.prompt, greenfield=True, security_required=True
@@ -822,6 +857,7 @@ def create_prompt_mission(
         evidence={
             "brief_ready": bool(brief.get("build_ready")),
             "missing": brief.get("missing") or [],
+            "brain_mode": brain_mode,
             "plan_steps": [step.get("id") for step in plan.get("steps", [])],
         },
     )

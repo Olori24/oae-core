@@ -218,5 +218,10 @@
 .oae-advanced-toggle{align-self:flex-end;min-height:36px;border:1px solid rgba(154,232,190,.18);border-radius:999px;background:transparent;color:#a7bcb0;font:600 11px system-ui,sans-serif;padding:.35rem .8rem;cursor:pointer}
 #oae-command-center:not(.show-advanced) .oae-continuity-bar,
 #oae-command-center:not(.show-advanced) .oae-repository-picker,
-#oae-command-center:not(.show-advanced) .oae-input-mini{display:none}
+#oae-command-center:not(.show-advanced) .oae-input-mini,
+#oae-command-center:not(.show-advanced) .oae-brain-bar{display:none}
 .oae-composer-wrap{display:flex;flex-direction:column}
+
+.oae-brain-bar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.5rem 0;font:500 12px system-ui,sans-serif;color:#a7bcb0}
+.oae-brain-form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
+.oae-brain-form input,.oae-brain-form select{min-height:44px;font-size:16px}
