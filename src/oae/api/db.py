@@ -332,6 +332,16 @@ def _get_pool(database_url: str):
             min_size=settings.database_pool_min_size,
             max_size=settings.database_pool_max_size,
             open=True,
+            # Serverless instances freeze between requests and the pooler
+            # drops idle connections; without a check, a stale connection
+            # hangs the first query after thaw until the function times
+            # out (consent POST / create-workspace 500s in production).
+            check=ConnectionPool.check_connection,
+            timeout=10.0,
+            max_lifetime=300.0,
+            max_idle=60.0,
+            reconnect_timeout=15.0,
+            kwargs={"connect_timeout": 5},
         )
         _POOLS[database_url] = pool
         return pool
@@ -363,10 +373,21 @@ def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
         pool = _get_pool(database_url)
         connection: Any = pool.getconn() if pool is not None else psycopg.connect(database_url)
         adapter = _ConnectionAdapter(connection, "postgres", pool=pool)
-        if not worker_context:
-            _bootstrap_postgres(adapter, database_url)
-        if tenant_id:
-            adapter.execute("SELECT set_config('oae.tenant_id', ?, true)", (tenant_id,))
+        try:
+            if not worker_context:
+                _bootstrap_postgres(adapter, database_url)
+            if tenant_id:
+                adapter.execute("SELECT set_config('oae.tenant_id', ?, true)", (tenant_id,))
+        except Exception:
+            # Never leak a pooled connection on bootstrap/configure failure:
+            # leaked connections exhaust the pool and every later request
+            # waits on getconn until it times out.
+            try:
+                adapter.rollback()
+            except Exception:
+                pass
+            adapter.close()
+            raise
         return adapter
 
     if backend == "sqlite":
