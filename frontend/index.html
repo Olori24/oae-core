@@ -24,19 +24,25 @@
     <div id="welcome" class="welcome-screen">
       <header class="welcome-header">
         <a class="brand" href="/" aria-label="OAE home"><span class="brand-mark" aria-hidden="true"><span></span></span><span class="brand-name">OAE<small>OPEN AUTONOMOUS ENGINEER</small></span></a>
-        <a class="text-link" href="/docs">API documentation <span aria-hidden="true">↗</span></a>
+        <nav class="welcome-nav" aria-label="On this page">
+          <a class="text-link" href="#how-oae-works">How it works</a>
+          <a class="text-link" href="#proof">Proof</a>
+          <a class="text-link" href="#pilot-pricing">Pilot &amp; pricing</a>
+          <a class="text-link" href="/docs">API documentation <span aria-hidden="true">↗</span></a>
+          <a class="button button-primary welcome-nav-cta" href="#access-title">Open workspace</a>
+        </nav>
       </header>
       <main class="welcome-layout">
         <section class="welcome-story" aria-labelledby="welcome-title">
-          <p class="eyebrow"><span class="eyebrow-dot"></span> GOVERNED ENGINEERING WORKSPACE</p>
-          <h1 id="welcome-title">A clearer picture of any public repository.</h1>
-          <p class="welcome-copy">Start with repository facts, not a black-box promise. OAE gives your team an inspectable analysis and keeps the evidence with your workspace.</p>
+          <p class="live-line"><span class="live-dot" aria-hidden="true"></span> Live in controlled beta at oae.nsos.top</p>
+          <h1 id="welcome-title">Engineering agents you can actually govern.</h1>
+          <p class="welcome-copy">Tell OAE what to build, fix, review, or investigate. It plans in the open, keeps the evidence with your workspace, and stops for human approval before consequential actions run.</p>
           <div class="promise-list" aria-label="What you get">
-            <div class="promise"><span class="promise-number">01</span><div><strong>Repository context</strong><span>Branch, file counts, language surface and project signals.</span></div></div>
-            <div class="promise"><span class="promise-number">02</span><div><strong>Evidence that stays</strong><span>Mission status and results remain in your workspace history.</span></div></div>
-            <div class="promise"><span class="promise-number">03</span><div><strong>Clear boundaries</strong><span>This beta reads public repositories; it does not change them.</span></div></div>
+            <div class="promise"><span class="promise-number">01</span><div><strong>Ask, plan, then execute</strong><span>Read-only answers first, a reviewable plan second, authorized changes last.</span></div></div>
+            <div class="promise"><span class="promise-number">02</span><div><strong>Evidence that stays</strong><span>Conversations, project memory, checkpoints, and run history remain in your workspace.</span></div></div>
+            <div class="promise"><span class="promise-number">03</span><div><strong>Human authority stays</strong><span>Execution requires an active governed authorization — OAE cannot approve its own work.</span></div></div>
           </div>
-          <p class="welcome-footnote">Built for developers who want to understand the work before trusting the automation.</p>
+          <p class="welcome-footnote">Built by NSOS Technology for teams who want to understand the work before trusting the automation.</p>
         </section>
         <section class="access-card" aria-labelledby="access-title">
           <div class="access-card-head"><div id="install-promo" class="install-promo"><span class="install-promo-mark" aria-hidden="true">↥</span><div><strong>Install OAE on this device</strong><p>Keep your engineering workspace one tap away.</p></div><button id="welcome-install-button" class="button button-secondary" type="button">Install OAE</button></div><div class="step-indicator"><span>1</span><span class="step-line"></span><span>2</span></div><p class="eyebrow">YOUR WORKSPACE</p><h2 id="access-title">Create or sign in</h2><p class="muted">A workspace keeps your repository analyses and mission history together.</p></div>
@@ -46,7 +52,75 @@
           <p id="welcome-message" class="inline-message" role="status" aria-live="polite"></p><p class="privacy-note"><span aria-hidden="true">⌑</span> Your key stays in this browser on this device. Never share it publicly.</p>
         </section>
       </main>
-      <footer class="welcome-footer"><span>OAE · Controlled beta</span><span>Read-only repository analysis</span></footer>
+
+      <section id="proof" class="landing-section" aria-labelledby="proof-title">
+        <div class="landing-section-head">
+          <h2 id="proof-title">Proof, not promises.</h2>
+          <p>What is true today, stated plainly. No invented customers or traction — this is a controlled beta, and it says so.</p>
+        </div>
+        <div class="proof-grid">
+          <article class="proof-item"><h3>Live workspace</h3><p>The governed workspace runs today at <strong>oae.nsos.top</strong> with health and readiness checks, durable background jobs, and an event history you can inspect.</p></article>
+          <article class="proof-item"><h3>Approval gate, enforced</h3><p>Self-approval is blocked: the person or agent requesting execution cannot be the one who authorizes it. Approvals and revocations are recorded as events.</p></article>
+          <article class="proof-item"><h3>Work that survives</h3><p>Verify, build, and analyze jobs run durably with checkpoints, so a dropped connection does not erase the record of what happened.</p></article>
+          <article class="proof-item"><h3>API and MCP surface</h3><p>Everything in the workspace is also reachable through the documented API at <a href="/docs">/docs</a>, so other tools — including AI assistants — can work under the same governance.</p></article>
+        </div>
+      </section>
+
+      <section id="how-oae-works" class="landing-section landing-section-dark" aria-labelledby="how-oae-title">
+        <div class="landing-section-head">
+          <h2 id="how-oae-title">Three modes. One boundary.</h2>
+          <p>Autonomy increases only when you say so. Each mode is explicit in the workspace, and you can step back at any time.</p>
+        </div>
+        <ol class="mode-steps">
+          <li><span class="mode-step-number">1</span><h3>Ask</h3><p>Read-only. Investigate a repository, review code, or explain a system. Nothing changes.</p></li>
+          <li><span class="mode-step-number">2</span><h3>Plan</h3><p>OAE prepares a concrete plan — scope, steps, and risks — for you to read before anything runs.</p></li>
+          <li><span class="mode-step-number">3</span><h3>Execute</h3><p>Authorized changes only, under a governed approval with durable jobs and a full event trail.</p></li>
+        </ol>
+        <p class="landing-note">Private-repository access and code changes require configured GitHub credentials and governed authorization. OAE does not publish changes on its own authority.</p>
+      </section>
+
+      <section id="pilot-pricing" class="landing-section" aria-labelledby="pilot-title">
+        <div class="landing-section-head">
+          <h2 id="pilot-title">Pilot &amp; pricing, honestly.</h2>
+          <p>There is no pricing page trick here: paid plans have not launched yet.</p>
+        </div>
+        <div class="pilot-grid">
+          <article class="pilot-card pilot-card-featured">
+            <p class="pilot-card-label">Controlled beta</p>
+            <p class="pilot-price">Free <span>during beta</span></p>
+            <ul>
+              <li>Create a workspace with an API key — no card required</li>
+              <li>Ask, Plan, and governed Execute modes</li>
+              <li>Project memory, checkpoints, and run history</li>
+              <li>API access under the same approval rules</li>
+            </ul>
+            <a class="button button-primary button-wide" href="#access-title">Create your workspace</a>
+          </article>
+          <article class="pilot-card">
+            <p class="pilot-card-label">Paid plans</p>
+            <p class="pilot-price">Not yet <span>— and we will say so first</span></p>
+            <ul>
+              <li>No charges during the controlled beta</li>
+              <li>Pricing will be announced before any paid plan starts</li>
+              <li>Beta workspaces will not be silently converted to paid</li>
+              <li>Pilot teams get a direct line on limits and roadmap</li>
+            </ul>
+            <p class="pilot-card-note">Evaluating OAE for a team pilot? Start a workspace, run a real objective through Ask and Plan, and judge the evidence for yourself.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="landing-section landing-faq" aria-labelledby="faq-title">
+        <div class="landing-section-head"><h2 id="faq-title">Straight answers</h2></div>
+        <div class="faq-list">
+          <details><summary>Can OAE change my repository without asking?</summary><p>No. Ask mode is read-only and Plan mode only prepares. Execute requires an active governed authorization, and self-approval is blocked.</p></details>
+          <details><summary>What happens to my API key?</summary><p>It is shown once when issued; OAE stores only a hash. Your browser keeps the key on this device so you can return — treat it like a password and never share it publicly.</p></details>
+          <details><summary>Is this production-ready for critical systems?</summary><p>It is a controlled beta. Use it to evaluate governed engineering workflows on real but recoverable work, and keep your own review and backups in place.</p></details>
+          <details><summary>Can other AI tools use OAE?</summary><p>Yes — the API and MCP manifest expose the same governed surface, so tools like coding assistants can submit work that still passes through human approval.</p></details>
+        </div>
+      </section>
+
+      <footer class="welcome-footer"><span>OAE · Controlled beta · NSOS Technology</span><span>Understand · Verify · Record</span></footer>
     </div>
 
     <div id="app" class="app-shell" hidden>
