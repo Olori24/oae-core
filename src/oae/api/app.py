@@ -86,11 +86,11 @@ async def security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
     if request.url.path.startswith("/preview/"):
-        # Static prompt-mission previews are script-free generated pages with
-        # one inline <style> block and fully escaped prompt/brief content.
+        # Prompt-mission previews are working apps from a fixed template with
+        # fully escaped prompt/brief content; inline script is preview-scoped.
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-            "form-action 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'"
+            "form-action 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
         )
     elif request.url.path in {"/docs", "/redoc"}:
         # FastAPI's Swagger/ReDoc pages load their UI bundle from jsDelivr and include

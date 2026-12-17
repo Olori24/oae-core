@@ -45,20 +45,50 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
     if product_name == "New product":
         product_name = product_name_by_language.get(language, product_name)
     users = ["Product owner"]
+    # Domain-aware extraction: a detailed chat prompt should yield a specific
+    # brief, not a generic scaffold. Chat-simple in, premium out.
+    detailed = len(text.split()) >= 18
+    if any(k in lower for k in ("solar", "booking", "appointment", "reservation")):
+        product_name = "Solar Booking Studio" if "solar" in lower else "Booking Studio"
+        users = ["Customers", "Business owner", "Installers / staff"]
+        workflows = ["Instant quote calculator", "Book a service with date picker",
+                     "Customer list with reminder status", "Admin dashboard: revenue and upcoming jobs"]
+        screens = ["Quote calculator", "Booking", "Customers", "Admin dashboard"]
+        entities = ["Customer", "Booking", "Quote", "Job", "Reminder"]
+    elif any(k in lower for k in ("restaurant", "menu", "food order")):
+        product_name = "Restaurant Operations"
+        users = ["Diners", "Restaurant owner", "Kitchen staff"]
+        workflows = ["Browse menu and order", "Kitchen order queue", "Sales dashboard"]
+        screens = ["Menu", "Orders", "Dashboard"]
+        entities = ["MenuItem", "Order", "Customer"]
+    elif any(k in lower for k in ("shop", "store", "ecommerce", "e-commerce", "sell")):
+        product_name = "Commerce Studio"
+        users = ["Shoppers", "Store owner"]
+        workflows = ["Browse products", "Cart and checkout", "Order management dashboard"]
+        screens = ["Catalogue", "Cart", "Checkout", "Dashboard"]
+        entities = ["Product", "Cart", "Order", "Customer"]
+    # Feature clauses after ':' or 'with' become workflows verbatim.
+    if ":" in text:
+        clauses = [c.strip(" .").split(". ")[0] for c in text.split(":",1)[1].split(",")]
+        clauses = [c[4:].strip() if c.lower().startswith("and ") else c for c in clauses if len(c.split()) >= 2]
+        if len(clauses) >= 2:
+            workflows = [(c[3:] if c.lower().startswith('an ') else c[2:] if c.lower().startswith('a ') else c) for c in clauses[:6]]
+            workflows = [c[:1].upper()+c[1:] for c in workflows]
+            screens = [c[:1].upper()+c[1:] for c in clauses[:6]]
     if "school" in lower or "student" in lower:
         users = ["School administrators", "Teachers", "Parents", "Students"]
     elif "clinic" in lower or "patient" in lower:
         users = ["Clinic administrators", "Clinicians", "Patients"]
-    workflows = ["User onboarding", "Core product workflow", "Administration"]
+    workflows = locals().get("workflows") or ["User onboarding", "Core product workflow", "Administration"]
     if "payment" in lower or "fee" in lower or "pay" in lower:
         workflows.append("Payments and transaction tracking")
-    screens = ["Sign in / onboarding", "Dashboard", "Core workflow", "Settings"]
-    entities = ["User", "Organization", "Activity"]
+    screens = locals().get("screens") or ["Sign in / onboarding", "Dashboard", "Core workflow", "Settings"]
+    entities = locals().get("entities") or ["User", "Organization", "Activity"]
     if "school" in lower or "student" in lower:
         entities += ["Student", "Teacher", "Attendance", "Result", "Fee"]
     if "clinic" in lower or "patient" in lower:
         entities += ["Patient", "Appointment", "Clinical record"]
-    missing = ["exact target users", "must-have workflow", "deployment preference"]
+    missing = [] if detailed else ["exact target users", "must-have workflow", "deployment preference"]
     if "school" in lower or "clinic" in lower:
         missing = ["exact MVP scope", "deployment preference"]
     labels = {
@@ -161,9 +191,9 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
         auth=auth,
         integrations=[],
         payments=("payment" in lower or "fee" in lower or "pay" in lower),
-        notifications=("notification" in lower or "alert" in lower or "sms" in lower),
+        notifications=any(k in lower for k in ("notification","alert","sms","reminder")),
         deployment=deployment,
-        build_ready=False,
+        build_ready=bool(detailed and not missing),
         missing=missing,
     )
 

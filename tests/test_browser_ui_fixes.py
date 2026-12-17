@@ -102,3 +102,32 @@ def test_mobile_drawer_has_escape_routes_and_persistence():
     assert 'localStorage.setItem(SESSION_KEY, state.conversation.id)' in COMMAND_JS
     assert 'localStorage.getItem(SESSION_KEY)' in COMMAND_JS
     assert 'localStorage.setItem("oae.active_project", id)' in COMMAND_JS
+
+
+def test_detailed_prompt_brief_is_specific_and_build_ready():
+    from oae.core.product_builder import _fallback
+    brief = _fallback(
+        "Build a premium booking app for a solar installation business: "
+        "instant quote calculator by home size and panels, booking form with "
+        "date picker, customer list with reminder status, and an admin "
+        "dashboard with revenue and upcoming jobs. Mobile-first.")
+    assert brief.product_name == "Solar Booking Studio"
+    assert brief.build_ready and brief.missing == []
+    assert any("quote" in w.lower() for w in brief.core_workflows)
+    assert "Customer" in brief.entities and brief.notifications
+
+
+def test_preview_is_working_app_not_brief_render():
+    from oae.api.prompt_missions import render_preview_html
+    from oae.core.product_builder import _fallback
+    brief = _fallback("Build a premium booking app for a solar business: "
+                      "quote calculator, booking form, dashboard")
+    html = render_preview_html(
+        {"name": brief.product_name, "prompt": "x<script>alert(1)</script>",
+         "brief": brief.to_dict()},
+        {"file_count": 10, "manifest_sha256": "abc",
+         "generation": {"readiness_score": 100, "status": "production_candidate"}})
+    for marker in ("Instant quote calculator", "Book an installation",
+                   "Admin dashboard", "localStorage", "bookingForm"):
+        assert marker in html, marker
+    assert "<script>alert(1)</script>" not in html

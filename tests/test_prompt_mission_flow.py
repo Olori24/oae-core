@@ -115,7 +115,7 @@ def test_prompt_to_preview_full_flow(tmp_path, monkeypatch):
     assert preview.status_code == 200
     assert "not a production deployment" in preview.text
     assert body["name"] in preview.text
-    assert "script-src 'none'" in preview.headers["content-security-policy"]
+    assert "script-src 'unsafe-inline'" in preview.headers["content-security-policy"]
     assert preview.headers["x-robots-tag"] == "noindex, nofollow"
     assert client.get(f"/preview/{mission['id']}/deadbeef").status_code == 404
 
