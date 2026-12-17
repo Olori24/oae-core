@@ -177,28 +177,42 @@ empty allows any Origin to *present* a bearer key (remote MCP clients are
 usually server-side and send varying/no Origin, and there is no
 cookie/ambient auth to abuse).
 
-### OAuth status — discovery ready, authorization server not yet
+### OAuth — authorization server live in code
 
-`GET /.well-known/oauth-protected-resource` (and the path-inserted
-`/.well-known/oauth-protected-resource/mcp`) publishes RFC 9728
-protected-resource metadata: the `/mcp` resource identifier,
-`bearer_methods_supported: ["header"]`, and the planned scope vocabulary
-`oae:read` / `oae:write` / `oae:approve` (mapped to viewer/operator/
-approver roles, which are what actually gate tools today).
+OAE is its own OAuth 2.1 authorization server (`src/oae/api/oauth.py`):
 
-**`authorization_servers` is intentionally empty.** OAE does not yet run
-an OAuth authorization server and does not issue or validate OAuth access
-tokens; a tenant API key presented as a bearer token is not OAuth.
-Clients whose connector flow requires OAuth — the ChatGPT app's custom
-connectors and Claude.ai custom connectors — therefore **cannot connect
-yet**, and this endpoint must not be submitted to them as if they could.
-Remaining work, in order: authorization server (authorization code +
-PKCE, client registration, consent UI), token validation (JWT signature/
-audience/expiry or introspection) mapping tokens to tenant principals,
-scope enforcement per tool, and revocation. The checklist lives in
-[MCP_SUBMISSION.md](MCP_SUBMISSION.md). Until then, ChatGPT users can use
-the Responses API `mcp` tool with `authorization` set to a tenant key, or
-the OAE HTTP API directly.
+- `GET /.well-known/oauth-protected-resource` (RFC 9728) names this origin
+  in `authorization_servers`; `GET /.well-known/oauth-authorization-server`
+  (RFC 8414) publishes the endpoints below.
+- `POST /oauth/register` — dynamic client registration (RFC 7591). Public
+  clients (`token_endpoint_auth_method: "none"`, the Claude/ChatGPT
+  connector shape) or confidential clients with a hashed secret.
+  Redirect URIs must be https (http only for loopback) and are
+  exact-matched at authorize time.
+- `GET/POST /oauth/authorize` — authorization code + **mandatory PKCE
+  S256**. The consent screen authenticates with the user's existing
+  workspace API key (no new passwords) and binds the grant to that
+  tenant/principal/role; granted scopes are capped by the key's role
+  (viewer `oae:read`, operator `+oae:write`, approver/owner
+  `+oae:approve`).
+- `POST /oauth/token` — code exchange (single-use, 5-minute codes) and
+  refresh-token rotation with reuse detection (presenting a rotated
+  refresh token revokes the whole grant family). Access tokens live
+  1 hour; every secret is stored only as an HMAC hash.
+- `POST /oauth/revoke` (RFC 7009) and `POST /oauth/introspect`
+  (RFC 7662, client credentials or a workspace API key).
+- `POST /mcp` accepts OAuth access tokens with per-tool scope
+  enforcement (`403` + `WWW-Authenticate: Bearer error="insufficient_scope"`);
+  tenant API keys keep working unchanged. OAuth tokens can never manage
+  workspace keys.
+
+**Connecting Claude.ai / ChatGPT:** add a custom connector pointing at
+`https://oae.nsos.top/mcp`. The client discovers the authorization
+server, registers itself, and sends the user to the OAE consent screen,
+where they paste a workspace API key and approve the requested scopes.
+Directory submission is still a separate step — see the checklist in
+[MCP_SUBMISSION.md](MCP_SUBMISSION.md) (live-flow proof in each client,
+privacy finalization, logo/support assets).
 
 ## Protocol notes
 

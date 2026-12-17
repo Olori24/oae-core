@@ -411,9 +411,11 @@ OAE_BASE_URL=https://YOUR-OAE-DOMAIN OAE_API_KEY=... oae-mcp   # stdio (local ho
 
 See [docs/MCP.md](docs/MCP.md) for the tool list, governance rules, Claude
 Desktop/Code setup, example configs in `examples/mcp/`, the machine-readable
-`mcp-manifest.json`, and the honest OAuth status (discovery metadata is
-live; there is no authorization server yet, so ChatGPT-app/Claude.ai
-custom connectors cannot connect until that ships).
+`mcp-manifest.json`, and OAuth for hosted connectors: OAE runs its own
+OAuth 2.1 authorization server (dynamic registration, PKCE, consent bound
+to a workspace API key), so Claude.ai/ChatGPT custom connectors can
+connect to `https://oae.nsos.top/mcp`; directory submission assets and
+live-flow proof in each client remain.
 [docs/MCP_SUBMISSION.md](docs/MCP_SUBMISSION.md) is the submission pack
 with reviewer test prompts.
 

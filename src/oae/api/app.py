@@ -19,6 +19,7 @@ from oae.api.conversation_routes import router as conversation_router
 from oae.api.engineering_routes import router as engineering_router
 from oae.api.history_routes import router as history_router
 from oae.api.mcp_http import router as mcp_router
+from oae.api.oauth import router as oauth_router
 from oae.api.observability import configure_error_tracking
 from oae.api.product_routes import router as product_router
 from oae.api.prompt_missions import router as prompt_mission_router
@@ -93,6 +94,13 @@ async def security_headers(request: Request, call_next):
             "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
             "form-action 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
         )
+    elif request.url.path == "/oauth/authorize":
+        # Consent screen: self-contained page, inline styles only, form
+        # posts back to this origin; never frameable (clickjacking).
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            "form-action 'self'; style-src 'unsafe-inline'"
+        )
     elif request.url.path in {"/docs", "/redoc"}:
         # FastAPI's Swagger/ReDoc pages load their UI bundle from jsDelivr and include
         # a small inline bootstrap script. Keep this exception scoped to documentation.
@@ -107,7 +115,7 @@ async def security_headers(request: Request, call_next):
     if settings.app_env == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Cache-Control"] = (
-        "no-store" if request.url.path.startswith(("/v1/", "/mcp")) else "no-cache"
+        "no-store" if request.url.path.startswith(("/v1/", "/mcp", "/oauth/")) else "no-cache"
     )
     return response
 
@@ -138,6 +146,7 @@ app.include_router(product_router)
 app.include_router(prompt_mission_router)
 app.include_router(worker_router)
 app.include_router(mcp_router)
+app.include_router(oauth_router)
 app.include_router(tool_connection_router)
 
 

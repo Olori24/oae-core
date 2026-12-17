@@ -90,8 +90,8 @@ def test_protected_resource_metadata_is_honest_about_oauth():
         assert response.status_code == 200
         body = response.json()
         assert body["resource"].endswith("/mcp")
-        # No authorization server exists yet; metadata must not invent one.
-        assert body["authorization_servers"] == []
+        # This origin is its own authorization server (oae.api.oauth).
+        assert body["authorization_servers"] == [body["resource"].removesuffix("/mcp")]
         assert body["bearer_methods_supported"] == ["header"]
         assert body["scopes_supported"] == ["oae:read", "oae:write", "oae:approve"]
 

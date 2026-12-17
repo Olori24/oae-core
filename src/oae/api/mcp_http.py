@@ -9,27 +9,26 @@ allows this instead of an SSE stream); ``GET /mcp`` therefore returns
 405, as the spec permits when no server-initiated stream is offered, and
 no ``Mcp-Session-Id`` is issued.
 
-Authentication today is the existing tenant/principal API key presented as
-``Authorization: Bearer <key>`` on every request, validated by the same
-``require_principal`` used by the REST API. Tool calls dispatch in-process
-to the same route handlers with that principal, so tenant isolation, role
+Authentication is ``Authorization: Bearer <credential>`` on every
+request, validated by the same ``require_principal`` used by the REST
+API: either an existing tenant/principal API key, or an OAuth 2.1 access
+token issued by ``oae.api.oauth`` (authorization code + PKCE, dynamic
+client registration, consent bound to a workspace API key). OAuth tokens
+are additionally scope-capped per tool (``oae:read`` / ``oae:write`` /
+``oae:approve``; see ``TOOL_SCOPES``). Tool calls dispatch in-process to
+the same route handlers with that principal, so tenant isolation, role
 checks (viewer/operator/approver), control-plane rate limits, and the
 worker-authorization / self-approval rules are enforced identically --
 there is no second, weaker code path, and no shell/filesystem/database
 tool is added.
 
-OAuth status (honest): ``GET /.well-known/oauth-protected-resource``
-publishes RFC 9728 protected-resource metadata and 401 responses carry a
-``WWW-Authenticate: Bearer resource_metadata="..."`` challenge, so the
-discovery half of the MCP authorization flow is in place. There is **no
-authorization server yet** -- ``authorization_servers`` is empty, no
-OAuth access tokens are issued or validated, and clients that require an
-OAuth flow (the ChatGPT app's custom connectors, Claude.ai custom
-connectors) cannot connect until an authorization server (authorization
-code + PKCE, client registration, consent) and token validation mapping
-tokens to tenant principals ship. Clients that can send a static bearer
-header (Claude Code remote MCP, MCP Inspector, API ``mcp`` tools with an
-``authorization`` value) work today with a tenant API key. See
+Discovery: ``GET /.well-known/oauth-protected-resource`` publishes RFC
+9728 protected-resource metadata naming this origin as its authorization
+server, 401 responses carry a ``WWW-Authenticate: Bearer
+resource_metadata="..."`` challenge, and RFC 8414 metadata lives at
+``GET /.well-known/oauth-authorization-server`` -- the full flow hosted
+clients (Claude.ai custom connectors, the ChatGPT app's custom
+connectors) need. Directory submission is a separate, later step; see
 docs/MCP.md and docs/MCP_SUBMISSION.md.
 """
 
@@ -60,11 +59,33 @@ from oae.mcp.server import SUPPORTED_PROTOCOL_VERSIONS, McpServer
 
 router = APIRouter(tags=["mcp"])
 
-# Planned OAuth scope vocabulary, mapped to today's principal roles
-# (viewer -> oae:read, operator -> +oae:write, approver -> +oae:approve).
-# Published in protected-resource metadata for the future authorization
-# server; role enforcement is what actually gates tools today.
+# OAuth scope vocabulary, mapped to principal roles (viewer -> oae:read,
+# operator -> +oae:write, approver/owner -> +oae:approve). API keys carry
+# their full role; OAuth tokens are capped to the granted scopes, checked
+# per tool below on top of the role checks in the route handlers.
 MCP_SCOPES = ("oae:read", "oae:write", "oae:approve")
+
+TOOL_SCOPES = {
+    "oae_health": "oae:read",
+    "oae_whoami": "oae:read",
+    "oae_list_repositories": "oae:read",
+    "oae_register_repository": "oae:write",
+    "oae_pin_repository_revision": "oae:write",
+    "oae_analyze_repository": "oae:write",
+    "oae_create_mission": "oae:write",
+    "oae_list_missions": "oae:read",
+    "oae_mission_status": "oae:read",
+    "oae_mission_evidence": "oae:read",
+    "oae_list_workspaces": "oae:read",
+    "oae_request_authorization": "oae:write",
+    "oae_authorization_status": "oae:read",
+    "oae_approve_authorization": "oae:approve",
+    "oae_revoke_authorization": "oae:approve",
+    "oae_list_connected_tools": "oae:read",
+    # A connected-tool call can execute writes (after its own approval
+    # gate), so it requires write scope even for read-only tools.
+    "oae_call_connected_tool": "oae:write",
+}
 
 # Tool payloads are already capped at 64 KiB in the tool layer; this caps
 # the whole JSON-RPC envelope so unauthenticated bodies stay bounded too.
@@ -277,6 +298,26 @@ def _handle_sync(
     if not isinstance(message, dict):
         return _rpc_error(400, -32600, "Invalid Request")
 
+    if principal.scopes is not None:
+        # OAuth token: scope-cap on top of role checks. Unknown tools fall
+        # through to the tool layer's own error; known tools need their
+        # scope, everything else (initialize/tools/list/ping) needs read.
+        required = "oae:read"
+        if message.get("method") == "tools/call":
+            params = message.get("params")
+            tool_name = params.get("name") if isinstance(params, dict) else None
+            required = TOOL_SCOPES.get(tool_name, "oae:read")
+        if required not in principal.scopes:
+            challenge = (
+                f'Bearer resource_metadata="{resource_metadata_url}", '
+                f'error="insufficient_scope", scope="{required}"'
+            )
+            return _rpc_error(
+                403, -32003, f"Insufficient scope: {required} required",
+                headers={"WWW-Authenticate": challenge},
+                request_id=message.get("id"),
+            )
+
     background_tasks = BackgroundTasks()
     server = McpServer(_InProcessOaeClient(principal, background_tasks))
     response = server.handle(message)
@@ -340,18 +381,16 @@ def mcp_stream_not_offered() -> JSONResponse:
     include_in_schema=False,
 )
 def oauth_protected_resource(request: Request) -> JSONResponse:
-    """Discovery metadata for the MCP resource.
+    """Discovery metadata for the MCP resource (RFC 9728).
 
-    ``authorization_servers`` is intentionally empty until an OAuth
-    authorization server exists; see the module docstring. Publishing a
-    server here before token validation ships would send clients through
-    a flow whose tokens this API would reject.
+    This origin is its own authorization server (``oae.api.oauth``), so
+    hosted MCP clients can run the full OAuth flow against it.
     """
     base = _public_base_url(request)
     return JSONResponse(
         content={
             "resource": f"{base}/mcp",
-            "authorization_servers": [],
+            "authorization_servers": [base],
             "bearer_methods_supported": ["header"],
             "scopes_supported": list(MCP_SCOPES),
             "resource_name": "OAE · Open Autonomous Engineer (MCP)",
