@@ -558,30 +558,19 @@
         body:JSON.stringify({content,mode:$("oae-mode").value})
       });
       const wantsToBuild = /\b(build|create|make|develop|launch)\b/i.test(content);
-      if (wantsToBuild) {
-        const product = await api("/v1/product/brief", {
-          method:"POST",
-          headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({idea:content,context:(state.conversation.messages||[]).filter(m=>m.role==="user"||m.role==="assistant").slice(-8).map(m=>({role:m.role,content:m.content}))})
-        });
-        appendProductBrief(product.brief);
-        if (!state.conversation.workspace_id) {
-          const workspace = await api(`/v1/conversations/${state.conversation.id}/greenfield-workspace`, {
-            method:"POST",
-            headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({
-              product_name: product.brief.product_name || "New OAE Product",
-              description: product.brief.problem || content
-            })
-          });
-          state.conversation.workspace_id = workspace.workspace_id;
-          appendLive("I prepared an isolated engineering workspace. No repository has been changed.");
-        }
-      }
-      const modelReply = await requestModelResponse();
-      if (modelReply) appendLive(modelReply, {model:true});
+      const modelReply = wantsToBuild ? "" : await requestModelResponse();
 
       input.value=""; input.style.height="auto"; render();
+      if (modelReply) appendLive(modelReply, {model:true});
+      if (wantsToBuild) {
+        // One conversation: the same message that chats also starts the
+        // governed build. Plan/approval/preview live in the bottom sheet.
+        appendLive("I’m preparing the plan for that build. It will open in Preview for your approval — nothing is generated before you approve.", {
+          html:`<div class="oae-run-card"><span>PLAN &amp; PREVIEW</span><button type="button" class="oae-run-action" data-open-preview>Open preview</button></div>`
+        });
+        document.querySelector("[data-open-preview]")?.addEventListener("click", () => window.OAEPromptMission?.open());
+        window.dispatchEvent(new CustomEvent("oae:build-prompt", {detail:{prompt:content}}));
+      }
       const mode=$("oae-mode").value;
       if (mode==="plan") {
         const planned=await api(`/v1/conversations/${state.conversation.id}/plan`, {
@@ -738,14 +727,6 @@
     } catch (e) {
       return "";
     }
-  }
-
-  function appendProductBrief(brief) {
-    const missing=(brief.missing||[]).map(x=>`<li>${esc(x)}</li>`).join("");
-    const workflows=(brief.core_workflows||[]).map(x=>`<li>${esc(x)}</li>`).join("");
-    appendLive("I turned your idea into a product brief. I will not start coding until the missing decisions are clear.", {
-      html:`<div class="oae-plan-card"><span>PRODUCT BRIEF</span><strong>${esc(brief.product_name||"New product")}</strong><p>${esc(brief.problem||"")}</p><small><b>Users</b>: ${esc((brief.users||[]).join(", "))}</small><small><b>Workflows</b></small><ol>${workflows}</ol><small><b>Missing before build</b></small><ol>${missing||"<li>None</li>"}</ol></div>`
-    });
   }
 
   function appendPlan(plan, repositoryContext = null) {

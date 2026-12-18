@@ -1,10 +1,12 @@
 (() => {
   // Prompt -> plan -> approve -> build -> verify -> deploy preview.
-  // Self-contained panel injected into the command center chat stage so it
-  // survives layout changes in command.js; talks only to /v1/prompt-missions.
+  // Single-chat design: there is no second composer/panel in the chat stage.
+  // The one composer in command.js dispatches "oae:build-prompt"; plan,
+  // approval and preview live in a bottom sheet opened on demand, so the
+  // conversation screen stays free and calm.
   const KEY = "oae.api_key";
   const MISSION_KEY = "oae.active_prompt_mission";
-  const state = { mission: null, cursor: 0, polling: false, mounted: false };
+  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const key = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
@@ -30,29 +32,46 @@
 
   function mount() {
     if (state.mounted) return;
-    const stage = document.querySelector(".oae-chat-stage");
-    if (!stage || !key()) return;
+    const center = $("oae-command-center");
+    const header = document.querySelector(".oae-command-header");
+    if (!center || !header || !key()) return;
     state.mounted = true;
+    const toggle = document.createElement("button");
+    toggle.id = "oae-pm-toggle";
+    toggle.type = "button";
+    toggle.className = "oae-pm-toggle";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-controls", "oae-prompt-mission");
+    toggle.innerHTML = `Preview <span id="oae-pm-toggle-dot" class="oae-pm-toggle-dot" hidden></span>`;
+    header.appendChild(toggle);
+    toggle.onclick = () => setOpen(!state.open);
+
+    const backdrop = document.createElement("div");
+    backdrop.id = "oae-pm-backdrop";
+    backdrop.className = "oae-pm-backdrop";
+    backdrop.hidden = true;
+    backdrop.onclick = () => setOpen(false);
+    center.appendChild(backdrop);
+
     const panel = document.createElement("section");
     panel.id = "oae-prompt-mission";
-    panel.className = "oae-pm";
+    panel.className = "oae-pm oae-pm-sheet";
+    panel.hidden = true;
+    panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-labelledby", "oae-pm-title");
     panel.innerHTML = `
+      <div class="oae-pm-grab" aria-hidden="true"></div>
       <div class="oae-pm-head">
-        <div><p class="oae-pm-kicker">PROMPT → PREVIEW</p>
-        <h2 id="oae-pm-title">Describe it. Approve the plan. Get a preview.</h2>
-        <p class="oae-pm-sub">One prompt creates a mission: plan, approval gate, build, verify, then a static preview of the generated app with its evidence.</p></div>
+        <div><p class="oae-pm-kicker">PLAN &amp; PREVIEW</p>
+        <h2 id="oae-pm-title">Your build, when you want it.</h2>
+        <p class="oae-pm-sub">Plan, approval gate, build, verify, then the preview — kept out of the conversation until you open it.</p></div>
         <span id="oae-pm-status" class="oae-pm-badge" hidden></span>
+        <button id="oae-pm-close" class="oae-pm-close" type="button" aria-label="Close preview">✕</button>
       </div>
-      <form id="oae-pm-form" class="oae-pm-form">
-        <label class="oae-pm-label" for="oae-pm-input">What should OAE build?</label>
-        <textarea id="oae-pm-input" rows="2" minlength="10" maxlength="4000" required
-          placeholder="Build a booking app for my solar business with quotes and customer reminders"></textarea>
-        <div class="oae-pm-actions">
-          <button id="oae-pm-start" class="oae-pm-primary" type="submit">Create mission &amp; plan</button>
-          <span id="oae-pm-message" role="status" aria-live="polite"></span>
-        </div>
-      </form>
+      <p id="oae-pm-message" class="oae-pm-message" role="status" aria-live="polite"></p>
+      <div id="oae-pm-empty" class="oae-pm-empty">
+        <p>No build yet. Describe what to build in the chat below — for example, “Build a booking app for my solar business” — and the plan will appear here.</p>
+      </div>
       <div id="oae-pm-body" hidden>
         <ol id="oae-pm-stages" class="oae-pm-stages" aria-label="Mission stages"></ol>
         <div id="oae-pm-plan" class="oae-pm-card"></div>
@@ -73,12 +92,34 @@
         <details class="oae-pm-evidence"><summary>Full mission evidence (JSON)</summary>
         <pre id="oae-pm-evidence-json"></pre></details>
       </div>`;
-    stage.prepend(panel);
-    $("oae-pm-form").addEventListener("submit", (e) => { e.preventDefault(); createMission(); });
+    center.appendChild(panel);
+    $("oae-pm-close").onclick = () => setOpen(false);
     $("oae-pm-approve").onclick = () => decide("approve");
     $("oae-pm-reject").onclick = () => decide("reject");
     $("oae-pm-retry-button").onclick = retry;
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.open) setOpen(false); });
+    // Swipe down on the sheet header/grab closes it on touch devices.
+    let touchY = null;
+    panel.addEventListener("touchstart", (e) => { touchY = e.changedTouches?.[0]?.clientY ?? null; }, { passive: true });
+    panel.addEventListener("touchend", (e) => {
+      const y = e.changedTouches?.[0]?.clientY;
+      if (touchY !== null && y !== undefined && y - touchY > 70 && panel.scrollTop <= 0) setOpen(false);
+      touchY = null;
+    }, { passive: true });
+    window.addEventListener("oae:build-prompt", (e) => createMission(e.detail?.prompt || ""));
     restore();
+  }
+
+  function setOpen(open) {
+    state.open = open;
+    const panel = $("oae-prompt-mission");
+    const backdrop = $("oae-pm-backdrop");
+    const toggle = $("oae-pm-toggle");
+    if (panel) panel.hidden = !open;
+    if (backdrop) backdrop.hidden = !open;
+    if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    document.body.classList.toggle("oae-pm-open", open);
+    if (open) $("oae-pm-close")?.focus();
   }
 
   async function restore() {
@@ -93,9 +134,7 @@
     } catch { try { localStorage.removeItem(MISSION_KEY); } catch {} }
   }
 
-  function setBusy(busy, label) {
-    const start = $("oae-pm-start");
-    if (start) { start.disabled = busy; start.textContent = busy ? label : "Create mission & plan"; }
+  function setBusy(busy) {
     ["oae-pm-approve", "oae-pm-reject", "oae-pm-retry-button"].forEach((id) => {
       const el = $(id); if (el) el.disabled = busy;
     });
@@ -103,10 +142,10 @@
 
   function message(text) { const el = $("oae-pm-message"); if (el) el.textContent = text || ""; }
 
-  async function createMission() {
-    const prompt = $("oae-pm-input").value.trim();
-    if (prompt.length < 10) { message("Describe the product in at least 10 characters."); return; }
-    setBusy(true, "Planning…");
+  async function createMission(rawPrompt) {
+    const prompt = String(rawPrompt || "").trim();
+    if (prompt.length < 10) { message("Describe the product in at least 10 characters in the chat."); setOpen(true); return; }
+    setBusy(true);
     message("Creating mission and plan…");
     try {
       state.mission = await api("/v1/prompt-missions", {
@@ -118,6 +157,7 @@
       try { localStorage.setItem(MISSION_KEY, state.mission.id); } catch {}
       message("Plan ready. Review it, then approve to build.");
       render();
+      setOpen(true);
       poll();
     } catch (e) { message(`Could not create mission: ${e.message}`); }
     finally { setBusy(false); }
@@ -125,7 +165,7 @@
 
   async function decide(action) {
     if (!state.mission) return;
-    setBusy(true, action === "approve" ? "Approving…" : "Rejecting…");
+    setBusy(true);
     message(action === "approve" ? "Approved. Build job queued…" : "Rejecting plan…");
     try {
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/${action}`, {
@@ -139,7 +179,7 @@
 
   async function retry() {
     if (!state.mission) return;
-    setBusy(true, "Retrying…");
+    setBusy(true);
     try {
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/retry`, { method: "POST" });
       render();
@@ -183,7 +223,10 @@
   function render() {
     const mission = state.mission;
     if (!mission) return;
+    $("oae-pm-empty").hidden = true;
     $("oae-pm-body").hidden = false;
+    const dot = $("oae-pm-toggle-dot");
+    if (dot) dot.hidden = !["awaiting_approval", "preview_ready"].includes(mission.status);
     const badge = $("oae-pm-status");
     badge.hidden = false;
     badge.textContent = mission.status.replace(/_/g, " ").toUpperCase();
@@ -234,6 +277,8 @@
     $("oae-pm-evidence-json").textContent = JSON.stringify(
       { id: mission.id, status: mission.status, stages: mission.stages, evidence: mission.evidence }, null, 2);
   }
+
+  window.OAEPromptMission = { create: createMission, open: () => setOpen(true), close: () => setOpen(false), toggle: () => setOpen(!state.open) };
 
   const boot = setInterval(() => {
     mount();

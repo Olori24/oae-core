@@ -228,3 +228,13 @@
 .oae-brain-bar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.5rem 0;font:500 12px system-ui,sans-serif;color:#a7bcb0}
 .oae-brain-form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
 .oae-brain-form input,.oae-brain-form select{min-height:44px;font-size:16px}
+
+/* Single-chat bubbles, like the Muse app: user right, OAE left. */
+.oae-messages{display:flex;flex-direction:column}
+.oae-message{max-width:82%;width:fit-content}
+.oae-message.assistant{align-self:flex-start}
+.oae-message.user{align-self:flex-end;padding-left:0;text-align:left}
+.oae-message.user .oae-message-role{text-align:right}
+.oae-message.user .oae-message-body{background:#173d27;border-color:rgba(154,232,190,.22);border-radius:18px 18px 4px 18px}
+.oae-message.assistant .oae-message-body{border-radius:18px 18px 18px 4px}
+@media(max-width:760px){.oae-message{max-width:92%}.oae-message.user{padding-left:0}}
