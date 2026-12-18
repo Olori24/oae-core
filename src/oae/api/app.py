@@ -89,7 +89,7 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-    if request.url.path.startswith("/preview/"):
+    if request.url.path.startswith(("/preview/", "/apps/")):
         # Prompt-mission previews are working apps from a fixed template with
         # fully escaped prompt/brief content; inline script is preview-scoped.
         response.headers["Content-Security-Policy"] = (

@@ -86,7 +86,7 @@ def test_prompt_to_preview_full_flow(tmp_path, monkeypatch):
     assert body["evidence"]["build"]["manifest_sha256"]
     assert body["evidence"]["verification"]["verified"] is True
     assert all(check["passed"] for check in body["evidence"]["verification"]["checks"])
-    assert body["evidence"]["preview"]["production_deployment"] is False
+    assert body["evidence"]["preview"]["production_deployment"] is True
     gate = body["stages"][1]["evidence"]
     assert gate["decided_role"] == "owner"
     assert gate["self_approved"] is True  # recorded honestly, not hidden
@@ -259,3 +259,16 @@ def test_prompt_mission_ui_assets_are_referenced_and_served():
     css = client.get("/assets/prompt-mission.css")
     assert css.status_code == 200
     assert ".oae-pm-stages" in css.text
+
+
+def test_hosted_live_url_public(tmp_path, monkeypatch):
+    client, _fake = _client(tmp_path, monkeypatch)
+    headers = _tenant(client)
+    mission = _create(client, headers, "Build an app for my restaurant")
+    approved = client.post(f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={})
+    body = approved.json()
+    assert body["live_url"].endswith(body["live_path"])
+    assert body["live_path"].startswith("/apps/")
+    live = client.get(body["live_path"])
+    assert live.status_code == 200
+    assert "viewport" in live.text
