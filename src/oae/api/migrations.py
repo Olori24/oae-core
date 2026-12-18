@@ -134,7 +134,10 @@ def ensure_postgres_migrations(
     if connect is None:
         import psycopg
 
-        connect = psycopg.connect
+        # prepare_threshold=None: transaction-mode pooler safety (see db.py).
+        connect = lambda url: psycopg.connect(  # noqa: E731
+            url, prepare_threshold=None, connect_timeout=10
+        )
     with connect(url) as connection:
         # Initialize the existing base schema before applying versioned
         # migrations. The API bootstrap and the migration path must use
