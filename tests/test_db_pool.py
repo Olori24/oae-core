@@ -35,3 +35,71 @@ def test_pool_checks_stale_connections_and_bounds_waits(monkeypatch):
     assert captured["kwargs"]["keepalives"] == 1
     assert captured["kwargs"]["tcp_user_timeout"] <= 10000
     assert "options" not in captured["kwargs"]  # pooler rejects startup options
+
+
+def test_bootstrap_probe_present_skips_all_ddl():
+    from oae.api import db as dbmod
+
+    class Cur:
+        def fetchone(self):
+            return (True,)
+
+    class Fake:
+        def __init__(self):
+            self.sql = []
+            self.rollbacks = 0
+
+        def execute(self, q, p=()):
+            self.sql.append(q)
+            return Cur()
+
+        def rollback(self):
+            self.rollbacks += 1
+
+        def commit(self):
+            pass
+
+    fake = Fake()
+    url = "postgresql://probe-present-test"
+    dbmod._POSTGRES_BOOTSTRAPPED_URLS.discard(url)
+    dbmod._bootstrap_postgres(fake, url)
+    assert len(fake.sql) == 1 and "to_regclass" in fake.sql[0]
+    assert not any("ALTER" in q or "CREATE" in q for q in fake.sql)
+    assert url in dbmod._POSTGRES_BOOTSTRAPPED_URLS
+    # cached: second call executes nothing
+    dbmod._bootstrap_postgres(fake, url)
+    assert len(fake.sql) == 1
+
+
+def test_bootstrap_probe_absent_runs_ddl_under_advisory_lock():
+    from oae.api import db as dbmod
+
+    class Cur:
+        def __init__(self, v):
+            self.v = v
+
+        def fetchone(self):
+            return (self.v,)
+
+    class Fake:
+        def __init__(self):
+            self.sql = []
+
+        def execute(self, q, p=()):
+            self.sql.append(q)
+            return Cur(False) if "to_regclass" in q else Cur(True)
+
+        def rollback(self):
+            pass
+
+        def commit(self):
+            pass
+
+    fake = Fake()
+    url = "postgresql://probe-absent-test"
+    dbmod._POSTGRES_BOOTSTRAPPED_URLS.discard(url)
+    dbmod._bootstrap_postgres(fake, url)
+    assert any("pg_advisory_xact_lock" in q for q in fake.sql)
+    assert any("ALTER TABLE jobs" in q for q in fake.sql)
+    # probe runs before lock and re-checks inside lock
+    assert "to_regclass" in fake.sql[0]
