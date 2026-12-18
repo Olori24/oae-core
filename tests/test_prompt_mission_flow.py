@@ -272,3 +272,38 @@ def test_hosted_live_url_public(tmp_path, monkeypatch):
     live = client.get(body["live_path"])
     assert live.status_code == 200
     assert "viewport" in live.text
+
+
+def test_hosted_fallback_without_hosted_row(tmp_path, monkeypatch):
+    """Older worker deployed artifact but no hosted_apps row: /apps/<slug>
+    must self-heal. Regression: fallback JOINed FORCE-RLS prompt_missions
+    with no tenant session, so it always 404ed in PostgreSQL."""
+    client, _fake = _client(tmp_path, monkeypatch)
+    headers = _tenant(client)
+    mission = _create(client, headers, "Build an app for my restaurant")
+    body = client.post(
+        f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={}
+    ).json()
+    # Simulate older worker: remove hosted row, keep deployed artifact.
+    from oae.api.db import db as _db
+    with _db() as conn:
+        conn.execute("DELETE FROM hosted_apps WHERE slug=?", (body["live_path"].rsplit("/", 1)[-1],))
+    live = client.get(body["live_path"])
+    assert live.status_code == 200
+    assert "viewport" in live.text
+    # Wildcard / malformed suffix must not match.
+    assert client.get("/apps/restaurant-%25%25%25%25%25%25%25%25").status_code == 404
+    assert client.get("/apps/restaurant-zzzzzzzz").status_code == 404
+
+
+def test_connector_catalog_rendered_in_visible_advanced_bar():
+    """Catalog must render in command.js Advanced tools bar, not only in the
+    legacy workspace layout that command.js hides."""
+    client = TestClient(app)
+    js = client.get("/assets/command.js")
+    assert js.status_code == 200
+    assert "oae-tool-catalog" in js.text
+    assert "/v1/tool-connections/catalog" in js.text
+    assert "loadToolCatalog" in js.text
+    css = client.get("/assets/command.css")
+    assert ".oae-connector-card" in css.text
