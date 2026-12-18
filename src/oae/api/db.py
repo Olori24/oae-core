@@ -341,7 +341,14 @@ def _get_pool(database_url: str):
             max_lifetime=300.0,
             max_idle=60.0,
             reconnect_timeout=15.0,
-            kwargs={"connect_timeout": 5},
+            kwargs={
+                "connect_timeout": 5,
+                # Transaction-mode pooler (PgBouncer/Enzonic): server-side
+                # prepared statements break across pooled backends
+                # (DuplicatePreparedStatement / InvalidSqlStatementName
+                # _pg3_0 in require_principal). Disable them entirely.
+                "prepare_threshold": None,
+            },
         )
         _POOLS[database_url] = pool
         return pool
@@ -371,7 +378,7 @@ def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
         if not database_url:
             raise RuntimeError("PostgreSQL database URL is not configured for this runtime")
         pool = _get_pool(database_url)
-        connection: Any = pool.getconn() if pool is not None else psycopg.connect(database_url)
+        connection: Any = pool.getconn() if pool is not None else psycopg.connect(database_url, prepare_threshold=None, connect_timeout=5)
         adapter = _ConnectionAdapter(connection, "postgres", pool=pool)
         try:
             if not worker_context:

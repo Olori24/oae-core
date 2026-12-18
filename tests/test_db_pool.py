@@ -26,4 +26,7 @@ def test_pool_checks_stale_connections_and_bounds_waits(monkeypatch):
     assert captured["timeout"] <= 10
     assert captured["max_idle"] <= 60
     assert captured["kwargs"]["connect_timeout"] <= 5
+    # Transaction-mode pooler: prepared statements must be disabled or
+    # auth queries crash with DuplicatePreparedStatement _pg3_0.
+    assert captured["kwargs"]["prepare_threshold"] is None
     db_module._POOLS.pop("postgresql://probe", None)
