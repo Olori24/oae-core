@@ -247,4 +247,4 @@
 .oae-connector-card{display:grid;gap:8px;padding:14px;border:1px solid rgba(154,232,190,.18);border-radius:14px}
 .oae-connector-card small{display:block;opacity:.85}
 .oae-connector-card button{min-height:44px;margin-right:8px}
-@media(max-width:760px){.oae-tool-catalog{grid-template-columns:1fr}}
+@media(max-width:700px){.oae-tool-catalog{grid-template-columns:1fr}}
