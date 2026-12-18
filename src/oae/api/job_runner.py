@@ -92,7 +92,7 @@ class JobRunner:
                 (status, json.dumps(result), self._now(), job_id),
             )
 
-    def drain_authorized_queue(self, *, worker_name: str, max_jobs: int = 8) -> int:
+    def drain_authorized_queue(self, *, worker_name: str, max_jobs: int = 8, operation: str | None = None) -> int:
         """Synchronously drain a bounded set of authorized jobs for serverless execution."""
         repository = DurableJobRepository()
         worker_id = repository.register_worker(
@@ -102,7 +102,7 @@ class JobRunner:
         )
         processed = 0
         for _ in range(max_jobs):
-            lease = repository.claim_next(worker_id)
+            lease = repository.claim_next(worker_id, operation=operation)
             if lease is None:
                 break
             self.run_lease(lease)

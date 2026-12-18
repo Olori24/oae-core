@@ -416,7 +416,7 @@ def _enqueue_stage(mission: dict[str, Any], stage: str) -> str:
 def _drain_durable() -> None:
     from oae.api.job_runner import JobRunner
 
-    JobRunner().drain_authorized_queue(worker_name="prompt-mission", max_jobs=6)
+    JobRunner().drain_authorized_queue(worker_name="prompt-mission", max_jobs=6, operation="prompt_mission")
 
 
 def execute_stage(tenant_id: str, mission_id: str, stage: str) -> dict[str, Any]:
@@ -985,11 +985,17 @@ def list_prompt_missions(
 def get_prompt_mission(
     mission_id: str,
     request: Request,
+    background_tasks: BackgroundTasks,
     principal: TenantPrincipal = Depends(require_principal),
 ):
     mission = _get_mission(principal.tenant_id, mission_id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
+    if _durable() and mission["status"] in ("building", "verifying", "deploying"):
+        # Poll-driven progress: serverless may kill the approve handler's
+        # background drain and the worker may lag; each poll nudges the
+        # prompt-mission queue (operation-filtered, lease-fenced).
+        background_tasks.add_task(_drain_durable)
     return _public(mission, request)
 
 
