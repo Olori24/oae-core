@@ -5657,6 +5657,83 @@
         ]
       }
     },
+    "/v1/oauth/clients": {
+      "get": {
+        "operationId": "list_connected_clients_v1_oauth_clients_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Connected Clients V1 Oauth Clients Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Connected Clients",
+        "tags": [
+          "directory"
+        ]
+      }
+    },
+    "/v1/oauth/clients/{client_id}": {
+      "delete": {
+        "operationId": "revoke_connected_client_v1_oauth_clients__client_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Revoke Connected Client V1 Oauth Clients  Client Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Connected Client",
+        "tags": [
+          "directory"
+        ]
+      }
+    },
     "/v1/principal-keys": {
       "post": {
         "operationId": "create_principal_key_v1_principal_keys_post",

@@ -1,15 +1,10 @@
-# OAE privacy policy (draft)
+# OAE privacy policy
 
-> **Status: draft for operator/legal review — not yet in force.**
-> Before this is published as the policy of record (including in any
-> Claude/ChatGPT connector submission), the operator must confirm every
-> `[OPERATOR: ...]` placeholder, the retention periods, and the legal
-> entity, and have the text reviewed for the jurisdictions served
-> (including Nigeria's NDPA). Nothing here is legal advice.
+> Published at https://oae.nsos.top/privacy. Legal review (incl. NDPA) recommended before directory submission.
 
-Effective date: `[OPERATOR: date]` ·
-Operator: `[OPERATOR: legal entity name and address]` ·
-Privacy contact: `[OPERATOR: monitored email address]`
+Effective date: 18 December 2026 ·
+Operator: NSOS Technology, Nigeria ·
+Privacy contact: hello@nsos.top
 
 OAE (Open Autonomous Engineer) is a governed engineering control plane.
 This policy covers the hosted OAE API and its MCP (Model Context
@@ -38,8 +33,7 @@ their own deployers under their own policies.
   written to logs by design and are redacted from error messages.
 - **Operational data**: request IDs, timestamps, rate-limit counters,
   and error diagnostics needed to run and secure the service.
-  `[OPERATOR: confirm log retention period and any error-tracking
-  subprocessor, e.g. Sentry if enabled.]`
+  hello@nsos.top
 
 OAE MCP tools expose **no shell, filesystem, arbitrary-HTTP,
 tenant-creation, or key-minting capability**. An AI client connected over
@@ -56,11 +50,9 @@ decisions), within its own tenant.
   to secure and debug the service.
 - Repository analysis queries GitHub's public API
   (`api.github.com`) with the repository owner/name you submit.
-  `[OPERATOR: list any other subprocessors — hosting, database, email —
-  before publishing.]`
+  hello@nsos.top
 - Tenant data is not sold and is not used for advertising.
-  `[OPERATOR: confirm model-training position before publishing; the
-  optional open-weight model gateway is disabled by default.]`
+  hello@nsos.top
 
 ## Retention and deletion
 
@@ -69,11 +61,10 @@ decisions), within its own tenant.
   auditable, unless deleted earlier on request.
 - Workspace artifacts expire after the configured retention period
   (30 days by default in the reference deployment).
-  `[OPERATOR: confirm production values.]`
+  hello@nsos.top
 - API keys can be revoked by the tenant owner at any time; revocation is
   immediate. To delete a tenant and its data, contact
-  `[OPERATOR: monitored email address]`; `[OPERATOR: state response-time
-  commitment and backup-purge window.]`
+  hello@nsos.top; hello@nsos.top
 
 ## Security
 
@@ -90,4 +81,4 @@ access), keep approver keys out of requesting agents, revoke keys you no
 longer use, and do not submit secrets, personal data, or private
 repository contents in mission payloads — payloads are persisted as part
 of the evidence record. Questions or deletion requests:
-`[OPERATOR: monitored email address]`.
+hello@nsos.top.

@@ -102,6 +102,10 @@
               <button type="submit" class="oae-continuity-button">Connect brain</button>
             </form>
           </div>
+          <div class="oae-clients-bar">
+            <span>Connected clients (Claude / ChatGPT)</span>
+            <div id="oae-clients-list" role="status">Loading…</div>
+          </div>
           <form id="oae-composer-form" class="oae-composer">
             <button id="oae-attach" type="button" class="oae-icon-button" title="Attach document, image, audio or video">＋</button>
             <input id="oae-file" type="file" hidden accept=".pdf,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.mp4,.mp3,.wav,.m4a" multiple />
@@ -145,6 +149,23 @@
     } catch { $("oae-brain-status").textContent = "Brain: heuristic"; }
   }
 
+  async function loadConnectedClients() {
+    const el = $("oae-clients-list"); if (!el) return;
+    try {
+      const r = await api("/v1/oauth/clients");
+      if (!r.clients.length) { el.textContent = "No connected clients yet."; return; }
+      el.innerHTML = "";
+      r.clients.forEach(c => {
+        const row = document.createElement("div");
+        row.textContent = `${c.client_name} · ${c.scope} `;
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "oae-continuity-button"; b.textContent = "Revoke";
+        b.onclick = async () => { await api(`/v1/oauth/clients/${encodeURIComponent(c.client_id)}`, {method: "DELETE"}); loadConnectedClients(); };
+        row.appendChild(b); el.appendChild(row);
+      });
+    } catch { el.textContent = "Connected clients unavailable."; }
+  }
+
   function bind() {
     $("oae-new-session").onclick = async () => { closeDrawer(); await createSession(); };
     $("oae-mode").value = state.mode;
@@ -173,6 +194,7 @@
     $("oae-advanced-toggle").onclick = () => { const shell = $("oae-command-center"); const open = shell.classList.toggle("show-advanced"); $("oae-advanced-toggle").setAttribute("aria-expanded", String(open)); $("oae-advanced-toggle").textContent = open ? "Advanced ▴" : "Advanced ▾"; };
     $("oae-project-create").onclick = createProject;
     loadBrainStatus();
+    loadConnectedClients();
     $("oae-brain-form").addEventListener("submit", async e => {
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();
