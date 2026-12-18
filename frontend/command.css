@@ -220,7 +220,8 @@
 #oae-command-center:not(.show-advanced) .oae-repository-picker,
 #oae-command-center:not(.show-advanced) .oae-input-mini,
 #oae-command-center:not(.show-advanced) .oae-brain-bar,
-#oae-command-center:not(.show-advanced) .oae-clients-bar{display:none}
+#oae-command-center:not(.show-advanced) .oae-clients-bar,
+#oae-command-center:not(.show-advanced) .oae-tools-bar{display:none}
 .oae-clients-bar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.5rem 0;font:500 12px system-ui,sans-serif;color:#a7bcb0}
 .oae-clients-bar button{min-height:44px}
 .oae-composer-wrap{display:flex;flex-direction:column}
@@ -237,4 +238,7 @@
 .oae-message.user .oae-message-role{text-align:right}
 .oae-message.user .oae-message-body{background:#173d27;border-color:rgba(154,232,190,.22);border-radius:18px 18px 4px 18px}
 .oae-message.assistant .oae-message-body{border-radius:18px 18px 18px 4px}
-@media(max-width:760px){.oae-message{max-width:92%}.oae-message.user{padding-left:0}}
+@media(max-width:759px){.oae-message{max-width:92%}.oae-message.user{padding-left:0}}
+.oae-tools-bar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.5rem 0;font:500 12px system-ui,sans-serif;color:#a7bcb0}
+.oae-tools-form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
+.oae-tools-form input,.oae-tools-form select,.oae-tools-form button{min-height:44px;font-size:16px}
