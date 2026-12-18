@@ -251,13 +251,13 @@
       ${missing ? `<h4>Still missing before a full build</h4><ol>${missing}</ol>` : ""}`;
     $("oae-pm-gate").hidden = mission.status !== "awaiting_approval";
     const preview = $("oae-pm-preview");
-    if (mission.status === "preview_ready" && mission.preview_url) {
+    if (mission.status === "preview_ready" && (mission.live_url || mission.preview_url)) {
       const build = (mission.evidence || {}).build || {};
       const verification = (mission.evidence || {}).verification || {};
       preview.hidden = false;
       preview.innerHTML = `
         <p class="oae-pm-kicker">PREVIEW DEPLOYED</p>
-        <p><a class="oae-pm-preview-link" href="${esc(mission.preview_url)}" target="_blank" rel="noopener">Open the generated app preview ↗</a></p>
+        <p><a class="oae-pm-preview-link" href="${esc((mission.live_url || mission.preview_url))}" target="_blank" rel="noopener">Open the generated app preview ↗</a></p>
         <p class="oae-pm-sub">Static preview of the generated scaffold — not a production deployment.
         Workspace <code>${esc(build.workspace_id || mission.workspace_id || "")}</code> ·
         ${esc(build.file_count ?? "?")} files · verification ${verification.verified ? "passed" : "not passed"}.</p>`;
