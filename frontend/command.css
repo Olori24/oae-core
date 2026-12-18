@@ -242,3 +242,9 @@
 .oae-tools-bar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;padding:.5rem 0;font:500 12px system-ui,sans-serif;color:#a7bcb0}
 .oae-tools-form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end}
 .oae-tools-form input,.oae-tools-form select,.oae-tools-form button{min-height:44px;font-size:16px}
+
+.oae-tool-catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;width:100%}
+.oae-connector-card{display:grid;gap:8px;padding:14px;border:1px solid rgba(154,232,190,.18);border-radius:14px}
+.oae-connector-card small{display:block;opacity:.85}
+.oae-connector-card button{min-height:44px;margin-right:8px}
+@media(max-width:700px){.oae-tool-catalog{grid-template-columns:1fr}}

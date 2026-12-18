@@ -111,6 +111,7 @@
               <label class="oae-input-mini"><span>TOKEN (ENCRYPTED)</span><input id="oae-tool-token" type="password" autocomplete="off" placeholder="paste token" /></label>
               <button type="submit" class="oae-continuity-button">Connect tool</button>
             </form>
+            <div id="oae-tool-catalog" class="oae-tool-catalog" role="status">Loading connectors…</div>
             <div id="oae-tools-list" role="status">Loading…</div>
           </div>
           <div class="oae-clients-bar">
@@ -198,6 +199,55 @@
     } catch { el.textContent = "Connected tools unavailable."; }
   }
 
+  async function loadToolCatalog() {
+    const el = $("oae-tool-catalog"); if (!el) return;
+    try {
+      const r = await api("/v1/tool-connections/catalog");
+      const catalog = r.catalog || [];
+      if (!catalog.length) { el.textContent = "Connector catalog unavailable."; return; }
+      el.innerHTML = "";
+      catalog.forEach(c => {
+        const oauth = (c.auth_methods || []).find(m => m.type === "oauth");
+        const card = document.createElement("article");
+        card.className = "oae-connector-card";
+        const title = document.createElement("strong");
+        title.textContent = `${c.icon || "•"} ${c.name}`;
+        const meta = document.createElement("small");
+        meta.textContent = `${c.category || ""} — ${c.description || ""}`;
+        card.append(title, meta);
+        (oauth?.scopes || []).forEach(scope => {
+          const line = document.createElement("small");
+          line.textContent = `✓ ${scope}`; card.appendChild(line);
+        });
+        if (oauth && !oauth.available && oauth.setup_hint) {
+          const hint = document.createElement("small");
+          hint.textContent = oauth.setup_hint; card.appendChild(hint);
+        }
+        const actions = document.createElement("div");
+        if (oauth?.available) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "oae-continuity-button"; b.textContent = oauth.label || "Connect";
+          b.onclick = async () => {
+            const start = await api(`/v1/tool-connections/oauth/${encodeURIComponent(c.kind)}/start`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name: c.kind})});
+            window.location.href = start.authorize_url;
+          };
+          actions.appendChild(b);
+        }
+        const pick = document.createElement("button");
+        pick.type = "button"; pick.className = "oae-continuity-button";
+        pick.textContent = oauth?.available ? "Use token instead" : "Connect";
+        pick.onclick = () => {
+          const kind = $("oae-tool-kind");
+          if (kind) { kind.value = c.kind; kind.dispatchEvent(new Event("change")); }
+          $("oae-tool-name")?.focus();
+        };
+        actions.appendChild(pick);
+        card.appendChild(actions);
+        el.appendChild(card);
+      });
+    } catch { el.textContent = "Connector catalog unavailable."; }
+  }
+
   function bind() {
     $("oae-new-session").onclick = async () => { closeDrawer(); await createSession(); };
     $("oae-mode").value = state.mode;
@@ -228,6 +278,7 @@
     loadBrainStatus();
     loadConnectedClients();
     loadConnectedTools();
+    loadToolCatalog();
     $("oae-brain-form").addEventListener("submit", async e => {
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();

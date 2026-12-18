@@ -1204,12 +1204,17 @@ def serve_hosted_app(slug: str):
         return HTMLResponse(str(row[0]), headers={"Cache-Control": "public, max-age=60"})
     # Self-heal: background worker on older build may deploy preview without
     # hosted row; slug suffix is mission id prefix, serve deployed artifact.
-    suffix = slug.rsplit("-", 1)[-1]
+    # NOTE: do not JOIN prompt_missions here -- it has FORCE ROW LEVEL
+    # SECURITY and this public route has no tenant session, so the join
+    # always returned zero rows in PostgreSQL (live 404). Artifacts and
+    # hosted_apps intentionally have no RLS; status='deployed' is the gate.
+    suffix = slug.rsplit("-", 1)[-1].lower()
+    if len(suffix) != 8 or any(c not in "0123456789abcdef" for c in suffix):
+        raise HTTPException(status_code=404, detail="App not found")
     with db() as conn:
         row = conn.execute(
-            "SELECT a.html FROM prompt_preview_artifacts a "
-            "JOIN prompt_missions m ON m.id=a.mission_id "
-            "WHERE a.mission_id LIKE ? AND a.status='deployed' AND m.status='preview_ready'",
+            "SELECT html FROM prompt_preview_artifacts "
+            "WHERE mission_id LIKE ? AND status='deployed'",
             (suffix + "%",),
         ).fetchone()
     if not row:
