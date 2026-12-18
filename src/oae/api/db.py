@@ -452,29 +452,30 @@ def _connect(tenant_id: str | None = None, statement_timeout_ms: int | None = No
 # register/token intermittently 500/hung, DeadlockDetected in bootstrap).
 _BOOTSTRAP_PROBE_SQL = """
 SELECT
-  to_regclass('tenants') IS NOT NULL
-  AND to_regclass('api_keys') IS NOT NULL
-  AND to_regclass('jobs') IS NOT NULL
-  AND to_regclass('repositories') IS NOT NULL
-  AND to_regclass('repository_revisions') IS NOT NULL
-  AND to_regclass('workspaces') IS NOT NULL
-  AND to_regclass('workspace_manifest_entries') IS NOT NULL
-  AND to_regclass('rate_limit_buckets') IS NOT NULL
-  AND to_regclass('engineering_change_sets') IS NOT NULL
-  AND to_regclass('engineering_change_files') IS NOT NULL
-  AND to_regclass('engineering_agent_runs') IS NOT NULL
-  AND to_regclass('conversations') IS NOT NULL
-  AND to_regclass('conversation_messages') IS NOT NULL
-  AND (SELECT count(*) FROM information_schema.columns WHERE
-        (table_name='jobs' AND column_name IN ('result','failure_code'))
+  to_regclass(quote_ident(current_schema()) || '.tenants') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.api_keys') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.jobs') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.repositories') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.repository_revisions') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.workspaces') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.workspace_manifest_entries') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.rate_limit_buckets') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.engineering_change_sets') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.engineering_change_files') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.engineering_agent_runs') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.conversations') IS NOT NULL
+  AND to_regclass(quote_ident(current_schema()) || '.conversation_messages') IS NOT NULL
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND
+        ((table_name='jobs' AND column_name IN ('result','failure_code'))
         OR (table_name='api_keys' AND column_name IN
-            ('key_prefix','principal_id','principal_role'))) = 5
-  AND (SELECT count(*) FROM pg_policies WHERE policyname IN
+            ('key_prefix','principal_id','principal_role')))) = 5
+  AND (SELECT count(*) FROM pg_policies WHERE schemaname = current_schema() AND policyname IN
         ('conversations_tenant_isolation',
          'conversation_messages_tenant_isolation')) = 2
-  AND (SELECT count(*) FROM pg_class WHERE relname IN
+  AND (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = current_schema() AND c.relname IN
         ('conversations','conversation_messages')
-        AND relrowsecurity AND relforcerowsecurity) = 2
+        AND c.relrowsecurity AND c.relforcerowsecurity) = 2
 """
 
 
@@ -489,17 +490,18 @@ def _bootstrap_postgres(adapter: _ConnectionAdapter, database_url: str) -> None:
         if database_url in _POSTGRES_BOOTSTRAPPED_URLS:
             return
         # Fast path (every cold instance, request path): schema already
-        # present -> no DDL, no locks beyond catalog reads. Rollback ends
-        # the probe transaction so tenant GUCs start clean.
+        # present -> no DDL, no locks beyond catalog reads. Commit ends
+        # the probe transaction (rollback would revert a caller's
+        # session SET search_path) so tenant GUCs start clean.
         if _bootstrap_schema_present(adapter):
-            adapter.rollback()
+            adapter.commit()
             _POSTGRES_BOOTSTRAPPED_URLS.add(database_url)
             return
-        adapter.rollback()
+        adapter.commit()
         adapter.execute("SELECT pg_advisory_xact_lock(hashtextextended('oae:postgres-bootstrap', 0))")
         # Another instance may have bootstrapped while we waited.
         if _bootstrap_schema_present(adapter):
-            adapter.rollback()
+            adapter.commit()
             _POSTGRES_BOOTSTRAPPED_URLS.add(database_url)
             return
         adapter.execute(
