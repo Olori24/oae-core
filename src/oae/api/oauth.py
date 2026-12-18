@@ -380,6 +380,27 @@ def _authenticate_client(request: Request, form: dict[str, str]) -> dict[str, An
 # Authorization endpoint + consent screen
 # --------------------------------------------------------------------------
 
+
+def _consent_csp(redirect_uri: str = "") -> str:
+    """CSP for consent page + its redirect response.
+
+    form-action MUST include the registered client's redirect origin:
+    browsers enforce form-action across the POST redirect chain, so
+    form-action 'self' silently blocks the 302 back to Claude/ChatGPT
+    (page stuck on "Connecting...", server logs oauth_consent_ok, curl
+    works). Only the exact-matched registered redirect origin is added.
+    """
+    form_action = "'self'"
+    parsed = urlparse(redirect_uri)
+    if parsed.scheme in {"https", "http"} and parsed.netloc:
+        form_action += f" {parsed.scheme}://{parsed.netloc}"
+    return (
+        "default-src 'none'; object-src 'none'; base-uri 'none'; "
+        f"frame-ancestors 'none'; form-action {form_action}; "
+        "style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    )
+
+
 def _validate_authorize_params(params: dict[str, str], issuer: str, conn=None):
     """Return (client, scopes, error_response). Errors that cannot safely
     redirect (unknown client / unregistered redirect_uri) render a page;
@@ -405,8 +426,10 @@ def _validate_authorize_params(params: dict[str, str], issuer: str, conn=None):
         if state:
             query["state"] = state
         separator = "&" if "?" in redirect_uri else "?"
-        return RedirectResponse(url=f"{redirect_uri}{separator}{urlencode(query)}",
-                                status_code=302)
+        return RedirectResponse(
+            url=f"{redirect_uri}{separator}{urlencode(query)}",
+            status_code=302,
+            headers={"Content-Security-Policy": _consent_csp(redirect_uri)})
 
     if params.get("response_type") != "code":
         return None, [], redirect_error("unsupported_response_type",
@@ -510,7 +533,11 @@ def _consent_page(*, title: str, client: dict | None = None, scopes: list[str] |
   }});
 </script>
 </body></html>"""
-    return HTMLResponse(content=body, headers={"Cache-Control": "no-store"})
+    return HTMLResponse(content=body, headers={
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": _consent_csp(
+            (params or {}).get("redirect_uri", "")),
+    })
 
 
 @router.get("/oauth/authorize", summary="Authorization endpoint with consent screen",
@@ -577,7 +604,9 @@ def _authorize_decision_sync(request: Request, form: dict[str, str]):
                     query["state"] = params["state"]
                 return RedirectResponse(
                     url=f"{redirect_uri}{separator}{urlencode(query)}",
-                    status_code=302)
+                    status_code=302,
+                    headers={"Content-Security-Policy":
+                             _consent_csp(redirect_uri)})
 
             if form.get("decision") != "approve":
                 conn.execute(
