@@ -152,10 +152,10 @@
             <div class="page-heading"><div><p class="breadcrumb">WORKSPACE <span>/</span> TOOLS</p><h1 id="tools-title">Connected tools</h1><p class="page-description">Connect a tool once. OAE can use it in your work — reads run straight away, writes wait for approval.</p></div></div>
             <section class="card tools-card"><h2>Connect a tool</h2>
               <form id="tool-connect-form" class="tools-form">
-                <label>Tool<select id="tool-kind"><option value="mcp_http">External MCP server</option><option value="github">GitHub</option><option value="http_api">HTTP / API</option><option value="web">Web fetch &amp; search</option></select></label>
+                <label>Tool<select id="tool-kind"><option value="mcp_http">External MCP server</option><option value="github">GitHub</option><option value="vercel">Vercel</option><option value="http_api">HTTP / API</option><option value="web">Web fetch &amp; search</option></select></label>
                 <label>Name<input id="tool-name" type="text" minlength="2" maxlength="120" placeholder="My tools" required /></label>
                 <label id="tool-url-label">Server / base URL<input id="tool-url" type="url" placeholder="https://…" /></label>
-                <label>Token (optional, stored encrypted)<input id="tool-credential" type="password" autocomplete="off" /></label>
+                <label>Token (stored encrypted)<input id="tool-credential" type="password" autocomplete="off" /></label><p id="tool-hint" class="muted"></p>
                 <button class="button button-primary" type="submit">Connect</button>
               </form>
               <p id="tools-message" class="inline-message" role="status" aria-live="polite"></p>

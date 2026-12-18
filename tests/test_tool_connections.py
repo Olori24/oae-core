@@ -168,3 +168,29 @@ def test_vercel_read_and_deploy_approval_gate(tmp_path, monkeypatch):
     assert all(c[0] == "GET" for c in calls)  # deploy not executed before approval
     events = client.get("/v1/tool-connection-events", headers=headers).json()["events"]
     assert "vercel-token-value" not in str(events)
+
+
+def test_invalid_tokens_rejected_and_github_public_ok(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    headers = _tenant(client)
+    def fake(method, url, **kw):
+        auth = kw.get("headers", {}).get("Authorization", "")
+        if "bad" in auth:
+            return httpx.Response(401, json={"message": "bad credentials"})
+        return httpx.Response(200, json={"login": "octocat", "rate": {}})
+    monkeypatch.setattr(tc, "_http_request", fake)
+    bad_vercel = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "vercel", "name": "Vercel", "credential": "bad-token"})
+    assert bad_vercel.status_code == 422
+    assert "vercel.com/account/tokens" in bad_vercel.text
+    bad_github = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "github", "name": "GitHub", "credential": "bad-token"})
+    assert bad_github.status_code == 422
+    public_github = client.post("/v1/tool-connections", headers=headers, json={
+        "kind": "github", "name": "GitHub public"})
+    assert public_github.status_code == 201, public_github.text
+    # persistence: connections survive a fresh client/session with same key
+    fresh = TestClient(app)
+    listed = fresh.get("/v1/tool-connections", headers=headers)
+    assert listed.status_code == 200
+    assert [c["kind"] for c in listed.json()["connections"]] == ["github"]

@@ -72,9 +72,10 @@ CATALOG = [
     {
         "kind": "github",
         "name": "GitHub",
-        "description": "Read repositories/issues; creating issues needs approval.",
+        "description": "Read public repositories/issues with no token; add a token for private repos. Creating issues needs approval.",
         "needs_url": False,
-        "needs_credential": True,
+        "needs_credential": False,
+        "credential_hint": "Optional: GitHub personal access token (github.com/settings/tokens) for private repositories.",
     },
     {
         "kind": "vercel",
@@ -82,6 +83,7 @@ CATALOG = [
         "description": "Read projects/deployments; creating deployments needs approval.",
         "needs_url": False,
         "needs_credential": True,
+        "credential_hint": "Vercel API token from vercel.com/account/tokens — validated on connect, stored encrypted.",
     },
     {
         "kind": "http_api",
@@ -437,8 +439,33 @@ def _mcp_session(connection: dict, credential: str | None) -> dict:
     return session
 
 
+def validate_builtin(kind: str, credential: str | None) -> None:
+    """Real credential check so 'connected' is never claimed for a bad token."""
+    if kind == "github":
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "oae-core"}
+        if credential:
+            headers["Authorization"] = f"Bearer {credential}"
+            response = _http_request("GET", "https://api.github.com/user", headers=headers)
+            if response.status_code in (401, 403):
+                raise HTTPException(422, "GitHub token was not accepted. Create a token at github.com/settings/tokens and try again.")
+        else:
+            response = _http_request("GET", "https://api.github.com/rate_limit", headers=headers)
+        if response.status_code >= 400:
+            raise HTTPException(502, f"GitHub returned HTTP {response.status_code} while validating the connection.")
+    elif kind == "vercel":
+        if not credential:
+            raise HTTPException(422, "credential (Vercel API token) is required for this kind.")
+        response = _http_request("GET", "https://api.vercel.com/v2/user",
+                                 headers={"Authorization": f"Bearer {credential}", "User-Agent": "oae-core"})
+        if response.status_code in (401, 403):
+            raise HTTPException(422, "Vercel token was not accepted. Create a token at vercel.com/account/tokens and try again.")
+        if response.status_code >= 400:
+            raise HTTPException(502, f"Vercel returned HTTP {response.status_code} while validating the connection.")
+
+
 def discover_tools(connection: dict, credential: str | None) -> list[dict[str, Any]]:
     if connection["kind"] != "mcp_http":
+        validate_builtin(connection["kind"], credential)
         return [dict(tool) for tool in BUILTIN_TOOLS[connection["kind"]]]
     session = _mcp_session(connection, credential)
     result = _mcp_rpc(connection, credential, "tools/list", {}, session)
@@ -616,6 +643,8 @@ def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depen
         if not body.credential:
             raise HTTPException(422, "credential (Vercel API token) is required for this kind.")
         base_url = "https://api.vercel.com"
+    if body.kind in ("github", "vercel"):
+        validate_builtin(body.kind, body.credential)
     connection_id = str(uuid4())
     encrypted = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
     tools = [dict(tool) for tool in BUILTIN_TOOLS[body.kind]]

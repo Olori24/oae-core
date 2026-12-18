@@ -58,7 +58,8 @@
     const form = $("tool-connect-form");
     if (!form) return;
     const kind = $("tool-kind");
-    const syncUrl = () => { $("tool-url-label").hidden = !["mcp_http", "http_api"].includes(kind.value); };
+    const hints = { github: "No token needed for public repositories. Add a GitHub token (github.com/settings/tokens) for private repos.", vercel: "Paste a Vercel API token from vercel.com/account/tokens — validated on connect, stored encrypted.", mcp_http: "Any Streamable HTTP MCP server; tools are discovered and governed.", http_api: "REST API under a base URL; non-GET requests need approval.", web: "Read-only web fetch and search. No token needed." };
+    const syncUrl = () => { $("tool-url-label").hidden = !["mcp_http", "http_api"].includes(kind.value); const hint = $("tool-hint"); if (hint) hint.textContent = hints[kind.value] || ""; };
     kind.addEventListener("change", syncUrl); syncUrl();
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
