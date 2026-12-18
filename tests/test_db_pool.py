@@ -41,37 +41,62 @@ def test_bootstrap_probe_present_skips_all_ddl():
     from oae.api import db as dbmod
 
     class Cur:
-        def fetchone(self): return (True,)
+        def fetchone(self):
+            return (True,)
+
     class Fake:
-        def __init__(self): self.sql=[]; self.rollbacks=0
-        def execute(self,q,p=()): self.sql.append(q); return Cur()
-        def rollback(self): self.rollbacks+=1
-        def commit(self): pass
-    fake=Fake(); url="postgresql://probe-present-test"
+        def __init__(self):
+            self.sql = []
+            self.rollbacks = 0
+
+        def execute(self, q, p=()):
+            self.sql.append(q)
+            return Cur()
+
+        def rollback(self):
+            self.rollbacks += 1
+
+        def commit(self):
+            pass
+
+    fake = Fake()
+    url = "postgresql://probe-present-test"
     dbmod._POSTGRES_BOOTSTRAPPED_URLS.discard(url)
     dbmod._bootstrap_postgres(fake, url)
-    assert len(fake.sql)==1 and "to_regclass" in fake.sql[0]
+    assert len(fake.sql) == 1 and "to_regclass" in fake.sql[0]
     assert not any("ALTER" in q or "CREATE" in q for q in fake.sql)
     assert url in dbmod._POSTGRES_BOOTSTRAPPED_URLS
     # cached: second call executes nothing
     dbmod._bootstrap_postgres(fake, url)
-    assert len(fake.sql)==1
+    assert len(fake.sql) == 1
 
 
 def test_bootstrap_probe_absent_runs_ddl_under_advisory_lock():
     from oae.api import db as dbmod
 
     class Cur:
-        def __init__(self,v): self.v=v
-        def fetchone(self): return (self.v,)
+        def __init__(self, v):
+            self.v = v
+
+        def fetchone(self):
+            return (self.v,)
+
     class Fake:
-        def __init__(self): self.sql=[]
-        def execute(self,q,p=()):
+        def __init__(self):
+            self.sql = []
+
+        def execute(self, q, p=()):
             self.sql.append(q)
             return Cur(False) if "to_regclass" in q else Cur(True)
-        def rollback(self): pass
-        def commit(self): pass
-    fake=Fake(); url="postgresql://probe-absent-test"
+
+        def rollback(self):
+            pass
+
+        def commit(self):
+            pass
+
+    fake = Fake()
+    url = "postgresql://probe-absent-test"
     dbmod._POSTGRES_BOOTSTRAPPED_URLS.discard(url)
     dbmod._bootstrap_postgres(fake, url)
     assert any("pg_advisory_xact_lock" in q for q in fake.sql)
