@@ -7,6 +7,7 @@ Authenticated:
   GET    /v1/oauth/clients          list clients granted to this tenant
   DELETE /v1/oauth/clients/{id}     revoke all tokens for that client+tenant
 """
+
 from __future__ import annotations
 
 import os
@@ -44,13 +45,16 @@ h1{{font-size:2rem}}a{{color:#0b6b4f}}footer{{margin-top:48px;font-size:.9rem;op
 @router.get("/logo.svg", include_in_schema=False)
 @router.get("/icon.svg", include_in_schema=False)
 def logo() -> Response:
-    return Response(_LOGO, media_type="image/svg+xml",
-                    headers={"Cache-Control": "public, max-age=86400"})
+    return Response(
+        _LOGO, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"}
+    )
 
 
 @router.get("/privacy", include_in_schema=False)
 def privacy() -> HTMLResponse:
-    return _page("Privacy Policy", f"""
+    return _page(
+        "Privacy Policy",
+        f"""
 <p>Effective {EFFECTIVE}. Operator: NSOS Technology, Nigeria.
 Privacy contact: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
 <h2>What we process</h2><p>Workspace/tenant name; repository metadata you register
@@ -78,12 +82,15 @@ tenant-scoped queries, least-privilege roles/scopes, separate-principal approval
 for build execution and write tools, SSRF guards, rate limits, audit events.</p>
 <h2>Your choices</h2><p>Use least-privilege keys per client, keep approver keys
 separate, revoke unused clients/keys, and never submit secrets or personal data
-in mission payloads. Questions: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>""")
+in mission payloads. Questions: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>""",
+    )
 
 
 @router.get("/terms", include_in_schema=False)
 def terms() -> HTMLResponse:
-    return _page("Terms of Service", f"""
+    return _page(
+        "Terms of Service",
+        f"""
 <p>Effective {EFFECTIVE}. OAE is provided by NSOS Technology, Nigeria.
 Contact: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
 <h2>Service</h2><p>OAE is a governed engineering control plane: missions,
@@ -104,12 +111,15 @@ warranty of uninterrupted availability. To the extent permitted by law, NSOS
 Technology is not liable for indirect or consequential loss. Nothing limits
 liability that cannot be limited by law.</p>
 <h2>Termination</h2><p>You may stop using OAE and request workspace deletion at
-any time. We may suspend workspaces that abuse the service or violate these terms.</p>""")
+any time. We may suspend workspaces that abuse the service or violate these terms.</p>""",
+    )
 
 
 @router.get("/support", include_in_schema=False)
 def support() -> HTMLResponse:
-    return _page("Support", f"""
+    return _page(
+        "Support",
+        f"""
 <div class="card"><p>Email <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>
 — we aim to respond within 2 business days. Security reports: same address,
 subject “OAE security”.</p></div>
@@ -117,12 +127,15 @@ subject “OAE security”.</p></div>
 <code>https://oae.nsos.top/mcp</code>, approve on the OAE consent screen with
 your workspace key. Tools appear in chat after connection.</p>
 <h2>Revoke access</h2><p>In OAE: Advanced → Connected clients → Revoke.
-Revocation is immediate for that client.</p>""")
+Revocation is immediate for that client.</p>""",
+    )
 
 
 @router.get("/documentation", include_in_schema=False)
 def documentation() -> HTMLResponse:
-    return _page("Documentation", """
+    return _page(
+        "Documentation",
+        """
 <p>OAE — Open Autonomous Engineer. Governed engineering missions for AI-assisted
 teams: analyze, review, verify and build with human approval gates and evidence.</p>
 <h2>MCP endpoint</h2><p><code>https://oae.nsos.top/mcp</code> (Streamable HTTP,
@@ -133,7 +146,8 @@ missions/connected-tool calls · <code>oae:approve</code> authorization decision
 Scopes are capped by workspace key role (viewer/operator/approver/owner).</p>
 <h2>Safety model</h2><p>Self-approval is rejected; build missions and connected
 write tools require a different approver. No shell/filesystem/arbitrary-HTTP tools.</p>
-<p>API reference: <a href="/docs">/docs</a> · <a href="/support">Support</a></p>""")
+<p>API reference: <a href="/docs">/docs</a> · <a href="/support">Support</a></p>""",
+    )
 
 
 @router.get("/.well-known/openai-apps-challenge", include_in_schema=False)
@@ -161,11 +175,19 @@ def list_connected_clients(
             "GROUP BY c.id,c.client_name,t.scope ORDER BY first_granted",
             (principal.tenant_id, now),
         ).fetchall()
-    return {"clients": [
-        {"client_id": r[0], "client_name": r[1], "scope": r[2],
-         "active_tokens": r[3], "first_granted": r[4], "latest_expiry": r[5]}
-        for r in rows
-    ]}
+    return {
+        "clients": [
+            {
+                "client_id": r[0],
+                "client_name": r[1],
+                "scope": r[2],
+                "active_tokens": r[3],
+                "first_granted": r[4],
+                "latest_expiry": r[5],
+            }
+            for r in rows
+        ]
+    }
 
 
 @router.delete("/v1/oauth/clients/{client_id}")
