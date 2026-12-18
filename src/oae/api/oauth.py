@@ -35,14 +35,17 @@ by hash before a tenant is known, and tenant binding is enforced in code.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import html
 import json
+import logging
 import re
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode, urlparse
@@ -58,6 +61,11 @@ from oae.api.db import db
 from oae.api.rate_limits import RateLimitExceeded, rate_limiter
 
 router = APIRouter(tags=["oauth"])
+logger = logging.getLogger("oae.oauth")
+# Hard ceiling for OAuth DB work: never a silent hang. The threadpool
+# thread may finish in background, but the client always gets an answer.
+_OAUTH_DEADLINE_SECONDS = 25.0
+_DB_TIMEOUT_MS = 10000
 
 SCOPES = ("oae:read", "oae:write", "oae:approve")
 ROLE_SCOPES: dict[str, frozenset[str]] = {
@@ -145,7 +153,7 @@ def ensure_oauth_tables() -> None:
     with _ENSURE_LOCK:
         if key in _ENSURED:
             return
-        with db() as conn:
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
             if backend == "postgres":
                 exists = conn.execute(
                     "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() "
@@ -166,7 +174,7 @@ def ensure_oauth_tables() -> None:
 def _audit(tenant_id, client_id, event_type, principal_id, detail: dict) -> None:
     try:
         ensure_oauth_tables()
-        with db() as conn:
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
             conn.execute(
                 "INSERT INTO oauth_events(id,tenant_id,client_id,event_type,principal_id,detail,created_at) "
                 "VALUES(?,?,?,?,?,?,?)",
@@ -177,10 +185,10 @@ def _audit(tenant_id, client_id, event_type, principal_id, detail: dict) -> None
         pass
 
 
-def _rate_limit(request: Request, scope: str, limit: int) -> JSONResponse | None:
+def _rate_limit(request: Request, scope: str, limit: int, conn=None) -> JSONResponse | None:
     subject = request.client.host if request.client else "unknown"
     try:
-        rate_limiter.enforce(scope=scope, subject=subject, limit=limit)
+        rate_limiter.enforce(scope=scope, subject=subject, limit=limit, conn=conn)
     except RateLimitExceeded:
         return JSONResponse(
             status_code=429,
@@ -203,16 +211,23 @@ def _error(status: int, error: str, description: str) -> JSONResponse:
 # Clients
 # --------------------------------------------------------------------------
 
-def _load_client(client_id: str) -> dict[str, Any] | None:
+def _load_client(client_id: str, conn=None) -> dict[str, Any] | None:
     if not client_id or len(client_id) > 128:
         return None
-    ensure_oauth_tables()
-    with db() as conn:
+    if conn is not None:
         row = conn.execute(
             "SELECT id,secret_hash,client_name,redirect_uris,grant_types,"
             "token_endpoint_auth_method,scope,created_at FROM oauth_clients WHERE id=?",
             (client_id,),
         ).fetchone()
+    else:
+        ensure_oauth_tables()
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as owned:
+            row = owned.execute(
+                "SELECT id,secret_hash,client_name,redirect_uris,grant_types,"
+                "token_endpoint_auth_method,scope,created_at FROM oauth_clients WHERE id=?",
+                (client_id,),
+            ).fetchone()
     if not row:
         return None
     return {
@@ -254,7 +269,14 @@ async def register_client(request: Request) -> JSONResponse:
         body = await request.json()
     except Exception:
         return _error(400, "invalid_client_metadata", "Request body must be JSON.")
-    return await run_in_threadpool(_register_client_sync, request, body)
+    try:
+        return await asyncio.wait_for(
+            run_in_threadpool(_register_client_sync, request, body),
+            timeout=_OAUTH_DEADLINE_SECONDS)
+    except TimeoutError:
+        logger.error("oauth_register_deadline_exceeded")
+        return _error(503, "temporarily_unavailable",
+                      "OAE took too long to answer. Retry shortly.")
 
 
 def _register_client_sync(request: Request, body: Any) -> JSONResponse:
@@ -300,7 +322,7 @@ def _register_client_sync(request: Request, body: Any) -> JSONResponse:
         secret = "oae_cs_" + secrets.token_urlsafe(32)
         secret_hash = hash_key(secret)
     ensure_oauth_tables()
-    with db() as conn:
+    with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
         conn.execute(
             "INSERT INTO oauth_clients(id,secret_hash,client_name,redirect_uris,grant_types,"
             "token_endpoint_auth_method,scope,created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -358,11 +380,11 @@ def _authenticate_client(request: Request, form: dict[str, str]) -> dict[str, An
 # Authorization endpoint + consent screen
 # --------------------------------------------------------------------------
 
-def _validate_authorize_params(params: dict[str, str], issuer: str):
+def _validate_authorize_params(params: dict[str, str], issuer: str, conn=None):
     """Return (client, scopes, error_response). Errors that cannot safely
     redirect (unknown client / unregistered redirect_uri) render a page;
     the rest redirect back with error + state per RFC 6749 §4.1.2.1."""
-    client = _load_client(params.get("client_id", ""))
+    client = _load_client(params.get("client_id", ""), conn=conn)
     if client is None:
         return None, [], _consent_page(
             title="Unknown client",
@@ -510,78 +532,122 @@ def authorize(request: Request):
 @router.post("/oauth/authorize", include_in_schema=False)
 async def authorize_decision(request: Request):
     form = {key: str(value) for key, value in (await request.form()).items()}
-    return await run_in_threadpool(_authorize_decision_sync, request, form)
+    try:
+        return await asyncio.wait_for(
+            run_in_threadpool(_authorize_decision_sync, request, form),
+            timeout=_OAUTH_DEADLINE_SECONDS,
+        )
+    except TimeoutError:
+        logger.error("oauth_consent_deadline_exceeded")
+        return _consent_page(
+            title="Connection timed out",
+            error="OAE took too long to answer. Nothing was shared — "
+                  "please try Connect again.",
+        )
 
 
 def _authorize_decision_sync(request: Request, form: dict[str, str]):
-    limited = _rate_limit(request, "oauth-authorize", 60)
-    if limited:
-        return limited
-    params = {name: form.get(name, "") for name in
-              ("client_id", "redirect_uri", "response_type", "scope", "state",
-               "code_challenge", "code_challenge_method", "resource")}
-    client, scopes, error = _validate_authorize_params(params, issuer_url(request))
-    if error is not None:
-        return error
-    redirect_uri = params["redirect_uri"]
-    separator = "&" if "?" in redirect_uri else "?"
-
-    def redirect_with(query: dict[str, str]) -> RedirectResponse:
-        if params["state"]:
-            query["state"] = params["state"]
-        return RedirectResponse(url=f"{redirect_uri}{separator}{urlencode(query)}",
-                                status_code=302)
-
-    if form.get("decision") != "approve":
-        _audit(None, client["id"], "authorization_denied", None, {"scope": " ".join(scopes)})
-        return redirect_with({"error": "access_denied",
-                              "error_description": "The user declined the connection."})
+    started = time.monotonic()
+    stage = "ensure_tables"
     try:
-        principal = require_principal(f"Bearer {form.get('api_key', '').strip()}")
-    except HTTPException:
-        return _consent_page(
-            title=f"Connect {client['client_name']} to OAE?",
-            client=client, scopes=scopes, params=params,
-            error="That API key was not recognised. Check it and try again — nothing was shared.",
-        )
-    if principal.scopes is not None:
-        return _consent_page(
-            title=f"Connect {client['client_name']} to OAE?",
-            client=client, scopes=scopes, params=params,
-            error="Use a workspace API key here, not an OAuth token.",
-        )
-    allowed = ROLE_SCOPES.get(principal.role, frozenset())
-    if not set(scopes) <= allowed:
-        return _consent_page(
-            title=f"Connect {client['client_name']} to OAE?",
-            client=client, scopes=scopes, params=params,
-            error=f"Your {principal.role} key cannot grant "
-                  f"{' '.join(sorted(set(scopes) - allowed))}. Use a key with a higher role, "
-                  "or reconnect asking for less access.",
-        )
-    code = "oae_code_" + secrets.token_urlsafe(32)
-    ensure_oauth_tables()
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO oauth_authorization_codes(code_hash,client_id,tenant_id,principal_id,"
-            "role,redirect_uri,code_challenge,scope,resource,expires_at,used_at,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)",
-            (hash_key(code), client["id"], principal.tenant_id, principal.principal_id,
-             principal.role, redirect_uri, params["code_challenge"], " ".join(scopes),
-             params["resource"] or None,
-             _iso(_now() + timedelta(seconds=CODE_TTL_SECONDS)), _iso(_now())),
-        )
-        # Audit in the same transaction: one less connection round-trip on
-        # the consent path, and the grant is never recorded without its code.
-        conn.execute(
-            "INSERT INTO oauth_events(id,tenant_id,client_id,event_type,principal_id,detail,created_at) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (str(uuid4()), principal.tenant_id, client["id"], "authorization_granted",
-             principal.principal_id,
-             json.dumps({"scope": " ".join(scopes), "role": principal.role})[:2000],
-             _iso(_now())),
-        )
-    return redirect_with({"code": code})
+        ensure_oauth_tables()
+        params = {name: form.get(name, "") for name in
+                  ("client_id", "redirect_uri", "response_type", "scope", "state",
+                   "code_challenge", "code_challenge_method", "resource")}
+        # ONE pooled checkout / transaction for the whole decision:
+        # rate-limit + client load + key auth + code + audit. The old
+        # path made ~5 sequential checkouts (each with pool check +
+        # commit round-trips through the transaction pooler, ~0.5s
+        # apiece live); under retry storms threadpool threads queued
+        # on the 10-connection pool and consent appeared to hang.
+        stage = "db_transaction"
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
+            limited = _rate_limit(request, "oauth-authorize", 60, conn=conn)
+            if limited:
+                return limited
+            client, scopes, error = _validate_authorize_params(
+                params, issuer_url(request), conn=conn)
+            if error is not None:
+                return error
+            redirect_uri = params["redirect_uri"]
+            separator = "&" if "?" in redirect_uri else "?"
+
+            def redirect_with(query: dict[str, str]) -> RedirectResponse:
+                if params["state"]:
+                    query["state"] = params["state"]
+                return RedirectResponse(
+                    url=f"{redirect_uri}{separator}{urlencode(query)}",
+                    status_code=302)
+
+            if form.get("decision") != "approve":
+                conn.execute(
+                    "INSERT INTO oauth_events(id,tenant_id,client_id,event_type,"
+                    "principal_id,detail,created_at) VALUES(?,?,?,?,?,?,?)",
+                    (str(uuid4()), None, client["id"], "authorization_denied",
+                     None, json.dumps({"scope": " ".join(scopes)})[:2000],
+                     _iso(_now())),
+                )
+                return redirect_with(
+                    {"error": "access_denied",
+                     "error_description": "The user declined the connection."})
+            stage = "authenticate_key"
+            try:
+                principal = require_principal(
+                    f"Bearer {form.get('api_key', '').strip()}", _conn=conn)
+            except HTTPException:
+                return _consent_page(
+                    title=f"Connect {client['client_name']} to OAE?",
+                    client=client, scopes=scopes, params=params,
+                    error="That API key was not recognised. Check it and "
+                          "try again — nothing was shared.",
+                )
+            if principal.scopes is not None:
+                return _consent_page(
+                    title=f"Connect {client['client_name']} to OAE?",
+                    client=client, scopes=scopes, params=params,
+                    error="Use a workspace API key here, not an OAuth token.",
+                )
+            allowed = ROLE_SCOPES.get(principal.role, frozenset())
+            if not set(scopes) <= allowed:
+                return _consent_page(
+                    title=f"Connect {client['client_name']} to OAE?",
+                    client=client, scopes=scopes, params=params,
+                    error=f"Your {principal.role} key cannot grant "
+                          f"{' '.join(sorted(set(scopes) - allowed))}. Use a "
+                          "key with a higher role, or reconnect asking for "
+                          "less access.",
+                )
+            stage = "issue_code"
+            code = "oae_code_" + secrets.token_urlsafe(32)
+            conn.execute(
+                "INSERT INTO oauth_authorization_codes(code_hash,client_id,"
+                "tenant_id,principal_id,role,redirect_uri,code_challenge,"
+                "scope,resource,expires_at,used_at,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                (hash_key(code), client["id"], principal.tenant_id,
+                 principal.principal_id, principal.role, redirect_uri,
+                 params["code_challenge"], " ".join(scopes),
+                 params["resource"] or None,
+                 _iso(_now() + timedelta(seconds=CODE_TTL_SECONDS)),
+                 _iso(_now())),
+            )
+            conn.execute(
+                "INSERT INTO oauth_events(id,tenant_id,client_id,event_type,"
+                "principal_id,detail,created_at) VALUES(?,?,?,?,?,?,?)",
+                (str(uuid4()), principal.tenant_id, client["id"],
+                 "authorization_granted", principal.principal_id,
+                 json.dumps({"scope": " ".join(scopes),
+                             "role": principal.role})[:2000], _iso(_now())),
+            )
+            result = redirect_with({"code": code})
+        logger.info("oauth_consent_ok duration_ms=%d",
+                    int((time.monotonic() - started) * 1000))
+        return result
+    except Exception:
+        logger.exception(
+            "oauth_consent_failed stage=%s duration_ms=%d", stage,
+            int((time.monotonic() - started) * 1000))
+        raise
 
 
 # --------------------------------------------------------------------------
@@ -596,7 +662,7 @@ def _issue_tokens(*, client_id: str, tenant_id: str, principal_id: str, role: st
     family = family_id or str(uuid4())
     now = _now()
     ensure_oauth_tables()
-    with db() as conn:
+    with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
         conn.execute(
             "INSERT INTO oauth_tokens(id,token_hash,kind,client_id,tenant_id,principal_id,role,"
             "scope,resource,family_id,expires_at,revoked_at,created_at) "
@@ -629,7 +695,7 @@ def _load_token(raw: str) -> dict[str, Any] | None:
     if not raw or len(raw) > 256:
         return None
     ensure_oauth_tables()
-    with db() as conn:
+    with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
         row = conn.execute(
             "SELECT id,kind,client_id,tenant_id,principal_id,role,scope,resource,family_id,"
             "expires_at,revoked_at FROM oauth_tokens WHERE token_hash=?",
@@ -664,7 +730,7 @@ def authenticate_oauth_token(raw: str) -> TenantPrincipal | None:
 
 
 def _revoke_family(family_id: str) -> None:
-    with db() as conn:
+    with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
         conn.execute(
             "UPDATE oauth_tokens SET revoked_at=? WHERE family_id=? AND revoked_at IS NULL",
             (_iso(_now()), family_id),
@@ -685,7 +751,14 @@ async def _form(request: Request) -> dict[str, str]:
 @router.post("/oauth/token", summary="Token endpoint (code exchange + refresh rotation)")
 async def token_endpoint(request: Request) -> JSONResponse:
     form = await _form(request)
-    return await run_in_threadpool(_token_endpoint_sync, request, form)
+    try:
+        return await asyncio.wait_for(
+            run_in_threadpool(_token_endpoint_sync, request, form),
+            timeout=_OAUTH_DEADLINE_SECONDS)
+    except TimeoutError:
+        logger.error("oauth_token_endpoint_deadline_exceeded")
+        return _error(503, "temporarily_unavailable",
+                      "OAE took too long to answer. Retry shortly.")
 
 
 def _token_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse:
@@ -703,7 +776,7 @@ def _token_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse
         if not code or not (43 <= len(verifier) <= 128):
             return _error(400, "invalid_request", "code and a valid code_verifier are required.")
         ensure_oauth_tables()
-        with db() as conn:
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
             row = conn.execute(
                 "SELECT client_id,tenant_id,principal_id,role,redirect_uri,code_challenge,"
                 "scope,resource,expires_at,used_at FROM oauth_authorization_codes "
@@ -725,7 +798,7 @@ def _token_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse
             return _error(400, "invalid_grant", "PKCE verification failed.")
         if used_at or _parse_iso(expires_at) <= _now():
             return _error(400, "invalid_grant", "Authorization code expired or already used.")
-        with db() as conn:
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
             claimed = conn.execute(
                 "UPDATE oauth_authorization_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL",
                 (_iso(_now()), hash_key(code)),
@@ -759,7 +832,7 @@ def _token_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse
         if requested is None or not set(requested) <= set(token["scope"].split()):
             return _error(400, "invalid_scope", "Requested scope exceeds the original grant.")
         scope = " ".join(requested) if requested else token["scope"]
-        with db() as conn:
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
             claimed = conn.execute(
                 "UPDATE oauth_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                 (_iso(_now()), token["id"]),
@@ -783,7 +856,14 @@ def _token_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse
 @router.post("/oauth/revoke", summary="Token revocation (RFC 7009)")
 async def revoke_endpoint(request: Request) -> JSONResponse:
     form = await _form(request)
-    return await run_in_threadpool(_revoke_endpoint_sync, request, form)
+    try:
+        return await asyncio.wait_for(
+            run_in_threadpool(_revoke_endpoint_sync, request, form),
+            timeout=_OAUTH_DEADLINE_SECONDS)
+    except TimeoutError:
+        logger.error("oauth_revoke_endpoint_deadline_exceeded")
+        return _error(503, "temporarily_unavailable",
+                      "OAE took too long to answer. Retry shortly.")
 
 
 def _revoke_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse:
@@ -798,7 +878,7 @@ def _revoke_endpoint_sync(request: Request, form: dict[str, str]) -> JSONRespons
         if token["kind"] == "refresh":
             _revoke_family(token["family_id"])
         else:
-            with db() as conn:
+            with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
                 conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
                              (_iso(_now()), token["id"]))
         _audit(token["tenant_id"], client["id"], "token_revoked",
@@ -810,7 +890,14 @@ def _revoke_endpoint_sync(request: Request, form: dict[str, str]) -> JSONRespons
 @router.post("/oauth/introspect", summary="Token introspection (RFC 7662)")
 async def introspect_endpoint(request: Request) -> JSONResponse:
     form = await _form(request)
-    return await run_in_threadpool(_introspect_endpoint_sync, request, form)
+    try:
+        return await asyncio.wait_for(
+            run_in_threadpool(_introspect_endpoint_sync, request, form),
+            timeout=_OAUTH_DEADLINE_SECONDS)
+    except TimeoutError:
+        logger.error("oauth_introspect_endpoint_deadline_exceeded")
+        return _error(503, "temporarily_unavailable",
+                      "OAE took too long to answer. Retry shortly.")
 
 
 def _introspect_endpoint_sync(request: Request, form: dict[str, str]) -> JSONResponse:

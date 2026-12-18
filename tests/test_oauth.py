@@ -398,3 +398,51 @@ def test_consent_page_has_single_submit_guard():
     assert 'id="consent-form"' in page.text
     assert "Connecting…" in page.text
     assert "script-src 'unsafe-inline'" in page.headers["content-security-policy"]
+
+
+def test_consent_uses_single_db_checkout(monkeypatch):
+    """Regression: consent made ~5 sequential pool checkouts (rate-limit,
+    client, auth, code, audit); through the transaction pooler each cost
+    ~0.5s and retry storms queued threadpool threads on the pool --
+    the silent Connect hang. One checkout/transaction now."""
+    from oae.api import oauth
+
+    client = TestClient(app)
+    _, api_key = make_key()
+    registered = register(client)
+    _, challenge = pkce()
+    params = authorize_params(registered["client_id"], challenge)
+    oauth.ensure_oauth_tables()
+    calls = []
+    real_db = oauth.db
+
+    def counting_db(*args, **kwargs):
+        calls.append(kwargs)
+        return real_db(*args, **kwargs)
+
+    monkeypatch.setattr(oauth, "db", counting_db)
+    response = consent(client, params, api_key)
+    assert response.status_code == 302, response.text
+    assert len(calls) == 1, calls
+    assert calls[0].get("statement_timeout_ms")
+
+
+def test_consent_deadline_never_silent_hang(monkeypatch):
+    """A stuck DB thread must still produce a visible answer."""
+    import time as time_module
+
+    from oae.api import oauth
+
+    client = TestClient(app)
+    _, api_key = make_key()
+    registered = register(client)
+    _, challenge = pkce()
+    params = authorize_params(registered["client_id"], challenge)
+    monkeypatch.setattr(oauth, "_OAUTH_DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(
+        oauth, "_authorize_decision_sync",
+        lambda request, form: time_module.sleep(2))
+    started = time_module.monotonic()
+    response = consent(client, params, api_key)
+    assert time_module.monotonic() - started < 1.5
+    assert "timed out" in response.text
