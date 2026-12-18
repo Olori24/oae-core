@@ -339,10 +339,21 @@ def _get_pool(database_url: str):
             check=ConnectionPool.check_connection,
             timeout=10.0,
             max_lifetime=300.0,
-            max_idle=60.0,
+            max_idle=30.0,
             reconnect_timeout=15.0,
             kwargs={
                 "connect_timeout": 5,
+                # Client-side TCP keepalives + user timeout: a half-open
+                # pooled socket (serverless freeze / pooler idle drop)
+                # otherwise blocks the pool check / first query until the
+                # OS TCP timeout (minutes) -- the silent consent hang.
+                # These are libpq client parameters, not startup options,
+                # so a transaction-mode pooler accepts them.
+                "keepalives": 1,
+                "keepalives_idle": 15,
+                "keepalives_interval": 5,
+                "keepalives_count": 3,
+                "tcp_user_timeout": 10000,
                 # Transaction-mode pooler (PgBouncer/Enzonic): server-side
                 # prepared statements break across pooled backends
                 # (DuplicatePreparedStatement / InvalidSqlStatementName
@@ -354,7 +365,7 @@ def _get_pool(database_url: str):
         return pool
 
 
-def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
+def _connect(tenant_id: str | None = None, statement_timeout_ms: int | None = None) -> _ConnectionAdapter:
     worker_context = _WORKER_DATABASE_CONTEXT.get()
     database_url = (
         settings.resolved_worker_database_url
@@ -383,8 +394,18 @@ def _connect(tenant_id: str | None = None) -> _ConnectionAdapter:
         try:
             if not worker_context:
                 _bootstrap_postgres(adapter, database_url)
-            if tenant_id:
-                adapter.execute("SELECT set_config('oae.tenant_id', ?, true)", (tenant_id,))
+            if tenant_id or statement_timeout_ms:
+                # One round-trip: tenant GUC + bounded statement/lock waits
+                # for this transaction only (SET LOCAL semantics via
+                # set_config(..., true)); startup `options` is rejected by
+                # transaction-mode poolers, so never use it.
+                adapter.execute(
+                    "SELECT set_config('oae.tenant_id', ?, true),"
+                    " set_config('statement_timeout', ?, true),"
+                    " set_config('lock_timeout', ?, true)",
+                    (tenant_id or "", str(statement_timeout_ms or 0),
+                     str(min(statement_timeout_ms or 0, 5000))),
+                )
         except Exception:
             # Never leak a pooled connection on bootstrap/configure failure:
             # leaked connections exhaust the pool and every later request
@@ -499,8 +520,8 @@ def _bootstrap_postgres(adapter: _ConnectionAdapter, database_url: str) -> None:
 
 
 @contextmanager
-def db(tenant_id: str | None = None):
-    conn = _connect(tenant_id)
+def db(tenant_id: str | None = None, *, statement_timeout_ms: int | None = None):
+    conn = _connect(tenant_id, statement_timeout_ms=statement_timeout_ms)
     try:
         yield conn
         conn.commit()

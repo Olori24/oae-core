@@ -26,7 +26,7 @@ class DatabaseRateLimiter:
             self._last_cleanup = now
             return True
 
-    def enforce(self, *, scope: str, subject: str, limit: int, window_seconds: int = 60) -> None:
+    def enforce(self, *, scope: str, subject: str, limit: int, window_seconds: int = 60, conn=None) -> None:
         if limit <= 0:
             return
         if window_seconds < 1:
@@ -34,24 +34,30 @@ class DatabaseRateLimiter:
         now = int(time.time())
         window_start = now - (now % window_seconds)
         cleanup = self._cleanup_due(float(now))
-        with db() as conn:
-            row = conn.execute(
-                """
-                INSERT INTO rate_limit_buckets(scope,subject,window_start,hit_count)
-                VALUES(?,?,?,1)
-                ON CONFLICT(scope,subject,window_start)
-                DO UPDATE SET hit_count=rate_limit_buckets.hit_count+1
-                RETURNING hit_count
-                """,
-                (scope, subject, window_start),
-            ).fetchone()
-            if row and int(row[0]) > limit:
-                raise RateLimitExceeded("Control-plane rate limit exceeded. Retry after the current window.")
-            if cleanup:
-                conn.execute(
-                    "DELETE FROM rate_limit_buckets WHERE window_start < ?",
-                    (window_start - (window_seconds * 2),),
-                )
+        if conn is not None:
+            self._enforce_on(conn, scope, subject, limit, window_start, window_seconds, cleanup)
+            return
+        with db(statement_timeout_ms=10000) as owned:
+            self._enforce_on(owned, scope, subject, limit, window_start, window_seconds, cleanup)
+
+    def _enforce_on(self, conn, scope, subject, limit, window_start, window_seconds, cleanup) -> None:
+        row = conn.execute(
+            """
+            INSERT INTO rate_limit_buckets(scope,subject,window_start,hit_count)
+            VALUES(?,?,?,1)
+            ON CONFLICT(scope,subject,window_start)
+            DO UPDATE SET hit_count=rate_limit_buckets.hit_count+1
+            RETURNING hit_count
+            """,
+            (scope, subject, window_start),
+        ).fetchone()
+        if row and int(row[0]) > limit:
+            raise RateLimitExceeded("Control-plane rate limit exceeded. Retry after the current window.")
+        if cleanup:
+            conn.execute(
+                "DELETE FROM rate_limit_buckets WHERE window_start < ?",
+                (window_start - (window_seconds * 2),),
+            )
 
 
 # Backward-compatible name for existing callers/tests; implementation is shared DB-backed.

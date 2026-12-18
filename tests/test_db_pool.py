@@ -24,9 +24,14 @@ def test_pool_checks_stale_connections_and_bounds_waits(monkeypatch):
     # must fail fast / reconnect instead of hanging until FUNCTION_ERROR.
     assert captured["check"] is FakePool.check_connection
     assert captured["timeout"] <= 10
-    assert captured["max_idle"] <= 60
+    assert captured["max_idle"] <= 30
     assert captured["kwargs"]["connect_timeout"] <= 5
     # Transaction-mode pooler: prepared statements must be disabled or
     # auth queries crash with DuplicatePreparedStatement _pg3_0.
     assert captured["kwargs"]["prepare_threshold"] is None
     db_module._POOLS.pop("postgresql://probe", None)
+
+    # Half-open sockets must be detected client-side, bounded.
+    assert captured["kwargs"]["keepalives"] == 1
+    assert captured["kwargs"]["tcp_user_timeout"] <= 10000
+    assert "options" not in captured["kwargs"]  # pooler rejects startup options

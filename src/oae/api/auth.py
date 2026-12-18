@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import HTTPException, Security, status
+from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from oae.api.config import settings
@@ -170,8 +170,30 @@ def revoke_principal_api_key(*, tenant_id: str, key_id: str) -> bool:
 _bearer_scheme = HTTPBearer(auto_error=False, description="OAE tenant API key")
 
 
+def _lookup_api_key(conn, prefix: str):
+    rows = conn.execute(
+        """
+        SELECT id,tenant_id,key_hash,COALESCE(principal_id,id),COALESCE(principal_role,'owner')
+        FROM api_keys WHERE revoked_at IS NULL AND key_prefix=?
+        """,
+        (prefix,),
+    ).fetchall()
+    legacy_rows = False
+    if not rows:
+        # Existing keys created before prefix indexing remain valid.
+        legacy_rows = True
+        rows = conn.execute(
+            """
+            SELECT id,tenant_id,key_hash,COALESCE(principal_id,id),COALESCE(principal_role,'owner')
+            FROM api_keys WHERE revoked_at IS NULL AND key_prefix IS NULL
+            """
+        ).fetchall()
+    return rows, legacy_rows
+
+
 def require_principal(
     credentials: HTTPAuthorizationCredentials | str | None = Security(_bearer_scheme),
+    _conn=Depends(lambda: None),
 ) -> TenantPrincipal:
     if isinstance(credentials, HTTPAuthorizationCredentials):
         authorization = (
@@ -202,25 +224,13 @@ def require_principal(
         return principal
 
     prefix = raw[:_KEY_PREFIX_LENGTH]
-    with db() as conn:
-        rows = conn.execute(
-            """
-            SELECT id,tenant_id,key_hash,COALESCE(principal_id,id),COALESCE(principal_role,'owner')
-            FROM api_keys WHERE revoked_at IS NULL AND key_prefix=?
-            """,
-            (prefix,),
-        ).fetchall()
-        # Existing keys created before prefix indexing remain valid during migration.
-        legacy_rows = False
-        if not rows:
-            legacy_rows = True
-            rows = conn.execute(
-                """
-                SELECT id,tenant_id,key_hash,COALESCE(principal_id,id),COALESCE(principal_role,'owner')
-                FROM api_keys WHERE revoked_at IS NULL AND key_prefix IS NULL
-                """
-            ).fetchall()
-
+    if not hasattr(_conn, 'execute'):  # Depends default on direct calls
+        _conn = None
+    if _conn is not None:
+        rows, legacy_rows = _lookup_api_key(_conn, prefix)
+    else:
+        with db(statement_timeout_ms=10000) as owned:
+            rows, legacy_rows = _lookup_api_key(owned, prefix)
     for row in rows:
         if _verify_hash(raw, str(row[2])):
             role = str(row[4])
@@ -230,11 +240,15 @@ def require_principal(
                 # Transparent migration: self-heal the prefix index and
                 # rehash legacy PBKDF2/bare-HMAC keys to HMAC-SHA256 so
                 # later requests avoid per-request PBKDF2 CPU.
-                with db() as conn:
-                    conn.execute(
-                        "UPDATE api_keys SET key_prefix=?, key_hash=? WHERE id=?",
-                        (prefix, hash_key(raw), str(row[0])),
-                    )
+                update = (
+                    "UPDATE api_keys SET key_prefix=?, key_hash=? WHERE id=?"
+                )
+                params = (prefix, hash_key(raw), str(row[0]))
+                if _conn is not None:
+                    _conn.execute(update, params)
+                else:
+                    with db(statement_timeout_ms=10000) as owned:
+                        owned.execute(update, params)
             return TenantPrincipal(
                 key_id=str(row[0]),
                 tenant_id=str(row[1]),
