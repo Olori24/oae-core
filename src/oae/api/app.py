@@ -96,12 +96,14 @@ async def security_headers(request: Request, call_next):
             "form-action 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
         )
     elif request.url.path == "/oauth/authorize":
-        # Consent screen: self-contained page, inline styles only, form
-        # posts back to this origin; never frameable (clickjacking).
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-            "form-action 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
-        )
+        # Consent handler sets its own CSP: form-action must include the
+        # registered client's redirect origin or browsers silently block
+        # the POST 302 back to Claude/ChatGPT. Only fill in if absent.
+        if "content-security-policy" not in response.headers:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+                "form-action 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+            )
     elif request.url.path in {"/docs", "/redoc"}:
         # FastAPI's Swagger/ReDoc pages load their UI bundle from jsDelivr and include
         # a small inline bootstrap script. Keep this exception scoped to documentation.

@@ -446,3 +446,21 @@ def test_consent_deadline_never_silent_hang(monkeypatch):
     response = consent(client, params, api_key)
     assert time_module.monotonic() - started < 1.5
     assert "timed out" in response.text
+
+
+def test_consent_csp_allows_registered_redirect_origin():
+    """Regression: form-action 'self' made browsers silently block the
+    consent POST 302 back to Claude (stuck Connecting..., server ok)."""
+    client = TestClient(app)
+    _, api_key = make_key()
+    registered = register(client)
+    _, challenge = pkce()
+    params = authorize_params(registered["client_id"], challenge)
+    page = client.get("/oauth/authorize", params=params)
+    csp = page.headers["content-security-policy"]
+    assert "form-action 'self' https://claude.ai" in csp, csp
+    response = consent(client, params, api_key)
+    assert response.status_code == 302
+    assert response.headers["location"].startswith(REDIRECT)
+    assert "form-action 'self' https://claude.ai" in \
+        response.headers["content-security-policy"]
