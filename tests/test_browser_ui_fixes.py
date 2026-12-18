@@ -131,3 +131,16 @@ def test_preview_is_working_app_not_brief_render():
                    "Admin dashboard", "localStorage", "bookingForm"):
         assert marker in html, marker
     assert "<script>alert(1)</script>" not in html
+
+
+def test_connected_tools_visible_in_advanced():
+    """Chat mount hides workspace-layout, so Advanced must carry tools itself."""
+    command = (ROOT / "frontend" / "command.js").read_text()
+    css = (ROOT / "frontend" / "command.css").read_text()
+    assert "oae-tools-bar" in command
+    assert 'id="oae-tool-kind"' in command
+    for kind in ("github", "vercel", "mcp_http", "http_api", "web"):
+        assert f'value="{kind}"' in command
+    assert "/v1/tool-connections" in command
+    assert "loadConnectedTools" in command
+    assert "#oae-command-center:not(.show-advanced) .oae-tools-bar" in css

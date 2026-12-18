@@ -102,6 +102,17 @@
               <button type="submit" class="oae-continuity-button">Connect brain</button>
             </form>
           </div>
+          <div class="oae-tools-bar">
+            <span>Connected tools</span>
+            <form id="oae-tools-form" class="oae-tools-form">
+              <label class="oae-select"><span>TOOL</span><select id="oae-tool-kind"><option value="github">GitHub</option><option value="vercel">Vercel</option><option value="mcp_http">External MCP server</option><option value="http_api">HTTP / API</option><option value="web">Web fetch &amp; search</option></select></label>
+              <label class="oae-input-mini"><span>NAME</span><input id="oae-tool-name" placeholder="My GitHub" /></label>
+              <label class="oae-input-mini" id="oae-tool-url-wrap" hidden><span>SERVER / BASE URL</span><input id="oae-tool-url" type="url" placeholder="https://…" /></label>
+              <label class="oae-input-mini"><span>TOKEN (ENCRYPTED)</span><input id="oae-tool-token" type="password" autocomplete="off" placeholder="paste token" /></label>
+              <button type="submit" class="oae-continuity-button">Connect tool</button>
+            </form>
+            <div id="oae-tools-list" role="status">Loading…</div>
+          </div>
           <div class="oae-clients-bar">
             <span>Connected clients (Claude / ChatGPT)</span>
             <div id="oae-clients-list" role="status">Loading…</div>
@@ -166,6 +177,17 @@
     } catch { el.textContent = "Connected clients unavailable."; }
   }
 
+
+  async function loadConnectedTools() {
+    const el = $("oae-tools-list"); if (!el) return;
+    try {
+      const r = await api("/v1/tool-connections");
+      el.textContent = r.connections.length
+        ? r.connections.map(c => `${c.name} (${c.kind}) · ${c.status} · ${(c.tools||[]).length} tools`).join("  ·  ")
+        : "No tools connected yet — connect GitHub or Vercel above.";
+    } catch { el.textContent = "Connected tools unavailable."; }
+  }
+
   function bind() {
     $("oae-new-session").onclick = async () => { closeDrawer(); await createSession(); };
     $("oae-mode").value = state.mode;
@@ -195,6 +217,7 @@
     $("oae-project-create").onclick = createProject;
     loadBrainStatus();
     loadConnectedClients();
+    loadConnectedTools();
     $("oae-brain-form").addEventListener("submit", async e => {
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();
@@ -206,6 +229,24 @@
         $("oae-brain-key").value = "";
         $("oae-brain-status").textContent = `Brain: LLM · ${r.provider} · ${r.model} (your key, encrypted)`;
       } catch (err) { $("oae-brain-status").textContent = `Brain: ${err.message}`; }
+    });
+
+    const toolKind = $("oae-tool-kind");
+    const syncToolUrl = () => { $("oae-tool-url-wrap").hidden = !["mcp_http","http_api"].includes(toolKind.value); };
+    toolKind.addEventListener("change", syncToolUrl); syncToolUrl();
+    $("oae-tools-form").addEventListener("submit", async e => {
+      e.preventDefault();
+      const el = $("oae-tools-list");
+      try {
+        const body = { kind: toolKind.value, name: $("oae-tool-name").value.trim() || toolKind.options[toolKind.selectedIndex].text };
+        if (!$("oae-tool-url-wrap").hidden && $("oae-tool-url").value.trim()) body.base_url = $("oae-tool-url").value.trim();
+        if ($("oae-tool-token").value) body.credential = $("oae-tool-token").value;
+        const created = await api("/v1/tool-connections", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body) });
+        $("oae-tool-token").value = "";
+        el.textContent = `Connected ${created.name}. Testing…`;
+        try { await api(`/v1/tool-connections/${created.id}/test`, { method: "POST" }); } catch (err) { el.textContent = `Connected, but test failed: ${err.message}`; return; }
+        loadConnectedTools();
+      } catch (err) { el.textContent = err.message; }
     });
     $("oae-repository-add-toggle").onclick = () => {
       const form = $("oae-repository-add-form");
