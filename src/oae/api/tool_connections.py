@@ -34,11 +34,12 @@ import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urlencode, urljoin, urlparse
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from oae.api.auth import (
@@ -101,8 +102,63 @@ CATALOG = [
     },
 ]
 
+OAUTH_PROVIDERS = {
+    "github": {
+        "authorize_url": "https://github.com/login/oauth/authorize",
+        "token_url": "https://github.com/login/oauth/access_token",
+        "client_id_env": "GITHUB_OAUTH_CLIENT_ID",
+        "client_secret_env": "GITHUB_OAUTH_CLIENT_SECRET",
+        "scopes": ["read:user", "repo"],
+        "scope_labels": ["Read your profile", "Access repositories (writes still need OAE approval)"],
+    },
+    "vercel": {
+        "authorize_url": "https://vercel.com/oauth/authorize",
+        "token_url": "https://api.vercel.com/v2/oauth/access_token",
+        "client_id_env": "VERCEL_OAUTH_CLIENT_ID",
+        "client_secret_env": "VERCEL_OAUTH_CLIENT_SECRET",
+        "scopes": [],
+        "scope_labels": ["Access your Vercel projects and deployments (writes still need OAE approval)"],
+    },
+}
+
+def oauth_config(kind: str) -> dict | None:
+    provider = OAUTH_PROVIDERS.get(kind)
+    if not provider:
+        return None
+    client_id = os.getenv(provider["client_id_env"], "").strip()
+    client_secret = os.getenv(provider["client_secret_env"], "").strip()
+    if not client_id or not client_secret:
+        return None
+    return {**provider, "client_id": client_id, "client_secret": client_secret}
+
+def catalog_public() -> list[dict[str, Any]]:
+    out = []
+    for entry in CATALOG:
+        item = dict(entry)
+        kind = item["kind"]
+        item["category"] = {"github": "Code", "vercel": "Deployment", "mcp_http": "AI tools", "http_api": "APIs", "web": "Web"}[kind]
+        item["icon"] = {"github": "GH", "vercel": "▲", "mcp_http": "MCP", "http_api": "API", "web": "◎"}[kind]
+        methods = []
+        if kind in OAUTH_PROVIDERS:
+            methods.append({"type": "oauth", "label": f"Connect with {item['name']}",
+                            "available": oauth_config(kind) is not None,
+                            "scopes": OAUTH_PROVIDERS[kind]["scope_labels"],
+                            "setup_hint": None if oauth_config(kind) else
+                            f"One-click {item['name']} sign-in activates when the workspace operator registers the OAE OAuth app ({OAUTH_PROVIDERS[kind]['client_id_env']}). Token connect works today."})
+        methods.append({"type": "token" if kind in ("github", "vercel") else "direct",
+                        "label": "Connect with token" if kind in ("github", "vercel") else "Connect",
+                        "available": True, "scopes": []})
+        item["auth_methods"] = methods
+        item["tools"] = [{"name": t["name"], "read_only": t["read_only"]} for t in BUILTIN_TOOLS.get(kind, [])]
+        out.append(item)
+    return out
+
 BUILTIN_TOOLS: dict[str, list[dict[str, Any]]] = {
     "github": [
+        {"name": "whoami", "description": "Connected GitHub account", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "list_repositories", "description": "List repositories for the connected account or an owner", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {"owner": {"type": "string"}}}},
         {"name": "get_repository", "description": "Get owner/repo metadata", "read_only": True,
          "inputSchema": {"type": "object", "properties": {"repository": {"type": "string"}}, "required": ["repository"]}},
         {"name": "list_issues", "description": "List open issues for owner/repo", "read_only": True,
@@ -111,6 +167,8 @@ BUILTIN_TOOLS: dict[str, list[dict[str, Any]]] = {
          "inputSchema": {"type": "object", "properties": {"repository": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"}}, "required": ["repository", "title"]}},
     ],
     "vercel": [
+        {"name": "whoami", "description": "Connected Vercel account", "read_only": True,
+         "inputSchema": {"type": "object", "properties": {}}},
         {"name": "list_projects", "description": "List Vercel projects", "read_only": True,
          "inputSchema": {"type": "object", "properties": {"team_id": {"type": "string"}}}},
         {"name": "list_deployments", "description": "List recent deployments, optionally for a project", "read_only": True,
@@ -255,6 +313,8 @@ _SQLITE_DDL = (
         name TEXT NOT NULL, base_url TEXT, credential_encrypted TEXT,
         status TEXT NOT NULL, tools TEXT NOT NULL DEFAULT '[]',
         created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        auth_method TEXT NOT NULL DEFAULT 'token', account_label TEXT,
+        scopes TEXT NOT NULL DEFAULT '[]', last_tested_at TEXT, last_error TEXT,
         UNIQUE (tenant_id, id))""",
     """CREATE TABLE IF NOT EXISTS tool_call_approvals (
         id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, connection_id TEXT NOT NULL,
@@ -317,8 +377,31 @@ def _ensure_tables() -> None:
             else:
                 for statement in _SQLITE_DDL:
                     conn.execute(statement)
+            _add_missing_columns(conn, backend)
         _ENSURED.add(key)
 
+
+_META_COLUMNS = {
+    "auth_method": "TEXT NOT NULL DEFAULT 'token'", "account_label": "TEXT",
+    "scopes": "TEXT NOT NULL DEFAULT '[]'", "last_tested_at": "TEXT", "last_error": "TEXT",
+}
+
+def _add_missing_columns(conn, backend: str) -> None:
+    if backend == "postgres":
+        rows = conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() "
+            "AND table_name='tool_connections'").fetchall()
+        existing = {str(r[0]) for r in rows}
+        missing = [c for c in _META_COLUMNS if c not in existing]
+        if missing:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('oae:tool-connections-meta', 0))")
+            for col in missing:
+                conn.execute(f"ALTER TABLE tool_connections ADD COLUMN IF NOT EXISTS {col} {_META_COLUMNS[col]}")
+    else:
+        existing = {str(r[1]) for r in conn.execute("PRAGMA table_info(tool_connections)").fetchall()}
+        for col, ddl in _META_COLUMNS.items():
+            if col not in existing:
+                conn.execute(f"ALTER TABLE tool_connections ADD COLUMN {col} {ddl}")
 
 def _json(value: Any, default: Any) -> Any:
     if isinstance(value, str):
@@ -342,10 +425,13 @@ def _row_to_connection(row) -> dict[str, Any]:
         "base_url": row[4], "has_credential": bool(row[5]),
         "status": str(row[6]), "tools": _json(row[7], []),
         "created_by": str(row[8]), "created_at": str(row[9]), "updated_at": str(row[10]),
+        "auth_method": str(row[11] or "token"), "account_label": row[12],
+        "scopes": _json(row[13], []), "last_tested_at": row[14], "last_error": row[15],
+        "health": ("connected" if str(row[6]) == "connected" else str(row[6])),
     }
 
 
-_COLS = "id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at"
+_COLS = "id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at,last_error"
 
 
 def _get_connection(tenant_id: str, connection_id: str) -> dict[str, Any]:
@@ -439,7 +525,7 @@ def _mcp_session(connection: dict, credential: str | None) -> dict:
     return session
 
 
-def validate_builtin(kind: str, credential: str | None) -> None:
+def validate_builtin(kind: str, credential: str | None) -> dict[str, Any]:
     """Real credential check so 'connected' is never claimed for a bad token."""
     if kind == "github":
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "oae-core"}
@@ -452,6 +538,15 @@ def validate_builtin(kind: str, credential: str | None) -> None:
             response = _http_request("GET", "https://api.github.com/rate_limit", headers=headers)
         if response.status_code >= 400:
             raise HTTPException(502, f"GitHub returned HTTP {response.status_code} while validating the connection.")
+        account = None
+        scopes: list[str] = []
+        if credential:
+            try:
+                account = response.json().get("login")
+            except ValueError:
+                pass
+            scopes = [x.strip() for x in response.headers.get("x-oauth-scopes", "").split(",") if x.strip()]
+        return {"account_label": account, "scopes": scopes}
     elif kind == "vercel":
         if not credential:
             raise HTTPException(422, "credential (Vercel API token) is required for this kind.")
@@ -461,11 +556,19 @@ def validate_builtin(kind: str, credential: str | None) -> None:
             raise HTTPException(422, "Vercel token was not accepted. Create a token at vercel.com/account/tokens and try again.")
         if response.status_code >= 400:
             raise HTTPException(502, f"Vercel returned HTTP {response.status_code} while validating the connection.")
+        account = None
+        try:
+            user = response.json().get("user") or {}
+            account = user.get("username") or user.get("email") or user.get("name")
+        except ValueError:
+            pass
+        return {"account_label": account, "scopes": []}
 
 
 def discover_tools(connection: dict, credential: str | None) -> list[dict[str, Any]]:
     if connection["kind"] != "mcp_http":
-        validate_builtin(connection["kind"], credential)
+        info = validate_builtin(connection["kind"], credential)
+        connection["_account_info"] = info
         return [dict(tool) for tool in BUILTIN_TOOLS[connection["kind"]]]
     session = _mcp_session(connection, credential)
     result = _mcp_rpc(connection, credential, "tools/list", {}, session)
@@ -500,7 +603,21 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "oae-core"}
         if credential:
             headers["Authorization"] = f"Bearer {credential}"
-        if tool_name == "get_repository":
+        if tool_name == "whoami":
+            if not credential:
+                return {"account": None, "detail": "Public GitHub connection (no account). Connect with GitHub sign-in or a token for private access."}
+            response = _http_request("GET", "https://api.github.com/user", headers=headers)
+        elif tool_name == "list_repositories":
+            owner = str(arguments.get("owner") or "")
+            if owner:
+                if not re.fullmatch(r"[\w.-]+", owner):
+                    raise HTTPException(422, "owner is invalid.")
+                response = _http_request("GET", f"https://api.github.com/users/{owner}/repos?per_page=30&sort=updated", headers=headers)
+            elif credential:
+                response = _http_request("GET", "https://api.github.com/user/repos?per_page=30&sort=updated", headers=headers)
+            else:
+                raise HTTPException(422, "owner is required for a public GitHub connection.")
+        elif tool_name == "get_repository":
             response = _http_request("GET", f"https://api.github.com/repos/{repo}", headers=headers)
         elif tool_name == "list_issues":
             response = _http_request("GET", f"https://api.github.com/repos/{repo}/issues?state=open&per_page=20", headers=headers)
@@ -521,7 +638,9 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
         if team and not re.fullmatch(r"[\w-]+", team):
             raise HTTPException(422, "team_id is invalid.")
         suffix = f"?teamId={quote(team)}" if team else ""
-        if tool_name == "list_projects":
+        if tool_name == "whoami":
+            response = _http_request("GET", "https://api.vercel.com/v2/user", headers=headers)
+        elif tool_name == "list_projects":
             response = _http_request("GET", f"https://api.vercel.com/v9/projects{suffix}", headers=headers)
         elif tool_name == "list_deployments":
             project = str(arguments.get("project_id") or "")
@@ -623,7 +742,7 @@ def _run_call(principal: TenantPrincipal, connection: dict, tool_name: str, argu
 
 @router.get("/v1/tool-connections/catalog")
 def catalog(principal: TenantPrincipal = Depends(require_principal)):
-    return {"catalog": CATALOG}
+    return {"catalog": catalog_public()}
 
 
 @router.post("/v1/tool-connections", status_code=201)
@@ -643,18 +762,21 @@ def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depen
         if not body.credential:
             raise HTTPException(422, "credential (Vercel API token) is required for this kind.")
         base_url = "https://api.vercel.com"
+    account_info: dict[str, Any] = {}
     if body.kind in ("github", "vercel"):
-        validate_builtin(body.kind, body.credential)
+        account_info = validate_builtin(body.kind, body.credential)
     connection_id = str(uuid4())
     encrypted = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
     tools = [dict(tool) for tool in BUILTIN_TOOLS[body.kind]]
     with db(principal.tenant_id) as conn:
         conn.execute(
-            "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (connection_id, principal.tenant_id, body.kind, body.name, base_url, encrypted,
              "connected" if body.kind != "mcp_http" else "untested",
-             json.dumps(tools), principal.principal_id, _now(), _now()),
+             json.dumps(tools), principal.principal_id, _now(), _now(),
+             "token" if body.credential else "public", account_info.get("account_label"),
+             json.dumps(account_info.get("scopes") or []), _now()),
         )
     _audit(principal.tenant_id, connection_id, "connection_created", principal.principal_id,
            {"kind": body.kind, "name": body.name, "has_credential": bool(encrypted)})
@@ -695,12 +817,16 @@ def test_connection(connection_id: str, principal: TenantPrincipal = Depends(req
         _audit(principal.tenant_id, connection_id, "connection_test_failed", principal.principal_id,
                {"error": str(exc.detail)[:300]})
         with db(principal.tenant_id) as conn:
-            conn.execute("UPDATE tool_connections SET status=?,updated_at=? WHERE tenant_id=? AND id=?",
-                         (status, _now(), principal.tenant_id, connection_id))
+            conn.execute("UPDATE tool_connections SET status=?,last_tested_at=?,last_error=?,updated_at=? WHERE tenant_id=? AND id=?",
+                         (status, _now(), str(exc.detail)[:300], _now(), principal.tenant_id, connection_id))
         raise
+    info = connection.get("_account_info") or {}
     with db(principal.tenant_id) as conn:
-        conn.execute("UPDATE tool_connections SET status=?,tools=?,updated_at=? WHERE tenant_id=? AND id=?",
-                     (status, json.dumps(tools), _now(), principal.tenant_id, connection_id))
+        conn.execute("UPDATE tool_connections SET status=?,tools=?,account_label=COALESCE(?,account_label),"
+                     "scopes=?,last_tested_at=?,last_error=NULL,updated_at=? WHERE tenant_id=? AND id=?",
+                     (status, json.dumps(tools), info.get("account_label"),
+                      json.dumps(info.get("scopes") or connection.get("scopes") or []),
+                      _now(), _now(), principal.tenant_id, connection_id))
     _audit(principal.tenant_id, connection_id, "connection_tested", principal.principal_id,
            {"tool_count": len(tools)})
     return _public(_get_connection(principal.tenant_id, connection_id))
@@ -820,6 +946,107 @@ def reject_call(approval_id: str, body: ApprovalDecision,
            {"tool": str(row[2]), "approval_id": approval_id})
     return {"status": "rejected", "tool": str(row[2])}
 
+
+
+class OAuthStart(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(default="", max_length=120)
+
+def _sign_state(payload: dict) -> str:
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    sig = hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+def _verify_state(state: str) -> dict:
+    try:
+        body, sig = state.rsplit(".", 1)
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid OAuth state.") from exc
+    expected = hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        raise HTTPException(400, "Invalid OAuth state.")
+    payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(400, "OAuth sign-in expired. Start again from Connected tools.")
+    return payload
+
+def _redirect_uri(request: Request, kind: str) -> str:
+    base = settings.public_base_url or str(request.base_url).rstrip("/")
+    return f"{base}/v1/tool-connections/oauth/{kind}/callback"
+
+@router.post("/v1/tool-connections/oauth/{kind}/start")
+def oauth_start(kind: str, body: OAuthStart, request: Request,
+                principal: TenantPrincipal = Depends(require_principal)):
+    require_requester_principal(principal)
+    config = oauth_config(kind)
+    if kind not in OAUTH_PROVIDERS:
+        raise HTTPException(404, "One-click sign-in is not available for this tool.")
+    if not config:
+        raise HTTPException(503, f"One-click {kind} sign-in is not configured yet. "
+                            f"Register the OAE OAuth app and set {OAUTH_PROVIDERS[kind]['client_id_env']} / "
+                            f"{OAUTH_PROVIDERS[kind]['client_secret_env']}, or connect with a token today.")
+    state = _sign_state({"tenant_id": principal.tenant_id, "principal_id": principal.principal_id,
+                         "kind": kind, "name": body.name or kind.title(),
+                         "nonce": secrets.token_hex(8), "exp": int(time.time()) + 600})
+    params = {"client_id": config["client_id"], "redirect_uri": _redirect_uri(request, kind),
+              "state": state, "response_type": "code"}
+    if config["scopes"]:
+        params["scope"] = " ".join(config["scopes"])
+    return {"authorize_url": f"{config['authorize_url']}?{urlencode(params)}",
+            "scopes": config["scope_labels"]}
+
+@router.get("/v1/tool-connections/oauth/{kind}/callback")
+def oauth_callback(kind: str, request: Request, code: str = "", state: str = "", error: str = ""):
+    if error:
+        return HTMLResponse(f"<h1>Connection cancelled</h1><p>{error}</p><p><a href='/'>Back to OAE</a></p>", status_code=400)
+    payload = _verify_state(state)
+    if payload.get("kind") != kind or not code:
+        raise HTTPException(400, "Invalid OAuth callback.")
+    config = oauth_config(kind)
+    if not config:
+        raise HTTPException(503, "OAuth is not configured.")
+    form = {"client_id": config["client_id"], "client_secret": config["client_secret"],
+            "code": code, "redirect_uri": _redirect_uri(request, kind),
+            "grant_type": "authorization_code"}
+    with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
+        response = client.post(config["token_url"], data=form,
+                               headers={"Accept": "application/json", "User-Agent": "oae-core"})
+    if response.status_code >= 400:
+        raise HTTPException(502, f"{kind} token exchange failed (HTTP {response.status_code}).")
+    try:
+        token_payload = response.json()
+    except ValueError as exc:
+        raise HTTPException(502, f"{kind} returned an unreadable token response.") from exc
+    token = token_payload.get("access_token")
+    if not token:
+        raise HTTPException(502, f"{kind} did not return an access token.")
+    info = validate_builtin(kind, token)
+    tenant_id = str(payload["tenant_id"])
+    _ensure_tables()
+    connection_id = str(uuid4())
+    base_url = "https://api.github.com" if kind == "github" else "https://api.vercel.com"
+    with db(tenant_id) as conn:
+        conn.execute(
+            "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (connection_id, tenant_id, kind, str(payload.get("name") or kind.title()), base_url,
+             encrypt_credential(tenant_id, token), "connected",
+             json.dumps([dict(t) for t in BUILTIN_TOOLS[kind]]), str(payload["principal_id"]),
+             _now(), _now(), "oauth", info.get("account_label"),
+             json.dumps(info.get("scopes") or OAUTH_PROVIDERS[kind]["scopes"]), _now()))
+    _audit(tenant_id, connection_id, "connection_created_oauth", str(payload["principal_id"]),
+           {"kind": kind, "account_label": info.get("account_label")})
+    return RedirectResponse(url=f"/?connected={kind}", status_code=303)
+
+@router.post("/v1/tool-connections/{connection_id}/disconnect")
+def disconnect_connection(connection_id: str, principal: TenantPrincipal = Depends(require_principal)):
+    require_requester_principal(principal)
+    _get_connection(principal.tenant_id, connection_id)
+    with db(principal.tenant_id) as conn:
+        conn.execute("UPDATE tool_connections SET status='disconnected',credential_encrypted=NULL,updated_at=? "
+                     "WHERE tenant_id=? AND id=?", (_now(), principal.tenant_id, connection_id))
+    _audit(principal.tenant_id, connection_id, "connection_disconnected", principal.principal_id, {})
+    return _public(_get_connection(principal.tenant_id, connection_id))
 
 @router.get("/v1/tool-connection-events")
 def list_events(limit: int = Query(default=50, ge=1, le=200),

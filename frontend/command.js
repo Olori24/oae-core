@@ -182,9 +182,19 @@
     const el = $("oae-tools-list"); if (!el) return;
     try {
       const r = await api("/v1/tool-connections");
-      el.textContent = r.connections.length
-        ? r.connections.map(c => `${c.name} (${c.kind}) · ${c.status} · ${(c.tools||[]).length} tools`).join("  ·  ")
-        : "No tools connected yet — connect GitHub or Vercel above.";
+      if (!r.connections.length) { el.textContent = "No tools connected yet — connect GitHub or Vercel above."; return; }
+      el.innerHTML = "";
+      r.connections.forEach(c => {
+        const row = document.createElement("div");
+        row.textContent = `${c.status === "connected" ? "●" : "○"} ${c.name} (${c.kind})${c.account_label ? " · " + c.account_label : ""} · ${c.status} · ${(c.tools||[]).length} tools `;
+        if (c.status !== "disconnected") {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "oae-continuity-button"; b.textContent = "Disconnect";
+          b.onclick = async () => { await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/disconnect`, {method: "POST"}); loadConnectedTools(); };
+          row.appendChild(b);
+        }
+        el.appendChild(row);
+      });
     } catch { el.textContent = "Connected tools unavailable."; }
   }
 
