@@ -24,17 +24,35 @@
   async function refresh() {
     if (!$("tool-connections-list")) return;
     try {
-      const [{ connections }, { approvals }, { events }] = await Promise.all([
+      const [{ connections }, { approvals }, { events }, { catalog }] = await Promise.all([
         api("/v1/tool-connections"),
         api("/v1/tool-call-approvals?status=pending"),
         api("/v1/tool-connection-events?limit=10"),
+        api("/v1/tool-connections/catalog").catch(() => ({ catalog: [] })),
       ]);
+      const catalogEl = $("tool-catalog");
+      if (catalogEl) catalogEl.innerHTML = (catalog || []).map((c) => {
+        const oauth = (c.auth_methods || []).find((m) => m.type === "oauth");
+        return `<article class="connector-card">
+          <div class="connector-icon" aria-hidden="true">${esc(c.icon || "•")}</div>
+          <div class="connector-body"><strong>${esc(c.name)}</strong> <span class="tool-kind">${esc(c.category || "")}</span>
+          <small>${esc(c.description)}</small>
+          ${(oauth?.scopes || []).map((x) => `<small class="connector-scope">✓ ${esc(x)}</small>`).join("")}
+          ${oauth && !oauth.available ? `<small class="muted">${esc(oauth.setup_hint || "")}</small>` : ""}
+          </div>
+          <div class="tool-actions">
+            ${oauth?.available ? `<button class="button button-primary" type="button" data-oauth-connect="${esc(c.kind)}">${esc(oauth.label)}</button>` : ""}
+            <button class="button button-secondary" type="button" data-catalog-pick="${esc(c.kind)}">${oauth?.available ? "Use token instead" : "Connect"}</button>
+          </div></article>`;
+      }).join("");
       $("tool-connections-list").innerHTML = connections.length ? connections.map((c) => `
         <div class="tool-connection">
           <div><strong>${esc(c.name)}</strong> <span class="tool-kind">${esc(c.kind)}</span>
-          <small>${esc(c.status)} · ${(c.tools || []).length} tools${c.has_credential ? " · credential stored" : ""}</small></div>
+          <small><span class="status-dot ${c.status === "connected" ? "is-ok" : "is-off"}"></span>${esc(c.status)}${c.account_label ? ` · ${esc(c.account_label)}` : ""} · ${esc(c.auth_method || "token")} · ${(c.tools || []).length} tools${c.last_tested_at ? ` · tested ${esc(c.last_tested_at.slice(0, 10))}` : ""}${c.last_error ? ` · ${esc(c.last_error)}` : ""}</small>
+          ${(c.scopes || []).length ? `<small>Scopes: ${esc(c.scopes.join(", "))}</small>` : ""}</div>
           <div class="tool-actions">
             <button class="button button-secondary" type="button" data-tool-test="${esc(c.id)}">Test &amp; discover</button>
+            ${c.status !== "disconnected" ? `<button class="button button-quiet" type="button" data-tool-disconnect="${esc(c.id)}">Disconnect</button>` : ""}
             <button class="button button-quiet" type="button" data-tool-delete="${esc(c.id)}">Remove</button>
           </div>
           <div class="tool-tools">${(c.tools || []).map((t) => `<span class="tool-chip" title="${esc(t.description || "")}">${esc(t.name)}${t.read_only ? "" : " · approval"}</span>`).join("")}</div>
@@ -81,10 +99,16 @@
       const approve = event.target.closest("[data-approval-approve]");
       const reject = event.target.closest("[data-approval-reject]");
       const nav = event.target.closest('[data-panel="tools"]');
+      const disconnect = event.target.closest("[data-tool-disconnect]");
+      const oauthBtn = event.target.closest("[data-oauth-connect]");
+      const pick = event.target.closest("[data-catalog-pick]");
       try {
         if (nav) refresh();
         if (test) { await api(`/v1/tool-connections/${test.dataset.toolTest}/test`, { method: "POST" }); message("Tools discovered.", "success"); refresh(); }
         if (del) { await api(`/v1/tool-connections/${del.dataset.toolDelete}`, { method: "DELETE" }); refresh(); }
+        if (disconnect) { await api(`/v1/tool-connections/${disconnect.dataset.toolDisconnect}/disconnect`, { method: "POST" }); message("Disconnected. Credential cleared.", "success"); refresh(); }
+        if (oauthBtn) { const r = await api(`/v1/tool-connections/oauth/${oauthBtn.dataset.oauthConnect}/start`, { method: "POST", body: JSON.stringify({ name: oauthBtn.dataset.oauthConnect }) }); window.location.href = r.authorize_url; }
+        if (pick) { kind.value = pick.dataset.catalogPick; kind.dispatchEvent(new Event("change")); $("tool-name").focus(); }
         if (approve) { await api(`/v1/tool-call-approvals/${approve.dataset.approvalApprove}/approve`, { method: "POST", body: "{}" }); message("Approved and executed.", "success"); refresh(); }
         if (reject) { await api(`/v1/tool-call-approvals/${reject.dataset.approvalReject}/reject`, { method: "POST", body: "{}" }); refresh(); }
       } catch (error) { message(error.message); }

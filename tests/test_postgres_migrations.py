@@ -78,6 +78,7 @@ def test_postgres_migration_files_are_ordered_and_present():
         "0105_oauth_server.sql",
         "0106_llm_brain.sql",
         "0107_hosted_apps.sql",
+        "0108_connector_metadata.sql",
     ]
 
 

@@ -12,3 +12,12 @@
 .tool-chip { font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border, #e5e0d5); }
 .tool-event { margin: 6px 0; font-size: 14px; opacity: .85; }
 @media (max-width: 760px) { .tools-form { max-width: none; } .tool-actions .button { flex: 1; } }
+
+.connector-catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.connector-card{display:grid;gap:10px;padding:16px;border:1px solid var(--border,#e5e0d5);border-radius:16px}
+.connector-icon{width:44px;height:44px;display:grid;place-items:center;border-radius:12px;background:#123528;color:#f5c86b;font-weight:700}
+.connector-body small{display:block;opacity:.8;margin-top:3px}
+.connector-scope{opacity:.95}
+.status-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#9aa}
+.status-dot.is-ok{background:#2e9e62}.status-dot.is-off{background:#c0392b}
+@media(max-width:760px){.connector-catalog{grid-template-columns:1fr}.connector-card .button{min-height:48px;flex:1}}
