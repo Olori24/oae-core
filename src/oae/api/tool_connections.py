@@ -62,7 +62,7 @@ _WRITE_NAME = re.compile(
     re.IGNORECASE,
 )
 
-CATALOG = [
+CATALOG: list[dict[str, Any]] = [
     {
         "kind": "mcp_http",
         "name": "External MCP server",
@@ -102,7 +102,7 @@ CATALOG = [
     },
 ]
 
-OAUTH_PROVIDERS = {
+OAUTH_PROVIDERS: dict[str, dict[str, Any]] = {
     "github": {
         "authorize_url": "https://github.com/login/oauth/authorize",
         "token_url": "https://github.com/login/oauth/access_token",
@@ -135,7 +135,7 @@ def catalog_public() -> list[dict[str, Any]]:
     out = []
     for entry in CATALOG:
         item = dict(entry)
-        kind = item["kind"]
+        kind = str(item["kind"])
         item["category"] = {"github": "Code", "vercel": "Deployment", "mcp_http": "AI tools", "http_api": "APIs", "web": "Web"}[kind]
         item["icon"] = {"github": "GH", "vercel": "▲", "mcp_http": "MCP", "http_api": "API", "web": "◎"}[kind]
         methods = []
@@ -563,6 +563,7 @@ def validate_builtin(kind: str, credential: str | None) -> dict[str, Any]:
         except ValueError:
             pass
         return {"account_label": account, "scopes": []}
+    return {"account_label": None, "scopes": []}
 
 
 def discover_tools(connection: dict, credential: str | None) -> list[dict[str, Any]]:
