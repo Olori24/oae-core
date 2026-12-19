@@ -194,3 +194,39 @@ def test_invalid_tokens_rejected_and_github_public_ok(tmp_path, monkeypatch):
     listed = fresh.get("/v1/tool-connections", headers=headers)
     assert listed.status_code == 200
     assert [c["kind"] for c in listed.json()["connections"]] == ["github"]
+
+
+def test_github_whoami_list_and_disconnect_guard(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    headers = _tenant(client)
+    monkeypatch.setattr(tc, "_http_request", lambda method, url, **kw: httpx.Response(
+        200, json=[{"full_name": "octocat/Hello-World"}] if "/repos" in url else {"login": "octocat"}))
+    cid = client.post("/v1/tool-connections", headers=headers,
+                      json={"kind": "github", "name": "GitHub public"}).json()["id"]
+    who = client.post(f"/v1/tool-connections/{cid}/tools/whoami/call", headers=headers, json={"arguments": {}})
+    assert who.status_code == 200 and "Public GitHub" in who.json()["result"]["detail"]
+    listed = client.post(f"/v1/tool-connections/{cid}/tools/list_repositories/call",
+                         headers=headers, json={"arguments": {"owner": "octocat"}})
+    assert listed.status_code == 200 and listed.json()["result"][0]["full_name"] == "octocat/Hello-World"
+    alias = client.post(f"/v1/tool-connections/{cid}/tools/get_repository/call",
+                        headers=headers, json={"arguments": {"owner": "octocat", "repo": "Hello-World"}})
+    assert alias.status_code == 200
+    client.post(f"/v1/tool-connections/{cid}/disconnect", headers=headers)
+    assert client.post(f"/v1/tool-connections/{cid}/test", headers=headers).status_code == 409
+    assert client.post(f"/v1/tool-connections/{cid}/tools/whoami/call",
+                       headers=headers, json={"arguments": {}}).status_code == 409
+    back = client.post(f"/v1/tool-connections/{cid}/reconnect", headers=headers, json={})
+    assert back.status_code == 200 and back.json()["status"] == "connected"
+
+
+def test_web_tool_aliases(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    headers = _tenant(client)
+    monkeypatch.setattr(tc, "validate_public_url", lambda url: url)
+    monkeypatch.setattr(tc, "_http_request", lambda method, url, **kw: httpx.Response(
+        200, text='<a class="result__a" href="https://example.com">Example</a>'))
+    cid = client.post("/v1/tool-connections", headers=headers,
+                      json={"kind": "web", "name": "Web"}).json()["id"]
+    for alias, args in (("fetch", {"url": "https://example.com"}), ("search", {"query": "x"})):
+        r = client.post(f"/v1/tool-connections/{cid}/tools/{alias}/call", headers=headers, json={"arguments": args})
+        assert r.status_code == 200, r.text

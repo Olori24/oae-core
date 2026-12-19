@@ -290,8 +290,11 @@ def _http_request(method: str, url: str, *, headers=None, json_body=None) -> htt
     """One guarded request; redirects followed manually with re-validation."""
     current = validate_public_url(url)
     for _ in range(4):
-        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=False) as client:
-            response = client.request(method, current, headers=headers or {}, json=json_body)
+        try:
+            with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=False) as client:
+                response = client.request(method, current, headers=headers or {}, json=json_body)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Tool server unreachable: {type(exc).__name__}. Check the URL/token and test again.") from exc
         if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
             current = validate_public_url(urljoin(current, response.headers["location"]))
             if response.status_code == 303:
@@ -599,7 +602,9 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
                         {"name": tool_name, "arguments": arguments}, session)
     if kind == "github":
         repo = str(arguments.get("repository") or "")
-        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        if not repo and arguments.get("owner") and (arguments.get("repo") or arguments.get("name")):
+            repo = f"{arguments['owner']}/{arguments.get('repo') or arguments.get('name')}"
+        if tool_name in ("get_repository", "list_issues", "create_issue") and not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
             raise HTTPException(422, "repository must be owner/name.")
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "oae-core"}
         if credential:
@@ -697,14 +702,14 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
             body = response.text[:20000]
         return {"status": response.status_code, "body": body}
     if kind == "web":
-        if tool_name == "fetch_url":
+        if tool_name in ("fetch_url", "fetch"):
             response = _http_request("GET", str(arguments.get("url") or ""),
                                      headers={"User-Agent": "oae-core"})
             text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", response.text, flags=re.S | re.I)
             text = re.sub(r"<[^>]+>", " ", text)
             return {"status": response.status_code,
                     "text": re.sub(r"\s+", " ", text).strip()[:20000]}
-        if tool_name == "search_web":
+        if tool_name in ("search_web", "search"):
             query = quote(str(arguments.get("query") or "")[:300])
             response = _http_request("GET", f"https://html.duckduckgo.com/html/?q={query}",
                                      headers={"User-Agent": "oae-core"})
@@ -810,6 +815,8 @@ def delete_connection(connection_id: str, principal: TenantPrincipal = Depends(r
 def test_connection(connection_id: str, principal: TenantPrincipal = Depends(require_principal)):
     require_requester_principal(principal)
     connection = _get_connection(principal.tenant_id, connection_id)
+    if connection["status"] == "disconnected":
+        raise HTTPException(409, "This connector is disconnected. Reconnect it before testing.")
     try:
         tools = discover_tools(connection, _credential_for(connection, principal.tenant_id))
         status = "connected"
@@ -844,6 +851,10 @@ def call_tool(connection_id: str, tool_name: str, body: ToolCallCreate,
               principal: TenantPrincipal = Depends(require_principal)):
     require_requester_principal(principal)
     connection = _get_connection(principal.tenant_id, connection_id)
+    if connection["status"] == "disconnected":
+        raise HTTPException(409, "This connector is disconnected. Reconnect it before calling tools.")
+    if connection["kind"] == "web":
+        tool_name = {"fetch": "fetch_url", "search": "search_web"}.get(tool_name, tool_name)
     known = {tool["name"] for tool in connection["tools"] or BUILTIN_TOOLS[connection["kind"]]}
     if known and tool_name not in known:
         raise HTTPException(404, "Tool not found on this connection. Test the connection to discover tools.")
@@ -1048,6 +1059,33 @@ def disconnect_connection(connection_id: str, principal: TenantPrincipal = Depen
                      "WHERE tenant_id=? AND id=?", (_now(), principal.tenant_id, connection_id))
     _audit(principal.tenant_id, connection_id, "connection_disconnected", principal.principal_id, {})
     return _public(_get_connection(principal.tenant_id, connection_id))
+
+class ReconnectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    credential: str | None = Field(default=None, max_length=4096)
+
+
+@router.post("/v1/tool-connections/{connection_id}/reconnect")
+def reconnect_connection(connection_id: str, body: ReconnectCreate | None = None,
+                         principal: TenantPrincipal = Depends(require_principal)):
+    require_requester_principal(principal)
+    connection = _get_connection(principal.tenant_id, connection_id)
+    credential = (body.credential if body else None) or _credential_for(connection, principal.tenant_id)
+    if connection["kind"] == "vercel" and not credential:
+        raise HTTPException(422, "Vercel needs a token to reconnect. Paste a token from vercel.com/account/tokens.")
+    info: dict[str, Any] = {}
+    if connection["kind"] in ("github", "vercel"):
+        info = validate_builtin(connection["kind"], credential)
+    encrypted = encrypt_credential(principal.tenant_id, credential) if credential else None
+    with db(principal.tenant_id) as conn:
+        conn.execute("UPDATE tool_connections SET status='connected',credential_encrypted=?,"
+                     "account_label=COALESCE(?,account_label),last_error=NULL,updated_at=? "
+                     "WHERE tenant_id=? AND id=?",
+                     (encrypted, info.get("account_label"), _now(), principal.tenant_id, connection_id))
+    _audit(principal.tenant_id, connection_id, "connection_reconnected", principal.principal_id,
+           {"kind": connection["kind"]})
+    return _public(_get_connection(principal.tenant_id, connection_id))
+
 
 @router.get("/v1/tool-connection-events")
 def list_events(limit: int = Query(default=50, ge=1, le=200),
