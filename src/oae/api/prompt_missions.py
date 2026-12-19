@@ -788,7 +788,7 @@ def _app_domain(mission: dict[str, Any]) -> str:
     return "booking"
 
 
-_CATALOGS = {
+_CATALOGS: dict[str, dict[str, Any]] = {
     "restaurant": {
         "title": "Menu", "queue": "Kitchen queue", "action": "Place order",
         "items": [("Jollof rice & chicken", 4500), ("Grilled tilapia", 7000),
