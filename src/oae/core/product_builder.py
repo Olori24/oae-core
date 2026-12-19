@@ -48,19 +48,32 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
     # Domain-aware extraction: a detailed chat prompt should yield a specific
     # brief, not a generic scaffold. Chat-simple in, premium out.
     detailed = len(text.split()) >= 18
-    if any(k in lower for k in ("solar", "booking", "appointment", "reservation")):
-        product_name = "Solar Booking Studio" if "solar" in lower else "Booking Studio"
-        users = ["Customers", "Business owner", "Installers / staff"]
-        workflows = ["Instant quote calculator", "Book a service with date picker",
-                     "Customer list with reminder status", "Admin dashboard: revenue and upcoming jobs"]
-        screens = ["Quote calculator", "Booking", "Customers", "Admin dashboard"]
-        entities = ["Customer", "Booking", "Quote", "Job", "Reminder"]
-    elif any(k in lower for k in ("restaurant", "menu", "food order")):
+    if any(k in lower for k in ("bakery", "baker", "bread", "cake shop", "pastry")):
+        product_name = "Bakery Orders"
+        users = ["Customers", "Bakery owner", "Bakers / counter staff"]
+        workflows = ["Browse today's bakes and order", "Pickup order queue", "Sales dashboard"]
+        screens = ["Bakes", "Orders", "Dashboard"]
+        entities = ["BakeItem", "Order", "Customer"]
+    elif any(k in lower for k in ("restaurant", "menu", "food order", "kitchen", "diner")):
         product_name = "Restaurant Operations"
         users = ["Diners", "Restaurant owner", "Kitchen staff"]
         workflows = ["Browse menu and order", "Kitchen order queue", "Sales dashboard"]
-        screens = ["Menu", "Orders", "Dashboard"]
+        screens = ["Menu", "Kitchen queue", "Sales dashboard"]
         entities = ["MenuItem", "Order", "Customer"]
+    elif "solar" in lower:
+        product_name = "Solar Booking Studio"
+        users = ["Customers", "Business owner", "Installers / staff"]
+        workflows = ["Instant solar quote calculator", "Book an installation with date picker",
+                     "Customer list with reminder status", "Admin dashboard: revenue and upcoming jobs"]
+        screens = ["Quote calculator", "Booking", "Customers", "Admin dashboard"]
+        entities = ["Customer", "Booking", "Quote", "Job", "Reminder"]
+    elif any(k in lower for k in ("booking", "appointment", "reservation")):
+        product_name = "Booking Studio"
+        users = ["Customers", "Business owner", "Staff"]
+        workflows = ["Book a service with date picker", "Customer list with reminder status",
+                     "Admin dashboard: revenue and upcoming jobs"]
+        screens = ["Booking", "Customers", "Admin dashboard"]
+        entities = ["Customer", "Booking", "Job", "Reminder"]
     elif any(k in lower for k in ("shop", "store", "ecommerce", "e-commerce", "sell")):
         product_name = "Commerce Studio"
         users = ["Shoppers", "Store owner"]

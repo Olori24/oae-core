@@ -307,3 +307,18 @@ def test_connector_catalog_rendered_in_visible_advanced_bar():
     assert "loadToolCatalog" in js.text
     css = client.get("/assets/command.css")
     assert ".oae-connector-card" in css.text
+
+
+def test_generated_app_matches_domain_no_template_mismatch():
+    cases = {
+        "Build an app for my restaurant": ("Menu", "Kitchen queue", "solar"),
+        "Build an app for my bakery": ("Today's bakes", "Pickup queue", "solar"),
+        "Build an app for my solar business": ("solar quote", "Book an installation", "Kitchen"),
+    }
+    for prompt, (want, want2, banned) in cases.items():
+        mission = {"prompt": prompt, "name": "X",
+                   "brief": {"product_name": "X", "core_workflows": []}}
+        page = pm.render_preview_html(mission, {})
+        assert want in page and want2 in page
+        assert banned.lower() not in page.lower()
+        assert page.lower().count("<script") == 1
