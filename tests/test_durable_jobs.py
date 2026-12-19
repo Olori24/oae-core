@@ -274,3 +274,28 @@ def test_enabled_durable_dispatch_rejects_sqlite_instead_of_falling_back(monkeyp
     )
 
     assert response.status_code == 503
+
+
+def test_claim_next_casts_nullable_operation_for_postgres(monkeypatch, postgres_settings):
+    """Regression: operation=None must not raise IndeterminateDatatype for $1.
+
+    psycopg sends a Python None with unknown type; PostgreSQL cannot infer
+    the type of a bare ``? IS NULL`` parameter, so the claim query must cast
+    the nullable operation (and the other scalar params) explicitly.
+    """
+    import oae.api.durable_jobs as module
+
+    now = datetime.now(timezone.utc)
+    connection = _Connection()
+    connection.claim_row = ("job-1", "tenant-1", "prompt_mission", json.dumps({}), 1, 3, now)
+    monkeypatch.setattr(module, "db", lambda tenant_id=None: _fake_db(connection))
+
+    lease = DurableJobRepository().claim_next("worker-1", operation=None)
+
+    assert lease is not None
+    claim_sql = next(query for query, _ in connection.calls if "WITH candidate AS" in query)
+    assert "?::text IS NULL" in claim_sql
+    assert "job.operation = ?::text" in claim_sql
+    assert "NOT ?::boolean" in claim_sql
+    assert "?::int * interval" in claim_sql
+    assert "(? IS NULL" not in claim_sql
