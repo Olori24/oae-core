@@ -159,9 +159,9 @@ class DurableJobRepository:
                 WITH candidate AS (
                     SELECT job.id FROM jobs AS job
                     WHERE status IN ('queued','retry_scheduled') AND scheduled_at <= now()
-                      AND (? IS NULL OR job.operation = ?)
+                      AND (?::text IS NULL OR job.operation = ?::text)
                       AND (
-                        NOT ?
+                        NOT ?::boolean
                         OR job.operation <> 'build'
                         OR EXISTS (
                           SELECT 1 FROM worker_authorizations worker_auth
@@ -178,7 +178,7 @@ class DurableJobRepository:
                 )
                 UPDATE jobs AS job
                 SET status='running',worker_id=?,lease_token=?,
-                    lease_expires_at=now() + (? * interval '1 second'),
+                    lease_expires_at=now() + (?::int * interval '1 second'),
                     attempt_count=job.attempt_count+1,updated_at=now()
                 FROM candidate
                 WHERE job.id=candidate.id
@@ -238,7 +238,7 @@ class DurableJobRepository:
         with db() as conn:
             row = conn.execute(
                 """
-                UPDATE jobs SET lease_expires_at=now() + (? * interval '1 second'),updated_at=now()
+                UPDATE jobs SET lease_expires_at=now() + (?::int * interval '1 second'),updated_at=now()
                 WHERE id=? AND tenant_id=? AND worker_id=? AND lease_token=?
                     AND status='running' AND lease_expires_at > now()
                 RETURNING lease_expires_at
