@@ -78,7 +78,12 @@ def _now() -> str:
 
 
 # --------------------------------------------------------------------------
-# Schema (SQLite dev + PostgreSQL prod; tracked migration 0103 mirrors this)
+# Schema (SQLite dev DDL below; PostgreSQL schema is owned by tracked
+# migrations 0103 + 0107 + 0109, applied as schema owner on background
+# start / oae-migrate -- never by runtime code. The DML-only oae_worker
+# role has no CREATE on schema public, so runtime DDL here fails every
+# prompt-mission job with permission denied, even CREATE TABLE IF NOT
+# EXISTS for a table that already exists.)
 # --------------------------------------------------------------------------
 
 _SQLITE_DDL = (
@@ -113,88 +118,25 @@ _SQLITE_DDL = (
     "ON prompt_mission_events(tenant_id, mission_id, seq)",
 )
 
-_POSTGRES_DDL = (
-    """CREATE TABLE IF NOT EXISTS prompt_missions (
-        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, prompt TEXT NOT NULL,
-        name TEXT NOT NULL, status TEXT NOT NULL, stages JSONB NOT NULL,
-        brief JSONB NOT NULL, plan JSONB NOT NULL, evidence JSONB NOT NULL,
-        workspace_id TEXT, created_by TEXT NOT NULL, approved_by TEXT,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        UNIQUE (tenant_id, id)
-    )""",
-    """CREATE TABLE IF NOT EXISTS prompt_mission_events (
-        seq BIGSERIAL PRIMARY KEY,
-        id TEXT NOT NULL, tenant_id TEXT NOT NULL, mission_id TEXT NOT NULL,
-        event_type TEXT NOT NULL, stage TEXT, message TEXT NOT NULL,
-        data JSONB NOT NULL, created_at TEXT NOT NULL,
-        UNIQUE (tenant_id, id),
-        FOREIGN KEY (tenant_id, mission_id)
-            REFERENCES prompt_missions (tenant_id, id) ON DELETE CASCADE
-    )""",
-    # Preview artifacts are served by signed URL without a tenant session,
-    # so this table intentionally has no RLS policy; the app only serves a
-    # row whose status is 'deployed' and whose HMAC token verifies.
-    """CREATE TABLE IF NOT EXISTS prompt_preview_artifacts (
-        mission_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
-        html TEXT NOT NULL, sha256 TEXT NOT NULL, status TEXT NOT NULL,
-        created_at TEXT NOT NULL, deployed_at TEXT
-    )""",
-    """CREATE TABLE IF NOT EXISTS hosted_apps (
-        slug TEXT PRIMARY KEY, mission_id TEXT NOT NULL UNIQUE, tenant_id TEXT NOT NULL,
-        name TEXT NOT NULL, html TEXT NOT NULL, sha256 TEXT NOT NULL,
-        status TEXT NOT NULL, created_at TEXT NOT NULL, deployed_at TEXT
-    )""",
-    "CREATE INDEX IF NOT EXISTS idx_prompt_missions_tenant_created "
-    "ON prompt_missions(tenant_id, created_at DESC)",
-    "CREATE INDEX IF NOT EXISTS idx_prompt_mission_events_mission_seq "
-    "ON prompt_mission_events(tenant_id, mission_id, seq)",
-    "ALTER TABLE prompt_missions ENABLE ROW LEVEL SECURITY",
-    "ALTER TABLE prompt_mission_events ENABLE ROW LEVEL SECURITY",
-    "ALTER TABLE prompt_missions FORCE ROW LEVEL SECURITY",
-    "ALTER TABLE prompt_mission_events FORCE ROW LEVEL SECURITY",
-    "DROP POLICY IF EXISTS prompt_missions_tenant_isolation ON prompt_missions",
-    """CREATE POLICY prompt_missions_tenant_isolation ON prompt_missions
-        USING (tenant_id = current_setting('oae.tenant_id', true))
-        WITH CHECK (tenant_id = current_setting('oae.tenant_id', true))""",
-    "DROP POLICY IF EXISTS prompt_mission_events_tenant_isolation ON prompt_mission_events",
-    """CREATE POLICY prompt_mission_events_tenant_isolation ON prompt_mission_events
-        USING (tenant_id = current_setting('oae.tenant_id', true))
-        WITH CHECK (tenant_id = current_setting('oae.tenant_id', true))""",
-)
-
-_HOSTED_APPS_DDL = """CREATE TABLE IF NOT EXISTS hosted_apps (
-    slug TEXT PRIMARY KEY, mission_id TEXT NOT NULL UNIQUE, tenant_id TEXT NOT NULL,
-    name TEXT NOT NULL, html TEXT NOT NULL, sha256 TEXT NOT NULL,
-    status TEXT NOT NULL, created_at TEXT NOT NULL, deployed_at TEXT
-)"""
 _ENSURE_LOCK = threading.Lock()
 _ENSURED: set[str] = set()
 
 
 def _ensure_tables() -> None:
-    backend = settings.database_backend
-    key = f"{backend}:{settings.resolved_database_url}"
+    # PostgreSQL: schema (prompt_missions, prompt_mission_events,
+    # prompt_preview_artifacts, hosted_apps) is created by tracked
+    # migrations as the schema owner; runtime code -- especially the
+    # DML-only oae_worker -- must never run DDL. SQLite dev has no
+    # migration step, so it keeps its idempotent local DDL.
+    if settings.database_backend == "postgres":
+        return
+    key = f"sqlite:{settings.resolved_database_url}"
     with _ENSURE_LOCK:
         if key in _ENSURED:
             return
         with db() as conn:
-            if backend == "postgres":
-                exists = conn.execute(
-                    "SELECT 1 FROM information_schema.tables "
-                    "WHERE table_schema = current_schema() AND table_name = 'prompt_missions'"
-                ).fetchone()
-                if not exists:
-                    conn.execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended('oae:prompt-missions', 0))"
-                    )
-                    for statement in _POSTGRES_DDL:
-                        conn.execute(statement)
-                else:
-                    conn.execute(_HOSTED_APPS_DDL)
-            else:
-                for statement in _SQLITE_DDL:
-                    conn.execute(statement)
+            for statement in _SQLITE_DDL:
+                conn.execute(statement)
         _ENSURED.add(key)
 
 

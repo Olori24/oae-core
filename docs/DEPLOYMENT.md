@@ -154,8 +154,9 @@ before the background service starts. Logs:
 
 The worker/relay claim jobs across tenants, so they use a separate
 PostgreSQL role, `oae_worker`. It does **not** need `BYPASSRLS` (managed
-consoles such as Enzonic deny it to non-superusers with 42501): migration
-`0102_worker_rls_policies.sql` adds a permissive policy scoped
+consoles such as Enzonic deny it to non-superusers with 42501): migrations
+`0102_worker_rls_policies.sql` and `0109_hosted_apps_worker_grants.sql`
+add a permissive policy scoped
 `TO oae_worker` on every RLS table, so only that role sees all tenants
 while the API role stays bound by tenant isolation (`FORCE ROW LEVEL
 SECURITY`). The worker role is `NOBYPASSRLS NOSUPERUSER`, is not the
@@ -165,7 +166,7 @@ disable RLS.
 Run as the database owner in the console (generate the password in the
 secret manager; never commit it). Order matters: create the role first,
 then apply migrations (`oae-migrate`) so 0102 can attach policies to it.
-If 0102 already ran before the role existed, re-run the policy block at
+If 0102/0109 already ran before the role existed, re-run the policy block at
 the end of this section (it is the same SQL the migration executes).
 
 ```sql
