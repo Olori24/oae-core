@@ -413,10 +413,33 @@ def _enqueue_stage(mission: dict[str, Any], stage: str) -> str:
     return job_id
 
 
-def _drain_durable() -> None:
-    from oae.api.job_runner import JobRunner
+_DRAIN_LOCK = threading.Lock()
 
-    JobRunner().drain_authorized_queue(worker_name="prompt-mission", max_jobs=6, operation="prompt_mission")
+
+def _drain_durable() -> None:
+    """Nudge the prompt queue without blocking the HTTP response.
+
+    Building a mission can exceed the serverless function limit; running
+    the drain as a FastAPI background task made approve/poll return a
+    platform 500 and the client never saw progress. Run it in a daemon
+    thread (one at a time per instance); the durable worker remains the
+    authoritative executor and leases fence double-claims.
+    """
+    if not _DRAIN_LOCK.acquire(blocking=False):
+        return
+
+    def run() -> None:
+        try:
+            from oae.api.job_runner import JobRunner
+
+            JobRunner().drain_authorized_queue(
+                worker_name="prompt-mission", max_jobs=6, operation="prompt_mission")
+        except Exception:
+            pass
+        finally:
+            _DRAIN_LOCK.release()
+
+    threading.Thread(target=run, daemon=True, name="oae-prompt-drain").start()
 
 
 def execute_stage(tenant_id: str, mission_id: str, stage: str) -> dict[str, Any]:
