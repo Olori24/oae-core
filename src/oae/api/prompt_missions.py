@@ -773,13 +773,44 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
-def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
-    """Premium working preview app, not a brief render.
+def _app_domain(mission: dict[str, Any]) -> str:
+    text = " ".join([
+        str(mission.get("prompt") or ""), str(mission.get("name") or ""),
+        str((mission.get("brief") or {}).get("product_name") or ""),
+        " ".join(str(w) for w in (mission.get("brief") or {}).get("core_workflows") or []),
+    ]).lower()
+    if any(k in text for k in ("bakery", "baker", "bread", "pastry", "cake shop")):
+        return "bakery"
+    if any(k in text for k in ("restaurant", "menu", "kitchen", "diner", "food order")):
+        return "restaurant"
+    if "solar" in text:
+        return "solar"
+    return "booking"
 
-    Chat-simple prompt in, working software out: quote calculator, booking
-    form, customer/reminder list and dashboard, all interactive and
-    persisted in localStorage. Brief content is escaped; the only script
-    is this fixed template (CSP allows inline script on /preview/ only).
+
+_CATALOGS: dict[str, dict[str, Any]] = {
+    "restaurant": {
+        "title": "Menu", "queue": "Kitchen queue", "action": "Place order",
+        "items": [("Jollof rice & chicken", 4500), ("Grilled tilapia", 7000),
+                  ("Beef suya plate", 5500), ("Chapman", 2000)],
+        "note": "Orders go straight to the kitchen queue.",
+    },
+    "bakery": {
+        "title": "Today's bakes", "queue": "Pickup queue", "action": "Order for pickup",
+        "items": [("Agege bread loaf", 1500), ("Meat pie", 1200),
+                  ("Chocolate cake slice", 2500), ("Cinnamon roll", 1800)],
+        "note": "Order ahead, pick up fresh from the counter.",
+    },
+}
+
+
+def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
+    """Domain-specific working app: restaurant/bakery/solar/booking.
+
+    The template must match the prompt's domain — a restaurant app shows a
+    menu, ordering and kitchen queue, never a solar quote. Solar quoting
+    appears only for solar prompts. Brief content is escaped; one fixed
+    script per domain, persisted in localStorage.
     """
     brief = mission["brief"] or {}
     generation = build.get("generation") or {}
@@ -787,6 +818,117 @@ def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
     name = esc(str(brief.get("product_name") or mission["name"]))
     workflows = brief.get("core_workflows") or []
     workflow_items = "".join(f"<li>{esc(str(w))}</li>" for w in workflows[:6])
+    domain = _app_domain(mission)
+    if domain in _CATALOGS:
+        cat = _CATALOGS[domain]
+        items_html = "".join(
+            f'<div class="row"><div><b>{esc(n)}</b><br><span class="muted">₦{p:,}</span></div>'
+            f'<button class="ghost" data-add="{esc(n)}" data-price="{p}">Add</button></div>'
+            for n, p in cat["items"])
+        body = f"""
+<div class="grid">
+<section class="card"><h2>{cat['title']}</h2>{items_html}
+<p class="muted">{cat['note']}</p></section>
+<section class="card"><h2>Your order</h2><div id="cart"><p class="muted">Nothing yet — add from the {cat['title'].lower()}.</p></div>
+<div class="quote" id="total">₦0</div>
+<form id="orderForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
+<label>Phone</label><input id="custPhone" required placeholder="+234 ...">
+<button type="submit">{cat['action']}</button><p class="muted" id="msg" role="status"></p></form></section>
+<section class="card"><h2>{cat['queue']}</h2>
+<div class="stats"><div><b id="statOrders">0</b><span>Orders</span></div>
+<div><b id="statSales">₦0</b><span>Sales</span></div>
+<div><b id="statQueue">0</b><span>In queue</span></div></div>
+<div id="queue" style="margin-top:1rem"><p class="muted">No orders yet.</p></div></section>
+</div>"""
+        script = """
+const $=id=>document.getElementById(id);const KEY="oae.app.orders.v1";
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||[]}catch{return[]}};
+const save=o=>localStorage.setItem(KEY,JSON.stringify(o));let cart=[];
+const money=n=>"₦"+n.toLocaleString();
+function renderCart(){const t=cart.reduce((s,x)=>s+x.price,0);
+ $("cart").innerHTML=cart.length?cart.map(x=>'<div class="row"><span>'+x.name+'</span><b>'+money(x.price)+'</b></div>').join(""):'<p class="muted">Nothing yet.</p>';
+ $("total").textContent=money(t);return t;}
+document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{cart.push({name:b.dataset.add,price:+b.dataset.price});renderCart();});
+function render(){const o=load();$("statOrders").textContent=o.length;
+ $("statSales").textContent=money(o.reduce((s,x)=>s+x.total,0));
+ $("statQueue").textContent=o.filter(x=>!x.done).length;
+ $("queue").innerHTML=o.length?o.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.items.join(", ")+" · "+money(x.total)+(x.done?" · done ✓":" · in queue")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":"Complete")+"</button></div>").join(""):'<p class="muted">No orders yet.</p>';
+ document.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const a=load();a[+b.dataset.done].done=true;save(a);render();});}
+$("orderForm").addEventListener("submit",e=>{e.preventDefault();if(!cart.length){$("msg").textContent="Add something first.";return;}
+ const o=load();o.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),items:cart.map(x=>x.name),total:renderCart(),done:false});
+ save(o);cart=[];renderCart();render();$("msg").textContent="Order placed ✓ It is in the queue.";e.target.reset();});
+renderCart();render();
+"""
+    elif domain == "solar":
+        body = """
+<div class="grid">
+<section class="card"><h2>Instant quote calculator</h2>
+<label>Home size (m²): <b id="sizeOut">120</b></label>
+<input id="size" type="range" min="40" max="400" value="120">
+<label>Solar panels: <b id="panelsOut">12</b></label>
+<input id="panels" type="range" min="4" max="40" value="12">
+<label>Battery storage</label>
+<select id="battery"><option value="0">None</option><option value="1800">5 kWh (+$1,800)</option><option value="3200">10 kWh (+$3,200)</option></select>
+<p class="muted">Estimated installed price</p><div class="quote" id="quote">$0</div>
+<p class="muted" id="savings"></p></section>
+<section class="card"><h2>Book an installation</h2>
+<form id="bookingForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
+<label>Phone</label><input id="custPhone" required placeholder="+234 ...">
+<label>Preferred date</label><input id="custDate" type="date" required>
+<button type="submit">Book my installation</button><p class="muted" id="msg" role="status"></p></form></section>
+<section class="card"><h2>Admin dashboard</h2>
+<div class="stats"><div><b id="statBookings">0</b><span>Bookings</span></div>
+<div><b id="statRevenue">$0</b><span>Pipeline</span></div>
+<div><b id="statReminders">0</b><span>Reminders</span></div></div>
+<div id="customers" style="margin-top:1rem"><p class="muted">No bookings yet.</p></div></section>
+</div>"""
+        script = """
+const $=id=>document.getElementById(id);const KEY="oae.app.bookings.v1";
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||[]}catch{return[]}};
+const save=b=>localStorage.setItem(KEY,JSON.stringify(b));
+function quote(){const size=+$("size").value,panels=+$("panels").value,batt=+$("battery").value;
+ $("sizeOut").textContent=size;$("panelsOut").textContent=panels;
+ const total=Math.round(panels*420+size*18+batt);$("quote").textContent="$"+total.toLocaleString();
+ $("savings").textContent="Estimated saving ≈ $"+Math.round(panels*96).toLocaleString()+"/year";return total;}
+["size","panels","battery"].forEach(id=>$(id).addEventListener("input",quote));
+function render(){const b=load();$("statBookings").textContent=b.length;
+ $("statRevenue").textContent="$"+b.reduce((s,x)=>s+(x.quote||0),0).toLocaleString();
+ $("statReminders").textContent=b.filter(x=>!x.reminded).length;
+ $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.date+" · $"+(x.quote||0).toLocaleString()+(x.reminded?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.reminded?"Done":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
+ document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{const a=load();a[+btn.dataset.remind].reminded=true;save(a);render();});}
+$("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load();
+ b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),date:$("custDate").value,quote:quote(),reminded:false});
+ save(b);render();$("msg").textContent="Booked ✓ We will remind you before "+$("custDate").value+".";e.target.reset();});
+quote();render();
+"""
+    else:
+        body = """
+<div class="grid">
+<section class="card"><h2>Book a service</h2>
+<form id="bookingForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
+<label>Phone</label><input id="custPhone" required placeholder="+234 ...">
+<label>Service needed</label><input id="service" required placeholder="What do you need?">
+<label>Preferred date</label><input id="custDate" type="date" required>
+<button type="submit">Book now</button><p class="muted" id="msg" role="status"></p></form></section>
+<section class="card"><h2>Admin dashboard</h2>
+<div class="stats"><div><b id="statBookings">0</b><span>Bookings</span></div>
+<div><b id="statUpcoming">0</b><span>Upcoming</span></div>
+<div><b id="statReminders">0</b><span>Reminders</span></div></div>
+<div id="customers" style="margin-top:1rem"><p class="muted">No bookings yet.</p></div></section>
+</div>"""
+        script = """
+const $=id=>document.getElementById(id);const KEY="oae.app.bookings.v1";
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||[]}catch{return[]}};
+const save=b=>localStorage.setItem(KEY,JSON.stringify(b));
+function render(){const b=load();$("statBookings").textContent=b.length;
+ $("statUpcoming").textContent=b.length;$("statReminders").textContent=b.filter(x=>!x.reminded).length;
+ $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.service.replace(/[<>&"]/g,"")+" · "+x.date+(x.reminded?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.reminded?"Done":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
+ document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{const a=load();a[+btn.dataset.remind].reminded=true;save(a);render();});}
+$("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load();
+ b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),service:$("service").value.trim(),date:$("custDate").value,reminded:false});
+ save(b);render();$("msg").textContent="Booked ✓ See you on "+$("custDate").value+".";e.target.reset();});
+render();
+"""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -807,71 +949,26 @@ label{{display:block;font-size:.8rem;color:#a7bcb0;margin:.7rem 0 .3rem}}
 input,select{{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);background:#08170e;color:var(--paper);padding:.6rem .7rem;font-size:16px}}
 input[type=range]{{padding:0}}
 button{{min-height:44px;border:0;border-radius:11px;padding:.65rem 1rem;font-weight:700;cursor:pointer;background:var(--gold);color:#1c1602;width:100%;margin-top:.9rem}}
-button.ghost{{background:#0c2115;color:#dff7e8;border:1px solid var(--line);width:auto;margin:0;padding:.4rem .7rem;min-height:36px}}
+button.ghost{{background:#0c2115;color:#dff7e8;border:1px solid var(--line);width:auto;margin:0;padding:.4rem .7rem;min-height:44px}}
 .quote{{font-size:2rem;font-weight:800;color:var(--mint)}}
 .stats{{display:grid;grid-template-columns:repeat(3,1fr);gap:.7rem;text-align:center}}
 .stats b{{display:block;font-size:1.5rem;color:var(--gold)}}.stats span{{font-size:.72rem;color:#a7bcb0}}
 ul{{padding-left:1.1rem;line-height:1.7}} .row{{display:flex;justify-content:space-between;gap:.6rem;align-items:center;padding:.55rem 0;border-bottom:1px solid var(--line)}}
 .muted{{color:#93b39e;font-size:.85rem;line-height:1.6}} code{{word-break:break-all;color:#9fd8b4}}
-@media(max-width:520px){{main{{padding:1.2rem .8rem 2.5rem}}.stats{{grid-template-columns:repeat(3,1fr)}}}}
+@media(max-width:520px){{main{{padding:1.2rem .8rem 2.5rem}}}}
 </style></head><body>
 <div class="banner">OAE preview — working preview app, not a production deployment. Your entries stay in this browser.</div>
 <main>
 <p class="kicker">GENERATED BY OAE · WORKING PREVIEW</p>
 <h1>{name}</h1>
 <p class="sub">{esc(str(brief.get('problem') or mission['prompt']))}</p>
-<div class="grid">
-<section class="card"><h2>Instant quote calculator</h2>
-<label>Home size (m²): <b id="sizeOut">120</b></label>
-<input id="size" type="range" min="40" max="400" value="120">
-<label>Solar panels: <b id="panelsOut">12</b></label>
-<input id="panels" type="range" min="4" max="40" value="12">
-<label>Battery storage</label>
-<select id="battery"><option value="0">None</option><option value="1800">5 kWh (+$1,800)</option><option value="3200">10 kWh (+$3,200)</option></select>
-<p class="muted">Estimated installed price</p><div class="quote" id="quote">$0</div>
-<p class="muted" id="savings"></p></section>
-<section class="card"><h2>Book an installation</h2>
-<form id="bookingForm">
-<label>Your name</label><input id="custName" required autocomplete="name" placeholder="Adaeze Okafor">
-<label>Phone</label><input id="custPhone" required autocomplete="tel" placeholder="+234 ...">
-<label>Preferred date</label><input id="custDate" type="date" required>
-<button type="submit">Book my installation</button>
-<p class="muted" id="bookingMsg" role="status"></p></form></section>
-<section class="card"><h2>Admin dashboard</h2>
-<div class="stats"><div><b id="statBookings">0</b><span>Bookings</span></div>
-<div><b id="statRevenue">$0</b><span>Pipeline revenue</span></div>
-<div><b id="statReminders">0</b><span>Reminders due</span></div></div>
-<h2 style="margin-top:1.1rem">Customers &amp; reminders</h2>
-<div id="customers"><p class="muted">No bookings yet — add one and it appears here, saved in this browser.</p></div></section>
-</div>
+{body}
 <section class="card"><h2>What OAE built from your prompt</h2><ul>{workflow_items}</ul>
 <p class="muted">Build evidence: generated files {esc(str(build.get('file_count')))} ·
 readiness {esc(str(generation.get('readiness_score')))} · status {esc(str(generation.get('status')))} ·
 manifest <code>{esc(str(build.get('manifest_sha256')))}</code></p></section>
 </main>
-<script>
-const $=id=>document.getElementById(id);
-const KEY="oae.preview.bookings.v1";
-const load=()=>{{try{{return JSON.parse(localStorage.getItem(KEY))||[]}}catch{{return[]}}}};
-const save=b=>localStorage.setItem(KEY,JSON.stringify(b));
-function quote(){{const size=+$("size").value,panels=+$("panels").value,batt=+$("battery").value;
- $("sizeOut").textContent=size;$("panelsOut").textContent=panels;
- const total=Math.round(panels*420+size*18+batt);
- $("quote").textContent="$"+total.toLocaleString();
- $("savings").textContent="Estimated saving ≈ $"+Math.round(panels*96).toLocaleString()+"/year · payback ≈ "+(total/(panels*96)).toFixed(1)+" years";
- return total;}}
-["size","panels","battery"].forEach(id=>$(id).addEventListener("input",quote));
-function render(){{const b=load();
- $("statBookings").textContent=b.length;
- $("statRevenue").textContent="$"+b.reduce((s,x)=>s+(x.quote||0),0).toLocaleString();
- $("statReminders").textContent=b.filter(x=>!x.reminded).length;
- $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.date+" · $"+(x.quote||0).toLocaleString()+(x.reminded?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.reminded?"Done":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
- document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{{const all=load();all[+btn.dataset.remind].reminded=true;save(all);render();}});}}
-$("bookingForm").addEventListener("submit",e=>{{e.preventDefault();
- const b=load();b.push({{name:$("custName").value.trim(),phone:$("custPhone").value.trim(),date:$("custDate").value,quote:quote(),reminded:false}});
- save(b);render();$("bookingMsg").textContent="Booked ✓ We will remind you before "+$("custDate").value+".";e.target.reset();}});
-quote();render();
-</script></body></html>"""
+<script>{script}</script></body></html>"""
 
 
 # --------------------------------------------------------------------------
