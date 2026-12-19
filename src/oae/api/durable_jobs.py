@@ -150,7 +150,7 @@ class DurableJobRepository:
             ).fetchone()
         return str(row[0])
 
-    def claim_next(self, worker_id: str) -> JobLease | None:
+    def claim_next(self, worker_id: str, operation: str | None = None) -> JobLease | None:
         self._require_postgres()
         token = str(uuid4())
         with db() as conn:
@@ -159,6 +159,7 @@ class DurableJobRepository:
                 WITH candidate AS (
                     SELECT job.id FROM jobs AS job
                     WHERE status IN ('queued','retry_scheduled') AND scheduled_at <= now()
+                      AND (? IS NULL OR job.operation = ?)
                       AND (
                         NOT ?
                         OR job.operation <> 'build'
@@ -184,7 +185,7 @@ class DurableJobRepository:
                 RETURNING job.id,job.tenant_id,job.operation,job.payload,job.attempt_count,
                     job.max_attempts,job.lease_expires_at,job.authorization_id
                 """,
-                (settings.worker_authorization_enforcement_enabled, worker_id, token, settings.durable_job_lease_seconds),
+                (operation, operation, settings.worker_authorization_enforcement_enabled, worker_id, token, settings.durable_job_lease_seconds),
             ).fetchone()
             if not row:
                 return None
