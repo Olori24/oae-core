@@ -322,3 +322,33 @@ def test_generated_app_matches_domain_no_template_mismatch():
         assert want in page and want2 in page
         assert banned.lower() not in page.lower()
         assert page.lower().count("<script") == 1
+
+
+def test_ensure_tables_never_runs_ddl_on_postgres(monkeypatch):
+    """Worker regression: oae_worker is DML-only (no CREATE on schema
+    public); runtime CREATE TABLE IF NOT EXISTS hosted_apps died with
+    permission denied even when the table existed. PostgreSQL schema
+    is migration-owned, so _ensure_tables must not touch the DB."""
+    monkeypatch.setattr(pm.settings, "database_url", "postgresql://worker@db/main")
+    assert pm.settings.database_backend == "postgres"
+
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError("runtime DDL/DB access on postgres")
+
+    monkeypatch.setattr(pm, "db", _forbidden)
+    pm._ensure_tables()  # must be a no-op, not permission denied
+    assert not hasattr(pm, "_HOSTED_APPS_DDL")
+    assert not hasattr(pm, "_POSTGRES_DDL")
+
+
+def test_hosted_apps_migration_grants_worker_dml_not_ddl():
+    from oae.api.migrations import migration_files
+
+    sql = {path.name: path.read_text(encoding="utf-8") for path in migration_files()}
+    hosted = sql["0109_hosted_apps_worker_grants.sql"]
+    assert "CREATE TABLE IF NOT EXISTS hosted_apps" in hosted
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON" in hosted
+    assert "hosted_apps, prompt_missions, prompt_mission_events" in hosted
+    assert "TO oae_worker" in hosted
+    assert "GRANT CREATE" not in hosted
+    assert "oae_worker_access" in hosted
