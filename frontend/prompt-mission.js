@@ -75,6 +75,7 @@
       <div id="oae-pm-body" hidden>
         <ol id="oae-pm-stages" class="oae-pm-stages" aria-label="Mission stages"></ol>
         <div id="oae-pm-plan" class="oae-pm-card"></div>
+        <p id="oae-pm-watchdog" class="oae-pm-message" role="status" aria-live="polite" hidden></p>
         <div id="oae-pm-gate" class="oae-pm-gate" hidden>
           <p><strong>Approval gate.</strong> Review the plan above. Approving starts the build, verification, and preview deploy jobs. Nothing is generated before you approve.</p>
           <div class="oae-pm-actions">
@@ -226,7 +227,7 @@
     $("oae-pm-empty").hidden = true;
     $("oae-pm-body").hidden = false;
     const dot = $("oae-pm-toggle-dot");
-    if (dot) dot.hidden = !["awaiting_approval", "preview_ready"].includes(mission.status);
+    if (dot) dot.hidden = !["awaiting_approval", "preview_ready"].includes(mission.status) && !(mission.watchdog || {}).stale;
     const badge = $("oae-pm-status");
     badge.hidden = false;
     badge.textContent = mission.status.replace(/_/g, " ").toUpperCase();
@@ -265,12 +266,24 @@
       preview.hidden = true;
       preview.innerHTML = "";
     }
+    const watchdog = mission.watchdog || {};
+    const watchdogEl = $("oae-pm-watchdog");
+    if (watchdogEl) {
+      const showWatchdog = Boolean(watchdog.message || watchdog.stale);
+      watchdogEl.hidden = !showWatchdog;
+      watchdogEl.textContent = showWatchdog
+        ? `Watchdog: ${watchdog.message || "build looks stuck"}${watchdog.seconds_waiting != null ? ` (waiting ${watchdog.seconds_waiting}s)` : ""}`
+        : "";
+    }
     const retryBox = $("oae-pm-retry");
-    if (["failed", "verification_failed"].includes(mission.status)) {
+    if (["failed", "verification_failed"].includes(mission.status) || watchdog.retry_available) {
       retryBox.hidden = false;
       $("oae-pm-retry-text").textContent = mission.status === "verification_failed"
         ? "Verification did not pass, so the preview was not deployed. Retry regenerates and re-verifies."
-        : "A stage failed. The timeline above shows where; retry resumes from the failed stage.";
+        : watchdog.stale
+          ? "This build looks stuck. Retry reclaims/drains the queue or requeues the stage — no duplicate build."
+          : "A stage failed. The timeline above shows where; retry resumes from the failed stage.";
+      $("oae-pm-retry-button").textContent = watchdog.stale ? "Retry stuck build" : "Retry mission";
     } else {
       retryBox.hidden = true;
     }

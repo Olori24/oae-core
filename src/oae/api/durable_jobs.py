@@ -150,6 +150,15 @@ class DurableJobRepository:
             ).fetchone()
         return str(row[0])
 
+    def heartbeat_worker(self, worker_id: str) -> None:
+        """Refresh worker liveness so stale workers are distinguishable from idle ones."""
+        self._require_postgres()
+        with db() as conn:
+            conn.execute(
+                "UPDATE workers SET state='ready',last_heartbeat_at=now() WHERE id=?",
+                (worker_id,),
+            )
+
     def claim_next(self, worker_id: str, operation: str | None = None) -> JobLease | None:
         self._require_postgres()
         token = str(uuid4())
@@ -332,12 +341,12 @@ class DurableJobRepository:
                 )
                 terminal = attempt_count >= max_attempts
                 next_status = "failed" if terminal else "retry_scheduled"
-                retry_at = None if terminal else datetime.now(timezone.utc) + timedelta(
-                    seconds=min(settings.durable_job_retry_max_seconds, 2 ** attempt_count)
-                )
+                # Lease expiry already waited out the lease; requeue now
+                # instead of adding backoff that leaves builds silently stuck.
+                retry_at = None if terminal else datetime.now(timezone.utc)
                 changed = conn.execute(
                     """
-                    UPDATE jobs SET status=?,scheduled_at=COALESCE(?,scheduled_at),worker_id=NULL,
+                    UPDATE jobs SET status=?,scheduled_at=COALESCE(?,scheduled_at),failure_code='lease_expired',worker_id=NULL,
                         lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',
                         completed_at=CASE WHEN ? THEN now() ELSE completed_at END,updated_at=now()
                     WHERE id=? AND tenant_id=? AND status='running' AND lease_expires_at < now()

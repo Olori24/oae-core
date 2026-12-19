@@ -67,6 +67,9 @@ def _worker_loop(stop: threading.Event, *, name: str, pool: str, poll_seconds: f
                 worker = DurableWorker(repository, worker_id)
                 # Alive while executing a long job, not only between cycles.
                 _set_state(worker_alive=True, worker_last_error=None)
+                _hb = getattr(repository, 'heartbeat_worker', None)
+                if _hb:
+                    _hb(worker_id)
                 recovered = repository.recover_expired_leases()
                 ran = worker.run_once()
                 _set_state(
@@ -142,6 +145,10 @@ class _HealthHandler(BaseHTTPRequestHandler):
                     "service": "oae-background",
                     "worker": state["worker_alive"],
                     "relay": state["relay_alive"],
+                    "worker_last_cycle_age_seconds": (
+                        round(time.time() - state["worker_last_cycle_at"], 1)
+                        if state["worker_last_cycle_at"] else None
+                    ),
                 },
             )
         elif self.path == "/ready":

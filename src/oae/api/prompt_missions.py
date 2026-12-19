@@ -299,7 +299,11 @@ def hosted_path(mission: dict[str, Any]) -> str:
     return f"/apps/{hosted_slug(mission)}"
 
 
-def _public(mission: dict[str, Any], request: Request | None = None) -> dict[str, Any]:
+def _public(
+    mission: dict[str, Any],
+    request: Request | None = None,
+    watchdog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     result = {key: value for key, value in mission.items() if key != "tenant_id"}
     result["preview_url"] = None
     if mission["status"] == "preview_ready":
@@ -309,8 +313,188 @@ def _public(mission: dict[str, Any], request: Request | None = None) -> dict[str
         live = hosted_path(mission)
         result["live_path"] = live
         result["live_url"] = str(request.base_url).rstrip("/") + live if request else live
-    result["terminal"] = mission["status"] in TERMINAL_STATUSES
+    if watchdog is not None:
+        result["watchdog"] = watchdog
+    # A failed stage whose job is retrying is not terminal: keep polling.
+    retrying = bool(watchdog and watchdog.get("state") in {
+        "queued", "stale_queued", "running", "retry_scheduled", "requeued",
+    })
+    result["terminal"] = mission["status"] in TERMINAL_STATUSES and not retrying
     return result
+
+
+# --------------------------------------------------------------------------
+# Stuck-build watchdog: self-healing drain, expired-lease reclaim,
+# stale-queue visibility and retry. A mission must never sit in
+# "building" forever because a worker died, a lease expired, a job
+# terminally failed, or the chain enqueue was lost.
+# --------------------------------------------------------------------------
+
+WATCHDOG_STALE_SECONDS = 90
+WATCHDOG_MAX_REQUEUES = 5
+_WATCHDOG_LAST_HEAL: dict[str, float] = {}
+_ACTIVE_STATUSES = {"building", "verifying", "deploying"}
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _latest_job(mission: dict[str, Any]) -> dict[str, Any] | None:
+    if not _durable():
+        return None
+    with db(mission["tenant_id"]) as conn:
+        row = conn.execute(
+            "SELECT id,status,payload,attempt_count,max_attempts,scheduled_at,"
+            "lease_expires_at,updated_at,failure_code,created_at FROM jobs "
+            "WHERE tenant_id=? AND operation='prompt_mission' AND correlation_id=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (mission["tenant_id"], mission["id"]),
+        ).fetchone()
+    if not row:
+        return None
+    payload = _json(row[2])
+    return {
+        "id": str(row[0]), "status": str(row[1]),
+        "stage": payload.get("stage") if isinstance(payload, dict) else None,
+        "attempt_count": int(row[3] or 0), "max_attempts": int(row[4] or 0),
+        "scheduled_at": _parse_dt(row[5]), "lease_expires_at": _parse_dt(row[6]),
+        "updated_at": _parse_dt(row[7]), "failure_code": row[8],
+        "created_at": _parse_dt(row[9]),
+    }
+
+
+def _next_incomplete_stage(mission: dict[str, Any]) -> str | None:
+    for stage_id in JOB_STAGES:
+        if _stage(mission, stage_id)["status"] != "completed":
+            return stage_id
+    return None
+
+
+def _watchdog(mission: dict[str, Any], *, heal: bool = False) -> dict[str, Any]:
+    """Describe queue health for a mission; optionally self-heal it.
+
+    Healing (throttled per mission): reclaim expired leases, and if the
+    latest job is dead/missing while the mission is still active and
+    stale, requeue the next incomplete stage exactly once per attempt.
+    """
+    now = datetime.now(timezone.utc)
+    info: dict[str, Any] = {
+        "state": "idle", "stale": False, "retry_available": False,
+        "job_status": None, "stage": None, "attempt_count": None,
+        "max_attempts": None, "seconds_waiting": None,
+        "message": None, "healed": None,
+    }
+    if mission["status"] not in _ACTIVE_STATUSES and mission["status"] != "failed":
+        return info
+    if not _durable():
+        info["state"] = "local"
+        return info
+    if heal:
+        last = _WATCHDOG_LAST_HEAL.get(mission["id"], 0.0)
+        if time.monotonic() - last >= 10:
+            _WATCHDOG_LAST_HEAL[mission["id"]] = time.monotonic()
+            try:
+                recovered = DurableJobRepository().recover_expired_leases()
+                if recovered:
+                    info["healed"] = f"recovered_{recovered}_expired_lease(s)"
+            except Exception:
+                pass
+    try:
+        job = _latest_job(mission)
+    except Exception:
+        info["state"] = "unknown"
+        return info
+    updated = _parse_dt(mission.get("updated_at")) or now
+    waiting = max(0, int((now - updated).total_seconds()))
+    info["seconds_waiting"] = waiting
+    stale = waiting >= WATCHDOG_STALE_SECONDS
+    if job is None:
+        info.update(state="missing_job", stale=stale, retry_available=stale,
+                    message="No build job found for this mission." if stale else None)
+    else:
+        info.update(job_status=job["status"], stage=job["stage"],
+                    attempt_count=job["attempt_count"], max_attempts=job["max_attempts"])
+        status = job["status"]
+        if status == "queued":
+            job_wait = int((now - (job["created_at"] or now)).total_seconds())
+            info["seconds_waiting"] = max(waiting, job_wait)
+            info["stale"] = info["seconds_waiting"] >= WATCHDOG_STALE_SECONDS
+            info["state"] = "stale_queued" if info["stale"] else "queued"
+            info["retry_available"] = info["stale"]
+            if info["stale"]:
+                info["message"] = "Build is queued longer than expected; watchdog is draining the queue."
+        elif status == "retry_scheduled":
+            due = job["scheduled_at"] is None or job["scheduled_at"] <= now
+            info["state"] = "retry_scheduled"
+            info["stale"] = due and stale
+            info["retry_available"] = info["stale"]
+            info["message"] = "A stage failed and an automatic retry is scheduled."
+        elif status == "running":
+            expired = bool(job["lease_expires_at"] and job["lease_expires_at"] < now)
+            info["state"] = "expired_lease" if expired else "running"
+            info["stale"] = expired
+            info["retry_available"] = expired
+            if expired:
+                info["message"] = "Worker lease expired; watchdog is reclaiming the build."
+        elif status in {"failed", "completed"}:
+            # Dead job but mission still active = lost chain / terminal
+            # failure never reconciled. Stale once past the threshold.
+            info["state"] = "dead_job" if mission["status"] in _ACTIVE_STATUSES else "failed"
+            info["stale"] = stale and mission["status"] in _ACTIVE_STATUSES
+            info["retry_available"] = info["stale"] or mission["status"] == "failed"
+            if info["stale"]:
+                info["message"] = "Build job ended without finishing the mission; watchdog is requeueing it."
+        else:
+            info["state"] = status
+    if heal and info["state"] in {"missing_job", "dead_job"} and info["stale"]:
+        if mission["attempts"] < WATCHDOG_MAX_REQUEUES and _requeue_watchdog(mission):
+            info.update(state="requeued", stale=False, retry_available=False,
+                        healed="requeued", message="Watchdog requeued the stuck build.")
+        elif mission["attempts"] >= WATCHDOG_MAX_REQUEUES:
+            mission["status"] = "failed"
+            _save_mission(mission)
+            _emit(mission, "watchdog.gave_up",
+                  "Watchdog stopped requeueing after repeated failures; manual retry is available.")
+            info.update(state="failed", retry_available=True,
+                        message="Build kept failing; use Retry mission.")
+    return info
+
+
+def _requeue_watchdog(mission: dict[str, Any]) -> bool:
+    """Atomically claim one watchdog requeue and enqueue the next stage."""
+    next_stage = _next_incomplete_stage(mission)
+    if next_stage is None:
+        return False
+    with db(mission["tenant_id"]) as conn:
+        changed = conn.execute(
+            "UPDATE prompt_missions SET attempts=attempts+1,updated_at=? "
+            "WHERE id=? AND tenant_id=? AND attempts=?",
+            (_now(), mission["id"], mission["tenant_id"], mission["attempts"]),
+        ).rowcount
+    if changed != 1:
+        return False
+    mission["attempts"] += 1
+    record = _stage(mission, next_stage)
+    if record["status"] in {"failed", "blocked", "running"}:
+        record.update(status="pending", started_at=None, completed_at=None, detail=None)
+    mission["status"] = {"build": "building", "verify": "verifying",
+                         "deploy_preview": "deploying"}[next_stage]
+    _save_mission(mission)
+    _emit(mission, "watchdog.requeued",
+          f"Watchdog requeued {STAGE_TITLES[next_stage]} (attempt {mission['attempts']}).",
+          stage=next_stage, data={"attempts": mission["attempts"]})
+    _enqueue_stage(mission, next_stage)
+    return True
+
 
 
 # --------------------------------------------------------------------------
@@ -1053,12 +1237,15 @@ def get_prompt_mission(
     mission = _get_mission(principal.tenant_id, mission_id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
+    watchdog = _watchdog(mission, heal=True)
     if _durable() and mission["status"] in ("building", "verifying", "deploying"):
-        # Poll-driven progress: serverless may kill the approve handler's
-        # background drain and the worker may lag; each poll nudges the
+        # Poll-driven progress + watchdog: serverless may kill the approve
+        # handler's background drain and the worker may lag; each poll
+        # reclaims expired leases (in _watchdog) and nudges the
         # prompt-mission queue (operation-filtered, lease-fenced).
         background_tasks.add_task(_drain_durable)
-    return _public(mission, request)
+        mission = _get_mission(principal.tenant_id, mission_id) or mission
+    return _public(mission, request, watchdog)
 
 
 def _decide(
@@ -1151,14 +1338,26 @@ def retry_prompt_mission(
     mission = _get_mission(principal.tenant_id, mission_id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
-    if mission["status"] not in {"failed", "verification_failed"}:
+    watchdog = _watchdog(mission, heal=True)
+    if mission["status"] in _ACTIVE_STATUSES and watchdog.get("retry_available"):
+        if watchdog["state"] in {"stale_queued", "retry_scheduled", "expired_lease"}:
+            # Job still exists: visible retry = reclaim + drain now,
+            # never enqueue a duplicate stage job.
+            if _durable():
+                background_tasks.add_task(_drain_durable)
+            _emit(mission, "watchdog.retry_requested",
+                  f"Retry requested by {principal.principal_id}; watchdog draining the queue.")
+            return _public(mission, request, watchdog)
+        # dead/missing job: fall through to requeue below
+    elif mission["status"] not in {"failed", "verification_failed"}:
         raise HTTPException(
-            status_code=409, detail=f"Mission is {mission['status']}; only failed missions retry."
+            status_code=409,
+            detail=f"Mission is {mission['status']}; only failed or stuck missions retry.",
         )
     mission["attempts"] += 1
     for stage_id in JOB_STAGES:
         record = _stage(mission, stage_id)
-        if record["status"] in {"failed", "blocked"}:
+        if record["status"] in {"failed", "blocked", "running"}:
             record.update(status="pending", started_at=None, completed_at=None, detail=None)
     # A verification failure means generation evidence was not good enough;
     # regenerate from build rather than re-checking the same artifact.
@@ -1227,12 +1426,14 @@ def poll_prompt_mission_events(
         ]
         if events or time.monotonic() >= deadline:
             fresh = _get_mission(principal.tenant_id, mission_id) or mission
+            watchdog = _watchdog(fresh)
             return {
                 "events": events,
                 "cursor": events[-1]["seq"] if events else after,
                 "next_after": events[-1]["seq"] if events else after,
                 "status": fresh["status"],
-                "terminal": fresh["status"] in TERMINAL_STATUSES,
+                "terminal": _public(fresh, watchdog=watchdog)["terminal"],
+                "watchdog": watchdog,
                 "stages": fresh["stages"],
             }
         time.sleep(min(0.25, max(deadline - time.monotonic(), 0)))

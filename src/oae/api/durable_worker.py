@@ -76,6 +76,9 @@ class DurableWorker:
         while not stop_heartbeat.wait(interval):
             try:
                 self.repository.renew_lease(lease)
+                heartbeat = getattr(self.repository, 'heartbeat_worker', None)
+                if heartbeat:
+                    heartbeat(self.worker_id)
             except LeaseLost:
                 lease_lost.set()
                 return

@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -10,7 +11,7 @@ from uuid import uuid4
 from oae.api.agent_runs import AgentRunRepository
 from oae.api.config import settings
 from oae.api.db import db
-from oae.api.durable_jobs import DurableJobRepository
+from oae.api.durable_jobs import DurableJobRepository, LeaseLost
 from oae.api.github import GitHubPublicAnalyzer
 from oae.api.github_writer import GitHubRepositoryWriter
 from oae.api.mission_results import build_result
@@ -100,8 +101,21 @@ class JobRunner:
             pool="engineering",
             capabilities={"serverless": True, "governed_execution": True},
         )
+        # Self-healing drain: reclaim expired leases before claiming, so a
+        # dead worker's build is retried by whoever polls next instead of
+        # sitting in "running" forever.
+        try:
+            repository.recover_expired_leases()
+        except Exception:
+            logger.exception("drain_recover_expired_leases_failed")
         processed = 0
         for _ in range(max_jobs):
+            try:
+                _hb = getattr(repository, 'heartbeat_worker', None)
+                if _hb:
+                    _hb(worker_id)
+            except Exception:
+                logger.exception("drain_worker_heartbeat_failed")
             lease = repository.claim_next(worker_id, operation=operation)
             if lease is None:
                 break
@@ -110,8 +124,33 @@ class JobRunner:
         return processed
 
     def run_lease(self, lease) -> None:
-        """Execute exactly one leased job and fence completion through the durable queue."""
+        """Execute exactly one leased job and fence completion through the durable queue.
+
+        A heartbeat thread renews the lease while dispatch runs (builds can
+        outlive the 60s lease); without it inline/serverless drains lost
+        their lease mid-build and completion raised LeaseLost. Failures
+        retry while attempts remain instead of terminally failing the job.
+        """
         repository = DurableJobRepository()
+        stop_heartbeat = threading.Event()
+        lease_lost = threading.Event()
+
+        def heartbeat() -> None:
+            interval = max(settings.durable_job_lease_seconds / 3, 1)
+            while not stop_heartbeat.wait(interval):
+                try:
+                    repository.renew_lease(lease)
+                    _hb = getattr(repository, 'heartbeat_worker', None)
+                    if _hb:
+                        _hb(lease.worker_id)
+                except LeaseLost:
+                    lease_lost.set()
+                    return
+                except Exception:
+                    logger.exception("leased_job_heartbeat_failed job_id=%s", lease.job_id)
+
+        thread = threading.Thread(target=heartbeat, daemon=True, name="oae-lease-heartbeat")
+        thread.start()
         try:
             result = self._dispatch(
                 lease.operation,
@@ -119,13 +158,37 @@ class JobRunner:
                 lease.job_id,
                 tenant_id=lease.tenant_id,
             )
-            repository.complete(lease, result)
         except Exception as exc:
             logger.error(
                 "leased_job_execution_failed",
                 extra={"job_id": lease.job_id, "operation": lease.operation, "error_type": type(exc).__name__},
             )
-            repository.fail(lease, "mission_execution_failed", _safe_failure_result(lease.operation, exc))
+            if not lease_lost.is_set():
+                try:
+                    if lease.attempt_number < lease.max_attempts:
+                        repository.retry(lease, "mission_execution_failed")
+                    else:
+                        repository.fail(
+                            lease, "mission_execution_failed",
+                            _safe_failure_result(lease.operation, exc),
+                        )
+                except LeaseLost:
+                    logger.warning("leased_job_lease_lost job_id=%s", lease.job_id)
+                except Exception:
+                    logger.exception("leased_job_failure_persistence_failed job_id=%s", lease.job_id)
+        else:
+            if lease_lost.is_set():
+                logger.warning("leased_job_lease_lost job_id=%s", lease.job_id)
+            else:
+                try:
+                    repository.complete(lease, result)
+                except LeaseLost:
+                    logger.warning("leased_job_lease_lost job_id=%s", lease.job_id)
+                except Exception:
+                    logger.exception("leased_job_completion_persistence_failed job_id=%s", lease.job_id)
+        finally:
+            stop_heartbeat.set()
+            thread.join(timeout=1)
 
     def _dispatch(
         self,
