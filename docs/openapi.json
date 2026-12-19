@@ -1704,6 +1704,25 @@
         "title": "PullRequestRequest",
         "type": "object"
       },
+      "ReconnectCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "credential": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential"
+          }
+        },
+        "title": "ReconnectCreate",
+        "type": "object"
+      },
       "RenameConversation": {
         "additionalProperties": false,
         "properties": {
@@ -7751,6 +7770,68 @@
           }
         ],
         "summary": "Disconnect Connection",
+        "tags": [
+          "tool-connections"
+        ]
+      }
+    },
+    "/v1/tool-connections/{connection_id}/reconnect": {
+      "post": {
+        "operationId": "reconnect_connection_v1_tool_connections__connection_id__reconnect_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReconnectCreate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reconnect Connection",
         "tags": [
           "tool-connections"
         ]
