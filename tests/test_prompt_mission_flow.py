@@ -313,7 +313,7 @@ def test_generated_app_matches_domain_no_template_mismatch():
     cases = {
         "Build an app for my restaurant": ("Menu", "Kitchen queue", "solar"),
         "Build an app for my bakery": ("Today's bakes", "Pickup queue", "solar"),
-        "Build an app for my solar business": ("solar quote", "Book an installation", "Kitchen"),
+        "Build an app for my solar business": ("Instant quote calculator", "Book an installation", "Kitchen"),
     }
     for prompt, (want, want2, banned) in cases.items():
         mission = {"prompt": prompt, "name": "X",

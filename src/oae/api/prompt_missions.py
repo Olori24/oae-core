@@ -862,7 +862,7 @@ renderCart();render();
     elif domain == "solar":
         body = """
 <div class="grid">
-<section class="card"><h2>Instant solar quote calculator</h2>
+<section class="card"><h2>Instant quote calculator</h2>
 <label>Home size (m²): <b id="sizeOut">120</b></label>
 <input id="size" type="range" min="40" max="400" value="120">
 <label>Solar panels: <b id="panelsOut">12</b></label>
