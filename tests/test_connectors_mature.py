@@ -90,8 +90,10 @@ def test_oauth_flow_creates_connection_without_leaking_token(tmp_path, monkeypat
     assert "gho_secret_token" not in str(conn)
 
     # Tampered state refused.
-    bad = client.get("/v1/tool-connections/oauth/github/callback?code=x&state=bad.bad")
-    assert bad.status_code == 400
+    bad = client.get("/v1/tool-connections/oauth/github/callback?code=x&state=bad.bad",
+                     follow_redirects=False)
+    assert bad.status_code == 303  # resilient: home with reason, no raw error page
+    assert "connect_error=github" in bad.headers["location"]
 
     # Disconnect clears credential, keeps record.
     disconnected = client.post(f"/v1/tool-connections/{conn['id']}/disconnect", headers=headers)

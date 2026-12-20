@@ -143,13 +143,14 @@
           <div id="oae-messages" class="oae-messages" aria-live="polite" aria-busy="false"></div>
         </section>
         <section class="oae-composer-wrap">
-          <button id="oae-advanced-toggle" type="button" class="oae-advanced-toggle" aria-expanded="false">Advanced ▾</button>
+          <button id="oae-advanced-toggle" type="button" class="oae-advanced-toggle" aria-expanded="false" title="Close advanced settings">Advanced &amp; mode ✕</button>
           <div class="oae-toolbar">
             <label class="oae-select"><span>MODE</span><select id="oae-mode"><option value="ask">BUILD · from idea</option><option value="plan">PLAN · prepare changes</option><option value="execute">EXECUTE · authorized changes</option></select></label>
             <div class="oae-repository-picker"><label class="oae-select"><span>REPOSITORY</span><select id="oae-repository"><option value="">Current / none</option></select></label><button id="oae-repository-add-toggle" type="button" class="oae-continuity-button" aria-expanded="false">＋ Add repo</button></div>
             <label class="oae-input-mini"><span>WORKSPACE</span><input id="oae-workspace" placeholder="ready workspace id" /></label>
           </div>
 
+          <p class="oae-advanced-note">Ask is read-only. Plan prepares. Execute requires an active governed authorization.</p>
           <form id="oae-repository-add-form" class="oae-repository-add-form" hidden>
             <label><span>GITHUB REPOSITORY URL</span><input id="oae-repository-url" type="text" inputmode="url" placeholder="https://github.com/owner/repository" autocomplete="url" required /></label>
             <label><span>DEFAULT BRANCH</span><input id="oae-repository-branch" type="text" value="main" maxlength="255" pattern="[A-Za-z0-9._/-]+" required /></label>
@@ -190,14 +191,19 @@
             <span>Connected clients (Claude / ChatGPT)</span>
             <div id="oae-clients-list" aria-busy="false"></div>
           </div>
+          <div id="oae-pending-attachments" class="oae-pending-attachments" aria-live="polite"></div>
           <form id="oae-composer-form" class="oae-composer">
-            <button id="oae-attach" type="button" class="oae-icon-button" title="Attach document, image, audio or video">＋</button>
+            <button id="oae-plus" type="button" class="oae-icon-button oae-plus" aria-label="Add attachment or open advanced settings" aria-haspopup="menu" aria-expanded="false" aria-controls="oae-plus-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+            <div id="oae-plus-menu" class="oae-plus-menu" role="menu" hidden>
+              <button id="oae-attach" type="button" role="menuitem">Attach file</button>
+              <button id="oae-plus-advanced" type="button" role="menuitem">Advanced &amp; mode</button>
+            </div>
             <input id="oae-file" type="file" hidden accept=".pdf,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.mp4,.mp3,.wav,.m4a" multiple />
-            <textarea id="oae-input" rows="1" placeholder="Describe an engineering task..."></textarea>
-            <button id="oae-mic" type="button" class="oae-icon-button" title="Voice input">●</button>
-            <button id="oae-send" class="oae-send" type="submit">Send <span>↗</span></button>
+            <textarea id="oae-input" rows="1" placeholder="Message OAE…" aria-label="Message OAE"></textarea>
+            <button id="oae-mic" type="button" class="oae-icon-button" aria-label="Voice input" title="Voice input"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+            <button id="oae-send" class="oae-send" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
           </form>
-          <div id="oae-pending-attachments" class="oae-pending-attachments" aria-live="polite"></div><div class="oae-composer-foot"><span>Ask is read-only. Plan prepares. Execute requires an active governed authorization.</span><span id="oae-attachment-status"></span></div>
+          <div class="oae-composer-foot"><span id="oae-attachment-status" role="status"></span></div>
         </section>
         <nav class="oae-tabbar" aria-label="Workspace">
           <button type="button" class="oae-tab is-active" data-tab="chat" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>Chat</span></button>
@@ -453,7 +459,20 @@
     let params;
     try { params = new URLSearchParams(location.search); } catch { return; }
     const connected = params.get("connected");
-    if (!connected) return;
+    const connectError = params.get("connect_error");
+    if (!connected && !connectError) return;
+    if (connectError) {
+      const label = {github: "GitHub", vercel: "Vercel"}[connectError] || connectError;
+      const reason = params.get("reason") || "sign-in did not complete";
+      const shell = $("oae-command-center");
+      if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
+      toolStatus(`${label} connection failed: ${reason} — tap Connect to retry.`);
+      toast(`${label} connection failed — tap Connect to retry`);
+      params.delete("connect_error"); params.delete("reason");
+      const query = params.toString();
+      try { history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash); } catch {}
+      return;
+    }
     const label = {github: "GitHub", vercel: "Vercel"}[connected] || connected;
     const shell = $("oae-command-center");
     if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
@@ -490,7 +509,7 @@
     setDrawer(false);
     $("oae-signout").onclick = () => { try { localStorage.removeItem(KEY); localStorage.removeItem(SESSION_KEY); } catch {} location.reload(); };
     $("oae-history-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadSessions($("oae-history-search").value.trim()), 180); });
-    $("oae-advanced-toggle").onclick = () => { const shell = $("oae-command-center"); const open = shell.classList.toggle("show-advanced"); $("oae-advanced-toggle").setAttribute("aria-expanded", String(open)); $("oae-advanced-toggle").textContent = open ? "Advanced ▴" : "Advanced ▾"; };
+    $("oae-advanced-toggle").onclick = () => { const shell = $("oae-command-center"); const open = shell.classList.toggle("show-advanced"); $("oae-advanced-toggle").setAttribute("aria-expanded", String(open));  };
     document.querySelectorAll(".oae-tab").forEach(tab => {
       tab.onclick = () => {
         const name = tab.dataset.tab;
@@ -595,7 +614,13 @@
     $("oae-save-checkpoint").onclick = saveCheckpoint;
     $("oae-resume-run").onclick = resumeLatestRun;
     $("oae-composer-form").addEventListener("submit", e => { e.preventDefault(); send(); });
-    $("oae-attach").onclick = () => $("oae-file").click();
+    const plusMenu = $("oae-plus-menu");
+    const setPlusMenu = open => { plusMenu.hidden = !open; $("oae-plus").setAttribute("aria-expanded", String(open)); };
+    $("oae-plus").onclick = e => { e.stopPropagation(); setPlusMenu(plusMenu.hidden); };
+    document.addEventListener("click", e => { if (!plusMenu.hidden && !plusMenu.contains(e.target)) setPlusMenu(false); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !plusMenu.hidden) { setPlusMenu(false); $("oae-plus").focus(); } });
+    $("oae-attach").onclick = () => { setPlusMenu(false); $("oae-file").click(); };
+    $("oae-plus-advanced").onclick = () => { setPlusMenu(false); ensureAdvanced("more"); setTimeout(() => scrollComposerTo($("oae-advanced-toggle")), 0); };
     $("oae-file").onchange = uploadFiles;
     $("oae-mic").onclick = toggleVoice;
     $("oae-mode").onchange = async e => { state.mode = e.target.value; persistMode(state.mode); if (state.conversation) await updateContext(); };
@@ -787,7 +812,7 @@
       const restored = savedId ? await api(`/v1/conversations/${encodeURIComponent(savedId)}`).catch(() => null) : null;
       if (restored) { state.conversation = restored; state.mode = (localStorage.getItem(MODE_KEY) ? savedMode() : (restored.mode || savedMode())); persistMode(state.mode); $("oae-mode").value = state.mode; render(); }
       else await createSession();
-      if (state.conversation) $("oae-attachment-status").textContent = "Conversation restored";
+      
       await loadProjectContinuity();
     } catch (e) {
       toast(e.message || "Unable to open an engineering session.");
@@ -905,7 +930,7 @@
     button.classList.toggle("oae-btn-loading", busy);
     if (busy && !button.style.minWidth) button.style.minWidth = `${button.offsetWidth}px`;
     if (!busy) button.style.minWidth = "";
-    button.innerHTML = busy ? `Sending…` : `${esc(label)} <span aria-hidden="true">↗</span>`;
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`; button.setAttribute("aria-label", busy ? "Sending…" : label);
   }
 
   // Orbit dots only beside clear AI status text (never a lone spinner):
@@ -1037,7 +1062,7 @@
         watchAuthorization(gate.authorization_id);
       }
       await loadSessions();
-    } catch(e) { clearThinking(thinking); toast(e.message); $("oae-attachment-status").textContent = `Send failed: ${e.message}`; } finally { clearThinking(thinking); setComposerBusy(false); if (!$("oae-attachment-status").textContent.startsWith("Send failed")) $("oae-attachment-status").textContent = "Ready"; }
+    } catch(e) { clearThinking(thinking); toast(e.message); $("oae-attachment-status").textContent = `Send failed: ${e.message}`; } finally { clearThinking(thinking); setComposerBusy(false); if (!$("oae-attachment-status").textContent.startsWith("Send failed")) $("oae-attachment-status").textContent = ""; }
   }
 
   function uploadFiles() {

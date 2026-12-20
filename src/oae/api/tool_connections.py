@@ -24,9 +24,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import html
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
@@ -40,7 +40,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from oae.api.auth import (
@@ -53,6 +53,7 @@ from oae.api.config import settings
 from oae.api.db import db
 
 router = APIRouter(tags=["tool-connections"])
+logger = logging.getLogger(__name__)
 
 KINDS = ("mcp_http", "github", "vercel", "http_api", "web")
 MAX_RESPONSE_BYTES = 512 * 1024
@@ -1094,39 +1095,73 @@ def oauth_start(kind: str, body: OAuthStart, request: Request,
     return {"authorize_url": f"{config['authorize_url']}?{urlencode(params)}",
             "scopes": config["scope_labels"]}
 
+def _connect_error_redirect(kind: str, reason: str) -> RedirectResponse:
+    # Browser-facing callback must never strand the user on a raw
+    # 502/JSON page (CEO hit exactly that after connecting GitHub):
+    # always land back in OAE with a plain-language reason + retry.
+    logger.warning("oauth callback failed kind=%s reason=%s", kind, reason)
+    return RedirectResponse(
+        url=f"/?connect_error={quote(kind)}&reason={quote(reason[:160])}",
+        status_code=303)
+
+
 @router.get("/v1/tool-connections/oauth/{kind}/callback")
 def oauth_callback(kind: str, request: Request, code: str = "", state: str = "", error: str = "",
                    error_description: str = ""):
     if error:
-        # error/error_description are attacker-controlled query params;
-        # reflecting them unescaped was HTML injection on our own origin.
-        detail = html.escape(error_description or error)
-        return HTMLResponse(
-            f"<h1>Connection cancelled</h1><p>{detail}</p><p><a href='/'>Back to OAE</a></p>",
-            status_code=400)
-    payload = _verify_state(state)
+        return _connect_error_redirect(kind, error_description or error)
+    try:
+        payload = _verify_state(state)
+    except HTTPException as exc:
+        return _connect_error_redirect(kind, str(exc.detail))
     if payload.get("kind") != kind or not code:
-        raise HTTPException(400, "Invalid OAuth callback.")
+        return _connect_error_redirect(kind, "Invalid sign-in callback. Please try connecting again.")
     config = oauth_config(kind)
     if not config:
-        raise HTTPException(503, "OAuth is not configured.")
+        return _connect_error_redirect(kind, "One-click sign-in is not configured yet.")
+    tenant_id = str(payload["tenant_id"])
     form = {"client_id": config["client_id"], "client_secret": config["client_secret"],
             "code": code, "redirect_uri": _redirect_uri(request, kind),
             "grant_type": "authorization_code"}
-    with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
-        response = client.post(config["token_url"], data=form,
-                               headers={"Accept": "application/json", "User-Agent": "oae-core"})
+    # Short timeouts: token exchange + validation run back-to-back in
+    # one browser request; 20s+20s could outlive the gateway (502).
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            response = client.post(config["token_url"], data=form,
+                                   headers={"Accept": "application/json", "User-Agent": "oae-core"})
+    except httpx.HTTPError as exc:
+        return _connect_error_redirect(
+            kind, f"Could not reach {kind.title()} to finish connecting ({type(exc).__name__}). Please retry.")
     if response.status_code >= 400:
-        raise HTTPException(502, f"{kind} token exchange failed (HTTP {response.status_code}).")
+        return _connect_error_redirect(
+            kind, f"{kind.title()} token exchange failed (HTTP {response.status_code}). Please retry.")
     try:
         token_payload = response.json()
-    except ValueError as exc:
-        raise HTTPException(502, f"{kind} returned an unreadable token response.") from exc
+    except ValueError:
+        return _connect_error_redirect(kind, f"{kind.title()} returned an unreadable response. Please retry.")
     token = token_payload.get("access_token")
     if not token:
-        raise HTTPException(502, f"{kind} did not return an access token.")
-    info = validate_builtin(kind, token)
-    tenant_id = str(payload["tenant_id"])
+        # GitHub reports failures as HTTP 200 + error field; a reused
+        # single-use code (double callback / refresh) lands here too.
+        reason = str(token_payload.get("error_description")
+                     or token_payload.get("error") or "no access token returned")
+        _ensure_tables()
+        with db(tenant_id) as conn:
+            existing = conn.execute(
+                "SELECT id FROM tool_connections WHERE tenant_id=? AND kind=? "
+                "AND auth_method='oauth' AND status='connected'",
+                (tenant_id, kind)).fetchone()
+        if existing:
+            logger.info("oauth callback replay kind=%s already connected", kind)
+            return RedirectResponse(url=f"/?connected={kind}", status_code=303)
+        return _connect_error_redirect(kind, f"{kind.title()} sign-in did not complete: {reason}")
+    try:
+        info = validate_builtin(kind, token)
+    except HTTPException as exc:
+        return _connect_error_redirect(kind, str(exc.detail))
+    except httpx.HTTPError as exc:
+        return _connect_error_redirect(
+            kind, f"Could not verify the {kind.title()} connection ({type(exc).__name__}). Please retry.")
     _ensure_tables()
     base_url = "https://api.github.com" if kind == "github" else "https://api.vercel.com"
     # Reconnecting the same account via OAuth refreshes its row instead of

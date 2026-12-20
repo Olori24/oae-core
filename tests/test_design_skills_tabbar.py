@@ -27,7 +27,8 @@ def test_at_most_five_labelled_destinations():
         assert f"<span>{label}</span>" in COMMAND_JS
     assert '<nav class="oae-tabbar" aria-label="Workspace">' in COMMAND_JS
     # Authored SVG icons, not unicode glyphs/emoji standing in for icons.
-    assert COMMAND_JS.count('<svg viewBox="0 0 24 24"') == 5
+    tabbar = COMMAND_JS.split('class="oae-tabbar"')[1].split("</nav>")[0]
+    assert tabbar.count('<svg viewBox="0 0 24 24"') == 5
 
 
 def test_every_destination_is_a_real_surface():

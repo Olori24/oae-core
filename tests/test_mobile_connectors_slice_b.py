@@ -110,10 +110,13 @@ def test_oauth_callback_error_is_escaped(tmp_path):
     client = _client(tmp_path)
     payload = "<script>alert(1)</script>"
     r = client.get("/v1/tool-connections/oauth/github/callback",
-                   params={"error": payload, "error_description": payload})
-    assert r.status_code == 400
+                   params={"error": payload, "error_description": payload},
+                   follow_redirects=False)
+    # Resilient callback: never a raw error page; redirect home with the
+    # reason URL-encoded (injection payload never reflected as HTML).
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/?connect_error=github")
     assert payload not in r.text
-    assert "&lt;script&gt;" in r.text
 
 
 def test_connected_param_gives_frontend_feedback():
