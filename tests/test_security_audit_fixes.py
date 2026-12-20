@@ -5,8 +5,8 @@ from fastapi.testclient import TestClient
 from oae.api.app import app
 from oae.core.llm_providers import (
     LLMUnavailable,
-    _NoRedirectHandler,
     _http_transport,
+    _NoRedirectHandler,
     _validate_provider_url,
 )
 
