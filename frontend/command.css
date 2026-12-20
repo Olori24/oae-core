@@ -382,3 +382,7 @@
 .oae-brain-banner button{min-height:44px;flex:0 0 auto;border:0;border-radius:999px;background:#facc15;color:#111827;font:700 12px system-ui,sans-serif;padding:.5rem .9rem;cursor:pointer}
 .oae-brain-form a{color:#facc15;font-size:12px;align-self:center}
 #oae-brain-hint{flex-basis:100%;font-size:11px;color:#93b39e}
+
+.oae-skel-w40{width:40%}.oae-skel-w44{width:44%}.oae-skel-w58{width:58%}.oae-skel-w72{width:72%}.oae-skel-w92{width:92%}
+.oae-skel-w47{width:47%}.oae-skel-w52{width:52%}.oae-skel-w55{width:55%}.oae-skel-w76{width:76%}.oae-skel-w82{width:82%}.oae-skel-w86{width:86%}.oae-skel-w88{width:88%}.oae-skel-w94{width:94%}
+.wa-btn{display:inline-block;background:#25d366;color:#06281a;font-weight:700;padding:.7rem 1.1rem;border-radius:999px;text-decoration:none}

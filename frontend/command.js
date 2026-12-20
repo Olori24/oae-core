@@ -17,7 +17,7 @@
   // waiting / failed / done are words taken from real state only.
   const LOADER_DELAY_MS = 300; // under 300ms show nothing, avoid flash
   const LOADER_TIMEOUT_MS = 30000; // honest timeout, then retry
-  const skelLines = (widths) => `<span class="oae-skel-lines" aria-hidden="true">${widths.map(w => `<span class="oae-skel-line" style="width:${w}"></span>`).join("")}</span>`;
+  const skelLines = (widths) => `<span class="oae-skel-lines" aria-hidden="true">${widths.map(w => `<span class="oae-skel-line oae-skel-w${parseInt(w)}"></span>`).join("")}</span>`;
   const skeletonRows = (label, rows = 3) => `<div class="oae-skeleton" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${Array.from({length: rows}, (_, i) => `<div class="oae-skel-row" aria-hidden="true"><span class="oae-skel-avatar"></span>${skelLines(i % 2 ? ["72%", "44%"] : ["86%", "52%"])}</div>`).join("")}</div>`;
   const skeletonCards = (label, cards = 2) => `<div class="oae-skeleton oae-skel-cards" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${Array.from({length: cards}, () => `<div class="oae-skel-card" aria-hidden="true">${skelLines(["58%", "92%", "76%", "40%"])}</div>`).join("")}</div>`;
   const skeletonMessages = (label) => `<div class="oae-skeleton oae-skel-messages" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span><div class="oae-skel-bubble is-user" aria-hidden="true">${skelLines(["82%", "55%"])}</div><div class="oae-skel-bubble" aria-hidden="true">${skelLines(["94%", "88%", "47%"])}</div></div>`;
