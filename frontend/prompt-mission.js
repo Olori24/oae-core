@@ -431,7 +431,7 @@
       const verification = (mission.evidence || {}).verification || {};
       preview.hidden = false;
       preview.innerHTML = `
-        <p class="oae-pm-kicker">PREVIEW DEPLOYED</p>
+        <div class="oae-pm-success"><svg class="oae-pm-success-check" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><path d="M12 21l6 6 11-12"/></svg><p class="oae-pm-kicker" style="margin:0">Done — your app is live${mission.current_version ? ` (version ${esc(mission.current_version)})` : ""}</p></div>
         <p><a class="oae-pm-preview-link" href="${esc((mission.live_url || mission.preview_url))}" target="_blank" rel="noopener">Open the generated app preview ↗</a></p>
         <p class="oae-pm-sub">Static preview of the generated scaffold — not a production deployment.
         Workspace <code>${esc(build.workspace_id || mission.workspace_id || "")}</code> ·

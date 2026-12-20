@@ -81,3 +81,28 @@ body.oae-pm-open{overflow:hidden}
 .oae-pm-stage[data-status="pending"] .oae-pm-stage-status{color:#e8c476}
 @media(prefers-reduced-motion:reduce){.oae-pm-honest-status .oae-orbit-dots{animation:none}}
 @media(forced-colors:active){.oae-pm-honest-status{border:1px solid CanvasText;background:Canvas;color:CanvasText}}
+
+/* Shareable micro-animations — ONE hero moment per flow (skill:
+   shareable_app_micro_animations): "run completed check draw" success
+   pop when a build/iteration lands preview_ready. Transform/opacity
+   only, 450ms ease-out once, words beside motion, press feedback
+   120ms. Motion-design calm surfaces only: no confetti/bounce.
+   Reduced motion + forced colors show final state instantly. */
+.oae-pm-success{display:flex;align-items:center;gap:10px;margin:0 0 8px}
+.oae-pm-success-check{flex:0 0 auto;width:34px;height:34px;animation:oae-pm-pop .45s ease-out 1}
+.oae-pm-success-check circle{fill:none;stroke:#65e59a;stroke-width:2.5;stroke-dasharray:113;stroke-dashoffset:113;animation:oae-pm-draw .45s ease-out forwards}
+.oae-pm-success-check path{fill:none;stroke:#65e59a;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:36;stroke-dashoffset:36;animation:oae-pm-draw .3s ease-out .18s forwards}
+@keyframes oae-pm-pop{0%{transform:scale(.8);opacity:0}60%{transform:scale(1.05);opacity:1}100%{transform:scale(1);opacity:1}}
+@keyframes oae-pm-draw{to{stroke-dashoffset:0}}
+.oae-pm button{transition:transform .12s ease-out}
+.oae-pm button:active{transform:scale(.97)}
+.oae-pm-timeline li{animation:oae-pm-row-in .2s ease-out 1}
+@keyframes oae-pm-row-in{from{opacity:0}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){
+  .oae-pm-success-check,.oae-pm-success-check circle,.oae-pm-success-check path,.oae-pm-timeline li{animation:none}
+  .oae-pm-success-check circle,.oae-pm-success-check path{stroke-dashoffset:0}
+  .oae-pm button{transition:none}.oae-pm button:active{transform:none}
+}
+@media(forced-colors:active){
+  .oae-pm-success-check circle,.oae-pm-success-check path{stroke:CanvasText}
+}
