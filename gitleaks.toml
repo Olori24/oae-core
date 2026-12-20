@@ -24,4 +24,6 @@ regexes = [
     '''YOUR-OAE-API-KE[Y]''',
     '''dummy-test-ke[y]''',
     '''operator-or-viewer-ke[y]''',
+    '''gsk_test_key_123456789[0]''',
+    '''gsk_abcdefgh1234567[8]''',
 ]
