@@ -402,3 +402,12 @@
 .oae-brain-secondary a,.oae-brain-secondary button{min-height:44px;display:inline-flex;align-items:center}
 @media(max-width:760px){.oae-brain-form .oae-brain-field,.oae-tools-form .oae-input-mini{display:flex}}
 #oae-brain-hint{flex-basis:auto}
+
+/* Connectors: one primary Connect per card, clear connected state. */
+.oae-tools-bar{flex-direction:column;align-items:stretch;max-width:1000px;width:100%;margin:0 auto}
+.oae-tools-form{display:flex;flex-direction:column;gap:.6rem;align-items:stretch;width:100%}
+.oae-connector-actions{display:flex;flex-direction:column;gap:.5rem;width:100%}
+.oae-connector-primary{min-height:52px}
+.oae-connector-quiet{min-height:44px;border:0;background:transparent;color:#9fc3ab;font:600 13px system-ui,sans-serif;cursor:pointer;text-decoration:underline}
+.oae-connector-state{color:#7ee2a8;font-weight:700;font-size:13px}
+.oae-connector-card .oae-continuity-button{min-height:48px;width:100%}

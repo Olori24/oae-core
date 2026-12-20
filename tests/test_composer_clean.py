@@ -75,3 +75,22 @@ def test_brain_api_key_input_visible_above_connect():
     assert ".oae-brain-key-field input" in CSS
     assert "@media(max-width:760px){.oae-brain-form .oae-brain-field" in CSS
     assert ".oae-brain-connect-btn{min-height:52px;width:100%" in CSS
+
+
+def test_every_connector_one_tap_no_stress():
+    # CEO: connection should not be stress, for ALL connectors.
+    # Token/URL fields visible labelled (were mobile-hidden .oae-input-mini)
+    assert "Paste token (if needed)" in JS and 'id="oae-tool-token" type="password"' in JS
+    assert 'class="oae-input-mini"><span>TOKEN' not in JS
+    assert 'id="oae-tool-url-wrap"' in JS and "Server / base URL" in JS
+    # One primary Connect per card; token route is a quiet secondary
+    assert "oae-connector-primary" in JS and "oae-connector-quiet" in JS
+    assert ".oae-connector-primary{min-height:52px}" in CSS
+    # Connected card: state with account + Test/Try/Disconnect, no Connect again
+    assert 'alreadyConn.status === "connected"' in JS
+    assert "● Connected${alreadyConn.account_label" in JS
+    # OAuth return lands on Tools, verifies account in this workspace
+    assert 'ensureAdvanced("tools")' in JS
+    assert "Checking your account" in JS
+    assert "no ${label} connection is in this workspace yet" in JS
+    assert 'localStorage.setItem("oae.pending_connect", c.kind)' in JS
