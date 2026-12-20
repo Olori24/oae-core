@@ -51,14 +51,22 @@ def test_workspace_mode_strip_and_contrast_polish():
 
 
 def _media_block(css, width):
+    # Concatenate every block at this width: later slices append their own
+    # breakpoint blocks, and rindex() would silently shadow earlier rules.
     marker = f"@media(max-width:{width}px){{"
-    start = css.rindex(marker)
-    depth, i = 0, start + len(marker) - 1
+    blocks, pos = [], 0
     while True:
-        depth += {"{": 1, "}": -1}.get(css[i], 0)
-        if depth == 0:
-            return css[start:i + 1]
-        i += 1
+        start = css.find(marker, pos)
+        if start < 0:
+            return "\n".join(blocks)
+        depth, i = 0, start + len(marker) - 1
+        while True:
+            depth += {"{": 1, "}": -1}.get(css[i], 0)
+            if depth == 0:
+                break
+            i += 1
+        blocks.append(css[start:i + 1])
+        pos = i + 1
 
 
 def test_mobile_first_landing_360_to_430():

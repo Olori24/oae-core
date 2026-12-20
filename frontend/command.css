@@ -251,3 +251,33 @@
 .oae-connector-card small{display:block;opacity:.85}
 .oae-connector-card button{min-height:44px;margin-right:8px}
 @media(max-width:700px){.oae-tool-catalog{grid-template-columns:1fr}}
+
+/* Mobile floating-pill tab bar (design-skills slice).
+   One primary pattern only: floating pill, five labelled destinations
+   mapped to real surfaces. It is a layout row under the composer, not a
+   fixed overlay, so it can never cover the composer, the last message,
+   or a toast; the preview sheet (z 140) and history drawer (z 120)
+   still open above it. Desktop keeps the sidebar and hides the bar.
+   Deep Forest surface, one gold accent, paper text: no gradients. */
+.oae-tabbar{display:none}
+@media(max-width:760px){
+  .oae-command-main{grid-template-rows:auto minmax(0,1fr) auto auto}
+  /* Safe-area now lives on the tab bar; drop the composer's copy so the
+     inset is not paid twice. */
+  .oae-composer-wrap{padding-bottom:8px}
+  /* The wrap is a flex column and these children carry margin:auto, so
+     they shrink-to-fit and the composer overflows the right edge on
+     phones (Send clipped). Pin them to the wrap width. */
+  .oae-composer,.oae-toolbar,.oae-composer-foot,.oae-pending-attachments{width:100%}
+  .oae-tabbar{display:flex;gap:2px;margin:4px 10px calc(10px + env(safe-area-inset-bottom));padding:5px;border:1px solid rgba(232,196,118,.22);border-radius:999px;background:#0a1d12;box-shadow:0 14px 34px rgba(0,0,0,.42)}
+  .oae-tab{flex:1 1 0;min-width:44px;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;border-radius:999px;background:transparent;color:#b7cabd;font:600 11px/1.15 system-ui,sans-serif;cursor:pointer;transition:background .15s ease,color .15s ease}
+  .oae-tab svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .oae-tab:active{background:rgba(154,232,190,.1)}
+  /* Active reads without colour alone: filled pill, inset ring,
+     heavier label, heavier icon stroke (plus aria-current in JS). */
+  .oae-tab.is-active{background:rgba(232,196,118,.16);box-shadow:inset 0 0 0 1px rgba(232,196,118,.38);color:var(--oae-paper,#f7f4ec);font-weight:800}
+  .oae-tab.is-active svg{stroke:var(--oae-gold,#e8c476);stroke-width:2.3}
+  #oae-command-center .oae-tab:focus-visible{outline:2px solid var(--oae-gold,#e8c476);outline-offset:-2px}
+  .oae-advanced-toggle{min-height:44px}
+}
+@media(prefers-reduced-motion:reduce){.oae-tab{transition:none}}
