@@ -169,20 +169,22 @@
           <div class="oae-brain-bar">
             <span id="oae-brain-status" role="status">Brain: checking…</span>
             <form id="oae-brain-form" class="oae-brain-form">
-              <label class="oae-select"><span>PROVIDER</span><select id="oae-brain-provider"><option value="groq">Groq — free tier</option><option value="gemini">Google Gemini — free tier</option><option value="openrouter">OpenRouter — free models</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
-              <label class="oae-input-mini"><span>MODEL</span><input id="oae-brain-model" placeholder="default model" /></label>
-              <label class="oae-input-mini"><span>API KEY (BYOK, encrypted)</span><input id="oae-brain-key" type="password" autocomplete="off" placeholder="sk-…" /></label>
-              <button type="submit" class="oae-continuity-button">Connect brain</button><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button">Disconnect LLM</button><span id="oae-brain-hint">Paste the key here — stored encrypted, never shown again. OAE tests it before saving.</span>
+              <label class="oae-brain-field"><span>Provider</span><select id="oae-brain-provider"><option value="groq">Groq, free tier</option><option value="gemini">Google Gemini, free tier</option><option value="openrouter">OpenRouter, free models</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
+              <label class="oae-brain-field oae-brain-key-field" for="oae-brain-key"><span>Paste your API key</span><input id="oae-brain-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="Paste API key here" aria-describedby="oae-brain-hint" /></label>
+              <label class="oae-brain-field"><span>Model</span><input id="oae-brain-model" placeholder="default model" autocomplete="off" autocapitalize="none" spellcheck="false" /></label>
+              <button type="submit" class="oae-brain-connect-btn">Connect brain</button>
+              <div class="oae-brain-secondary"><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button">Disconnect LLM</button></div>
+              <span id="oae-brain-hint">Stored encrypted, never shown again. OAE tests it before saving.</span>
             </form>
           </div>
           <div class="oae-tools-bar">
             <span>Connected tools</span>
             <form id="oae-tools-form" class="oae-tools-form">
-              <label class="oae-select"><span>TOOL</span><select id="oae-tool-kind"><option value="github">GitHub</option><option value="vercel">Vercel</option><option value="mcp_http">External MCP server</option><option value="http_api">HTTP / API</option><option value="web">Web fetch &amp; search</option></select></label>
-              <label class="oae-input-mini"><span>NAME</span><input id="oae-tool-name" placeholder="My GitHub" /></label>
-              <label class="oae-input-mini" id="oae-tool-url-wrap" hidden><span>SERVER / BASE URL</span><input id="oae-tool-url" type="url" placeholder="https://…" /></label>
-              <label class="oae-input-mini"><span>TOKEN (ENCRYPTED)</span><input id="oae-tool-token" type="password" autocomplete="off" placeholder="paste token" /></label>
-              <button type="submit" class="oae-continuity-button">Connect tool</button>
+              <label class="oae-brain-field"><span>Tool</span><select id="oae-tool-kind"><option value="github">GitHub</option><option value="vercel">Vercel</option><option value="mcp_http">External MCP server</option><option value="http_api">HTTP / API</option><option value="web">Web fetch &amp; search</option></select></label>
+              <label class="oae-brain-field" id="oae-tool-url-wrap" hidden><span>Server / base URL</span><input id="oae-tool-url" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" /></label>
+              <label class="oae-brain-field oae-brain-key-field" for="oae-tool-token"><span>Paste token (if needed)</span><input id="oae-tool-token" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste token here" /></label>
+              <label class="oae-brain-field"><span>Name (optional)</span><input id="oae-tool-name" placeholder="My GitHub" autocomplete="off" /></label>
+              <button type="submit" class="oae-brain-connect-btn">Connect</button>
             </form>
             <div id="oae-tool-catalog" class="oae-tool-catalog" aria-busy="false"></div>
             <div id="oae-tools-status" role="status" aria-live="polite"></div><div id="oae-tools-list" aria-busy="false"></div>
@@ -396,27 +398,41 @@
           hint.textContent = oauth.setup_hint; card.appendChild(hint);
         }
         const actions = document.createElement("div");
+        actions.className = "oae-connector-actions";
+        const alreadyConn = existingByKind[c.kind];
+        if (alreadyConn && alreadyConn.status === "connected") {
+          const line = document.createElement("small");
+          line.className = "oae-connector-state";
+          line.textContent = `● Connected${alreadyConn.account_label ? " as " + alreadyConn.account_label : ""}`;
+          card.appendChild(line);
+          const mkBtn = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label;
+            b.onclick = async () => { setButtonLoading(b, true, label + "…"); try { await withTimeout(fn()); } catch (err) { toolStatus(`${c.name} ${label} ✕ ${err.message}`); } setButtonLoading(b, false); loadConnectedTools(); loadToolCatalog(); };
+            actions.appendChild(b); };
+          mkBtn("Test", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(alreadyConn.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test ✓ ${(t.tools||[]).length} tools ready`); });
+          const trial = TRY_CALLS[c.kind];
+          if (trial) mkBtn("Try it", async () => { const out = await api(`/v1/tool-connections/${encodeURIComponent(alreadyConn.id)}/tools/${encodeURIComponent(trial[0])}/call`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({arguments: trial[1]})}); toolStatus(tryItMessage(c.name, trial[0], out)); });
+          mkBtn("Disconnect", async () => { await api(`/v1/tool-connections/${encodeURIComponent(alreadyConn.id)}/disconnect`, {method: "POST"}); toolStatus(`${c.name} disconnected.`); });
+          card.appendChild(actions);
+          el.appendChild(card);
+          return;
+        }
         if (oauth?.available) {
           const b = document.createElement("button");
-          b.type = "button"; b.className = "oae-continuity-button"; b.textContent = oauth.label || "Connect";
+          b.type = "button"; b.className = "oae-brain-connect-btn oae-connector-primary"; b.textContent = oauth.label || "Connect";
           b.onclick = async () => {
             setButtonLoading(b, true, "Connecting…");
             try {
               const start = await withTimeout(api(`/v1/tool-connections/oauth/${encodeURIComponent(c.kind)}/start`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name: c.kind})}));
+              try { localStorage.setItem("oae.pending_connect", c.kind); } catch {}
               window.location.href = start.authorize_url;
             } catch (err) { setButtonLoading(b, false); toolStatus(`${c.name}: ${err.message}`); }
           };
           actions.appendChild(b);
         }
         const pick = document.createElement("button");
-        pick.type = "button"; pick.className = "oae-continuity-button";
+        pick.type = "button"; pick.className = oauth?.available ? "oae-connector-quiet" : "oae-brain-connect-btn oae-connector-primary";
         const instant = ["github", "web"].includes(c.kind);
         const already = existingByKind[c.kind];
-        if (already && already.status === "connected") {
-          const line = document.createElement("small");
-          line.textContent = `● Connected${already.account_label ? " as " + already.account_label : ""} — Test / Try it below.`;
-          card.appendChild(line);
-        }
         pick.textContent = oauth?.available ? "Use token instead"
           : (instant && already?.status === "connected" ? "Connected ✓"
              : instant && already ? "Reconnect" : (instant ? "Connect now" : "Connect"));
@@ -447,7 +463,7 @@
           const needs = c.kind === "vercel" ? "paste a Vercel token (vercel.com/account/tokens), then tap Connect tool" : "paste the server URL (and token if any), then tap Connect tool";
           toolStatus(`${c.name}: ${needs}.`);
           ($(c.needs_url ? "oae-tool-url" : "oae-tool-token") || $("oae-tool-name"))?.focus();
-          $("oae-tools-form")?.scrollIntoView({behavior: "smooth", block: "center"});
+          scrollComposerTo($("oae-tools-form"));
         };
         actions.appendChild(pick);
         card.appendChild(actions);
@@ -465,27 +481,39 @@
     const connected = params.get("connected");
     const connectError = params.get("connect_error");
     if (!connected && !connectError) return;
-    if (connectError) {
-      const label = {github: "GitHub", vercel: "Vercel"}[connectError] || connectError;
-      const reason = params.get("reason") || "sign-in did not complete";
-      const shell = $("oae-command-center");
-      if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
-      toolStatus(`${label} connection failed: ${reason} — tap Connect to retry.`);
-      toast(`${label} connection failed — tap Connect to retry`);
-      params.delete("connect_error"); params.delete("reason");
-      const query = params.toString();
-      try { history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash); } catch {}
-      return;
-    }
-    const label = {github: "GitHub", vercel: "Vercel"}[connected] || connected;
-    const shell = $("oae-command-center");
-    if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
-    toolStatus(`${label} connected ✓ — tap Test or Try it below to verify it responds.`);
-    toast(`${label} connected ✓`);
-    loadConnectedTools(); loadToolCatalog();
-    params.delete("connected");
+    try { localStorage.removeItem("oae.pending_connect"); } catch {}
+    const kind = connected || connectError;
+    const reason = params.get("reason") || "";
+    const label = {github: "GitHub", vercel: "Vercel"}[kind] || kind;
+    // Land back where the user started: Tools, scrolled to connectors.
+    ensureAdvanced("tools");
+    setTimeout(() => scrollComposerTo(document.querySelector(".oae-tools-bar")), 60);
+    params.delete("connected"); params.delete("connect_error"); params.delete("reason");
     const query = params.toString();
     try { history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash); } catch {}
+    if (connectError) {
+      toolStatus(`${label} connection did not finish${reason ? ": " + reason : ""}. Tap Connect on ${label} to retry.`);
+      toast(`${label} not connected. Tap Connect to retry`);
+      loadConnectedTools(); loadToolCatalog();
+      return;
+    }
+    toolStatus(`${label} connected. Checking your account…`);
+    toast(`${label} connected ✓`);
+    // Verify in THIS workspace and show the account; a connection made in
+    // another browser/workspace will not appear here, say so plainly.
+    (async () => {
+      try {
+        const r = await withTimeout(api("/v1/tool-connections"));
+        const conn = (r.connections || []).find(c => c.kind === kind && c.status === "connected");
+        if (conn) {
+          toolStatus(`${label} connected ✓${conn.account_label ? " as " + conn.account_label : ""}. Tap Test or Try it on the card.`);
+          toast(`${label} connected${conn.account_label ? " as " + conn.account_label : ""} ✓`);
+        } else {
+          toolStatus(`${label} sign-in finished, but no ${label} connection is in this workspace yet. Tap Connect on ${label} again in this browser.`);
+        }
+      } catch { /* lists below still refresh */ }
+      loadConnectedTools(); loadToolCatalog();
+    })();
   }
 
   function bind() {
@@ -582,7 +610,7 @@
     $("oae-brain-form").addEventListener("submit", async e => {
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();
-      if (!apiKey) { $("oae-brain-status").textContent = "Brain: paste a model API key to connect (stored encrypted, never shown again)."; return; }
+      if (!apiKey) { $("oae-brain-status").textContent = "Brain: paste your API key in the box above, then tap Connect brain."; $("oae-brain-key")?.focus(); return; }
       const brainBtn = e.target.querySelector('button[type="submit"]');
       setButtonLoading(brainBtn, true, "Connecting…");
       try {
