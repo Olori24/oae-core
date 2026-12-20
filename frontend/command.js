@@ -995,7 +995,11 @@
     if (!state.conversation) return;
     setComposerBusy(true);
     $("oae-attachment-status").textContent = "Sending to OAE…";
-    const wantsToBuildEarly = /\b(build|create|make|develop|launch)\b/i.test(content || "");
+    const correctionIntent = /\b(fix|change|add|remove|rename|update|correct|adjust|replace)\b/i.test(content || "")
+      || /^make it\b/i.test(content || "");
+    const wantsIterate = Boolean(correctionIntent && window.OAEPromptMission?.canIterate?.()
+      && !/\b(build|create|develop|launch)\b[^.]*\b(app|website|platform|system)\b/i.test(content || ""));
+    const wantsToBuildEarly = !wantsIterate && /\b(build|create|make|develop|launch)\b/i.test(content || "");
     const thinking = content
       ? appendThinking(wantsToBuildEarly ? "Queued — preparing your build plan…" : "OAE is thinking…")
       : null;
@@ -1021,7 +1025,7 @@
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({content,mode:$("oae-mode").value})
       });
-      const wantsToBuild = wantsToBuildEarly;
+      const wantsToBuild = wantsToBuildEarly || wantsIterate;
       const model = wantsToBuild ? {text: "", failed: ""} : await requestModelResponse();
 
       input.value=""; input.style.height="auto"; clearThinking(thinking); render();
@@ -1038,11 +1042,13 @@
       if (wantsToBuild) {
         // One conversation: the same message that chats also starts the
         // governed build. Plan/approval/preview live in the bottom sheet.
-        appendLive("I’m preparing the plan for that build. It will open in Preview for your approval — nothing is generated before you approve.", {
+        appendLive(wantsIterate
+          ? "Applying that correction to your live app — same URL, new version when verified. Watch it in Preview."
+          : "I’m preparing the plan for that build. It will open in Preview for your approval — nothing is generated before you approve.", {
           html:`<div class="oae-run-card"><span>PLAN &amp; PREVIEW</span><button type="button" class="oae-run-action" data-open-preview>Open preview</button></div>`
         });
         document.querySelector("[data-open-preview]")?.addEventListener("click", () => window.OAEPromptMission?.open());
-        window.dispatchEvent(new CustomEvent("oae:build-prompt", {detail:{prompt:content}}));
+        window.dispatchEvent(new CustomEvent(wantsIterate ? "oae:iterate-prompt" : "oae:build-prompt", {detail:{prompt:content}}));
       }
       const mode=$("oae-mode").value;
       if (mode==="plan") {
