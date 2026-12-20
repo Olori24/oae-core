@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -23,87 +24,505 @@ class ProductBrief:
     deployment: str
     build_ready: bool
     missing: list[str]
+    domain: str = "booking"
+    tagline: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 _REQUIRED = ("problem", "users", "core_workflows", "deployment")
 
+
+# --------------------------------------------------------------------------
+# Domain registry: one source of truth for brief inference (here) and the
+# hosted app template (prompt_missions). A clinic prompt must produce a
+# clinic brief and a clinic app -- never the generic booking scaffold.
+# Detection is word-boundary scored on the prompt only, so substrings
+# ("workshop" -> shop, "restore" -> store) and brief/workflow text from
+# another domain can never hijack the match.
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DomainSpec:
+    key: str
+    default_name: str
+    tagline: str
+    mode: str  # "order" (catalogue + cart) | "booking" (catalogue + form) | "solar"
+    keywords: tuple[tuple[str, int], ...]
+    users: tuple[str, ...]
+    workflows: tuple[str, ...]
+    screens: tuple[str, ...]
+    entities: tuple[str, ...]
+    catalog_title: str
+    queue_title: str
+    action: str
+    items: tuple[tuple[str, int, str], ...]  # (name, price NGN, detail)
+    note: str
+    record_label: str
+    done_label: str
+    date_label: str = "Preferred date"
+    payments: bool = True
+    notifications: bool = True
+
+
+def _spec(**kwargs: Any) -> DomainSpec:
+    return DomainSpec(**kwargs)
+
+
+DOMAIN_REGISTRY: dict[str, DomainSpec] = {
+    spec.key: spec
+    for spec in (
+        _spec(
+            key="clinic", default_name="Clinic Care", mode="booking",
+            tagline="Book appointments, see services and prices, and keep "
+                    "every patient visit organised in one place.",
+            keywords=(("clinic", 4), ("hospital", 4), ("dental", 3), ("dentist", 3),
+                      ("medical centre", 4), ("medical center", 4), ("patient", 2),
+                      ("doctor", 2), ("antenatal", 3), ("health centre", 3)),
+            users=("Patients", "Clinic administrators", "Clinicians", "Front desk staff"),
+            workflows=("Book a clinic appointment", "Patient register and visit history",
+                       "Appointment reminders", "Admin dashboard: visits and revenue"),
+            screens=("Clinic services", "Book appointment", "Patients", "Admin dashboard"),
+            entities=("Patient", "Appointment", "Clinician", "Visit", "Invoice"),
+            catalog_title="Clinic services", queue_title="Appointments desk",
+            action="Book appointment",
+            items=(("General consultation", 7500, "See a doctor, same-day slots"),
+                   ("Dental check-up", 15000, "Examination, scaling and polish"),
+                   ("Laboratory test", 12000, "Blood work with results by phone"),
+                   ("Antenatal visit", 10000, "Pregnancy check-up and scan referral")),
+            note="Pick a service, choose a date, and we will confirm your visit.",
+            record_label="Appointments", done_label="Check in",
+            date_label="Appointment date",
+        ),
+        _spec(
+            key="school", default_name="School Office", mode="booking",
+            tagline="Enrol students, publish fees, and keep parents, teachers "
+                    "and administrators on the same page.",
+            keywords=(("school", 4), ("preschool", 4), ("academy", 3), ("classroom", 3),
+                      ("student", 2), ("pupil", 2), ("teacher", 2), ("tuition", 2),
+                      ("admissions", 1), ("lesson", 1)),
+            users=("School administrators", "Teachers", "Parents", "Students"),
+            workflows=("Student enrolment and admissions", "Fees and payment tracking",
+                       "Attendance and results for parents",
+                       "Admin dashboard: enrolment and fees collected"),
+            screens=("Programmes & fees", "Enrolment", "Students", "Admin dashboard"),
+            entities=("Student", "Teacher", "Class", "Attendance", "Result", "Fee"),
+            catalog_title="Programmes & fees", queue_title="Enrolment desk",
+            action="Enrol / pay fees",
+            items=(("Nursery programme", 85000, "Per term, ages 2-5"),
+                   ("Primary programme", 120000, "Per term, Primary 1-6"),
+                   ("Secondary programme", 185000, "Per term, JSS1-SS3"),
+                   ("Admission form", 10000, "One-off application fee")),
+            note="Choose a programme and register; the office confirms every enrolment.",
+            record_label="Enrolments", done_label="Confirm enrolment",
+            date_label="Preferred start date",
+        ),
+        _spec(
+            key="fashion", default_name="Fashion Store", mode="order",
+            tagline="Shop the latest styles, order in minutes, and track "
+                    "every sale from the counter to delivery.",
+            keywords=(("fashion", 4), ("boutique", 4), ("clothing", 3), ("tailor", 3),
+                      ("ankara", 3), ("clothes", 2), ("wears", 2), ("outfit", 2)),
+            users=("Shoppers", "Store owner", "Sales staff"),
+            workflows=("Browse the fashion collection", "Cart and checkout",
+                       "Order fulfilment queue", "Sales dashboard"),
+            screens=("Fashion collection", "Cart", "Checkout", "Sales dashboard"),
+            entities=("Product", "Cart", "Order", "Customer"),
+            catalog_title="Fashion collection", queue_title="Orders desk",
+            action="Place order",
+            items=(("Ankara dress", 25000, "Made to measure, ready in 5 days"),
+                   ("Agbada set", 65000, "Three-piece, premium fabric"),
+                   ("Sneakers", 38000, "Sizes 40-46 available"),
+                   ("Leather handbag", 22000, "Handmade, tan or black")),
+            note="Order today and pick up in store or request delivery.",
+            record_label="Orders", done_label="Complete",
+        ),
+        _spec(
+            key="shop", default_name="Commerce Studio", mode="order",
+            tagline="Browse products, check out in minutes, and manage "
+                    "every order from one dashboard.",
+            keywords=(("ecommerce", 4), ("e-commerce", 4), ("online store", 4),
+                      ("shop", 3), ("store", 3), ("retail", 3), ("sell", 1)),
+            users=("Shoppers", "Store owner", "Sales staff"),
+            workflows=("Browse products", "Cart and checkout",
+                       "Order management dashboard", "Customer list"),
+            screens=("Product catalogue", "Cart", "Checkout", "Dashboard"),
+            entities=("Product", "Cart", "Order", "Customer"),
+            catalog_title="Product catalogue", queue_title="Orders desk",
+            action="Place order",
+            items=(("Wireless earbuds", 18500, "Bluetooth 5.3, charging case"),
+                   ("Power bank 20000mAh", 16000, "Fast charge, dual output"),
+                   ("Smart watch", 32000, "Calls, fitness and sleep tracking"),
+                   ("Phone case", 4500, "Shockproof, all major models")),
+            note="Add items to your cart and check out; we confirm every order.",
+            record_label="Orders", done_label="Complete",
+        ),
+        _spec(
+            key="logistics", default_name="Logistics Desk", mode="booking",
+            tagline="Book deliveries, dispatch riders, and track every "
+                    "parcel from pickup to drop-off.",
+            keywords=(("logistics", 4), ("courier", 4), ("haulage", 4), ("freight", 4),
+                      ("dispatch rider", 3), ("shipment", 3), ("shipping", 3),
+                      ("delivery", 3), ("parcel", 2), ("dispatch", 2)),
+            users=("Customers", "Operations manager", "Dispatch riders", "Drivers"),
+            workflows=("Book a delivery or shipment", "Dispatch and rider assignment",
+                       "Parcel tracking updates",
+                       "Admin dashboard: deliveries and revenue"),
+            screens=("Delivery services", "Book delivery", "Tracking", "Admin dashboard"),
+            entities=("Shipment", "Parcel", "Rider", "Customer", "Route"),
+            catalog_title="Delivery services", queue_title="Dispatch desk",
+            action="Book delivery",
+            items=(("Same-city delivery", 3500, "Pickup and drop-off today"),
+                   ("Express dispatch", 6000, "Priority rider, under 2 hours"),
+                   ("Interstate parcel", 12000, "Door to door, 2-3 days"),
+                   ("Bulk haulage", 150000, "Truck hire for heavy loads")),
+            note="Tell us what is moving and when; dispatch confirms your rider.",
+            record_label="Deliveries", done_label="Mark delivered",
+            date_label="Pickup date",
+        ),
+        _spec(
+            key="salon", default_name="Salon Studio", mode="booking",
+            tagline="Book hair and beauty appointments, see prices upfront, "
+                    "and keep the salon chair full.",
+            keywords=(("salon", 4), ("barbershop", 4), ("barber", 4), ("hairdresser", 3),
+                      ("hairstylist", 3), ("manicure", 3), ("pedicure", 3),
+                      ("haircut", 3), ("spa", 3), ("braiding", 2)),
+            users=("Clients", "Salon owner", "Stylists"),
+            workflows=("Book a salon appointment", "Stylist schedule and reminders",
+                       "Client list", "Admin dashboard: bookings and revenue"),
+            screens=("Salon services", "Book appointment", "Clients", "Admin dashboard"),
+            entities=("Client", "Appointment", "Stylist", "Service"),
+            catalog_title="Salon services", queue_title="Appointments desk",
+            action="Book appointment",
+            items=(("Haircut & styling", 3000, "Cut, wash and finish"),
+                   ("Braiding", 15000, "Knotless braids, hair included"),
+                   ("Manicure & pedicure", 8000, "Gel polish included"),
+                   ("Hair treatment", 12000, "Deep conditioning and steam")),
+            note="Pick a service and a time; we will have your chair ready.",
+            record_label="Appointments", done_label="Complete",
+            date_label="Appointment date",
+        ),
+        _spec(
+            key="gym", default_name="Fitness Club", mode="booking",
+            tagline="Join the gym, book training sessions, and track "
+                    "memberships without the paperwork.",
+            keywords=(("gym", 4), ("fitness", 3), ("personal trainer", 3),
+                      ("workout", 2), ("weightlifting", 3), ("exercise class", 2)),
+            users=("Members", "Gym owner", "Trainers", "Front desk staff"),
+            workflows=("Membership sign-up and renewals", "Book training sessions",
+                       "Member list and reminders",
+                       "Admin dashboard: members and revenue"),
+            screens=("Membership plans", "Join / book", "Members", "Admin dashboard"),
+            entities=("Member", "Membership", "Trainer", "Session", "Payment"),
+            catalog_title="Membership plans", queue_title="Members desk",
+            action="Join / book session",
+            items=(("Monthly membership", 15000, "Full gym access, 30 days"),
+                   ("Quarterly membership", 40000, "Full access, save ₦5,000"),
+                   ("Annual membership", 150000, "Best value, guest passes included"),
+                   ("Personal training session", 10000, "One hour with a coach")),
+            note="Choose a plan and start date; the front desk activates you.",
+            record_label="Memberships", done_label="Activate",
+            date_label="Start date",
+        ),
+        _spec(
+            key="pharmacy", default_name="Pharmacy Counter", mode="order",
+            tagline="Order medicines and health essentials, upload "
+                    "prescriptions, and collect or get delivery.",
+            keywords=(("pharmacy", 4), ("pharmacist", 3), ("prescription", 3),
+                      ("chemist", 3), ("medicine", 2), ("medication", 2)),
+            users=("Customers", "Pharmacist", "Counter staff"),
+            workflows=("Browse pharmacy products", "Prescription orders",
+                       "Order fulfilment queue", "Sales dashboard"),
+            screens=("Pharmacy products", "Cart", "Checkout", "Sales dashboard"),
+            entities=("Product", "Prescription", "Order", "Customer"),
+            catalog_title="Pharmacy products", queue_title="Orders desk",
+            action="Place order",
+            items=(("Paracetamol 500mg (100 tabs)", 800, "Pain and fever relief"),
+                   ("Vitamin C 1000mg", 2500, "30 effervescent tablets"),
+                   ("Blood pressure monitor", 28000, "Automatic arm cuff"),
+                   ("First aid kit", 9500, "Home and car essentials")),
+            note="Prescription items are confirmed by the pharmacist before dispatch.",
+            record_label="Orders", done_label="Complete",
+        ),
+        _spec(
+            key="real_estate", default_name="Property Desk", mode="booking",
+            tagline="Browse available properties, book viewings, and keep "
+                    "landlords and tenants in one system.",
+            keywords=(("real estate", 4), ("realtor", 4), ("estate agent", 3),
+                      ("property", 3), ("properties", 3), ("landlord", 2),
+                      ("apartment", 2), ("housing", 2), ("rent", 2), ("tenant", 1)),
+            users=("Home seekers", "Agents", "Landlords", "Tenants"),
+            workflows=("Browse available properties", "Book a property viewing",
+                       "Tenant and rent tracking",
+                       "Admin dashboard: listings and viewings"),
+            screens=("Available properties", "Book viewing", "Tenants", "Admin dashboard"),
+            entities=("Property", "Viewing", "Tenant", "Landlord", "Lease"),
+            catalog_title="Available properties", queue_title="Viewings desk",
+            action="Book a viewing",
+            items=(("2-bedroom flat, Lekki", 2500000, "Per year, serviced estate"),
+                   ("3-bedroom duplex, Ikeja", 4500000, "Per year, boys quarters"),
+                   ("Self-contained, Yaba", 800000, "Per year, close to transport"),
+                   ("Office space, Victoria Island", 6000000, "Per year, 120 sqm")),
+            note="Pick a property and a viewing date; an agent confirms with you.",
+            record_label="Viewings", done_label="Mark viewed",
+            date_label="Viewing date",
+        ),
+        _spec(
+            key="farm", default_name="Farm Gate", mode="order",
+            tagline="Order fresh produce straight from the farm and track "
+                    "every harvest sale in one place.",
+            keywords=(("farm", 4), ("farming", 4), ("farmer", 3), ("agriculture", 3),
+                      ("poultry", 3), ("livestock", 3), ("agro", 3),
+                      ("crops", 2), ("harvest", 2)),
+            users=("Buyers", "Farm owner", "Farm workers"),
+            workflows=("Browse fresh farm produce", "Cart and checkout",
+                       "Harvest order queue", "Sales dashboard"),
+            screens=("Fresh farm produce", "Cart", "Checkout", "Sales dashboard"),
+            entities=("Produce", "Harvest", "Order", "Customer"),
+            catalog_title="Fresh farm produce", queue_title="Orders desk",
+            action="Place order",
+            items=(("Fresh eggs (crate of 30)", 5500, "Collected this week"),
+                   ("Yam tubers (10)", 18000, "Large tubers, dry season harvest"),
+                   ("Palm oil 25 litres", 42000, "Pure, unadulterated"),
+                   ("Live chicken", 9000, "Broiler, 2kg average")),
+            note="Order ahead for pickup at the farm gate or local delivery.",
+            record_label="Orders", done_label="Complete",
+        ),
+        _spec(
+            key="church", default_name="Church Office", mode="booking",
+            tagline="Register for services and events, give online, and "
+                    "keep the congregation connected.",
+            keywords=(("church", 4), ("congregation", 3), ("parish", 3),
+                      ("pastor", 2), ("worship", 2), ("ministry", 2), ("choir", 2)),
+            users=("Congregation members", "Church administrators", "Pastors", "Ushers"),
+            workflows=("Service and event registration", "Online giving and tithes",
+                       "Member list and follow-up",
+                       "Admin dashboard: attendance and giving"),
+            screens=("Giving & events", "Register", "Members", "Admin dashboard"),
+            entities=("Member", "Event", "Registration", "Giving"),
+            catalog_title="Giving & events", queue_title="Registrations desk",
+            action="Register / give",
+            items=(("Sunday worship service", 0, "Register your attendance"),
+                   ("Midweek Bible study", 0, "Wednesday evening, main hall"),
+                   ("Thanksgiving offering", 5000, "Suggested amount, give as led"),
+                   ("Counselling session", 0, "Private session with a pastor")),
+            note="Register for a service or event; the office follows up with you.",
+            record_label="Registrations", done_label="Mark attended",
+            date_label="Service / event date",
+        ),
+        _spec(
+            key="restaurant", default_name="Restaurant Operations", mode="order",
+            tagline="Browse the menu, order in minutes, and send every "
+                    "order straight to the kitchen queue.",
+            keywords=(("restaurant", 4), ("eatery", 4), ("diner", 3), ("cafe", 3),
+                      ("café", 3), ("food order", 3), ("food delivery", 4), ("menu", 2), ("chef", 1)),
+            users=("Diners", "Restaurant owner", "Kitchen staff"),
+            workflows=("Browse menu and order", "Kitchen order queue", "Sales dashboard"),
+            screens=("Menu", "Kitchen queue", "Sales dashboard"),
+            entities=("MenuItem", "Order", "Customer"),
+            catalog_title="Menu", queue_title="Kitchen queue",
+            action="Place order",
+            items=(("Jollof rice & chicken", 4500, "Smoky party jollof"),
+                   ("Grilled tilapia", 7000, "With plantain and pepper sauce"),
+                   ("Beef suya plate", 5500, "Spiced, with onions and cucumber"),
+                   ("Chapman", 2000, "Chilled, house mix")),
+            note="Orders go straight to the kitchen queue.",
+            record_label="Orders", done_label="Complete",
+        ),
+        _spec(
+            key="bakery", default_name="Bakery Orders", mode="order",
+            tagline="Order today's bakes ahead and pick up fresh from "
+                    "the counter, no queue.",
+            keywords=(("bakery", 4), ("cake shop", 4), ("baker", 3), ("pastry", 3),
+                      ("pastries", 3), ("bread", 2), ("cakes", 2)),
+            users=("Customers", "Bakery owner", "Bakers / counter staff"),
+            workflows=("Browse today's bakes and order", "Pickup order queue",
+                       "Sales dashboard"),
+            screens=("Today's bakes", "Pickup queue", "Dashboard"),
+            entities=("BakeItem", "Order", "Customer"),
+            catalog_title="Today's bakes", queue_title="Pickup queue",
+            action="Order for pickup",
+            items=(("Agege bread loaf", 1500, "Baked this morning"),
+                   ("Meat pie", 1200, "Flaky, minced beef filling"),
+                   ("Chocolate cake slice", 2500, "Rich cocoa sponge"),
+                   ("Cinnamon roll", 1800, "Glazed, best warm")),
+            note="Order ahead, pick up fresh from the counter.",
+            record_label="Orders", done_label="Complete",
+        ),
+        _spec(
+            key="solar", default_name="Solar Booking Studio", mode="solar",
+            tagline="Get an instant solar quote in naira and book your "
+                    "installation with a trusted local team.",
+            keywords=(("solar", 4), ("photovoltaic", 4), ("inverter", 3),
+                      ("solar panel", 3)),
+            users=("Customers", "Business owner", "Installers / staff"),
+            workflows=("Instant solar quote calculator",
+                       "Book an installation with date picker",
+                       "Customer list with reminder status",
+                       "Admin dashboard: revenue and upcoming jobs"),
+            screens=("Quote calculator", "Booking", "Customers", "Admin dashboard"),
+            entities=("Customer", "Booking", "Quote", "Job", "Reminder"),
+            catalog_title="Instant quote calculator", queue_title="Admin dashboard",
+            action="Book my installation",
+            items=(),
+            note="Estimated installed price, confirmed after a site survey.",
+            record_label="Bookings", done_label="Remind",
+            date_label="Preferred date",
+        ),
+        _spec(
+            key="booking", default_name="Booking Studio", mode="booking",
+            tagline="Book a service in minutes and keep every customer "
+                    "and reminder organised in one place.",
+            keywords=(("booking", 2), ("appointment", 2), ("reservation", 2)),
+            users=("Customers", "Business owner", "Staff"),
+            workflows=("Book a service with date picker",
+                       "Customer list with reminder status",
+                       "Admin dashboard: revenue and upcoming jobs"),
+            screens=("Book a service", "Customers", "Admin dashboard"),
+            entities=("Customer", "Booking", "Job", "Reminder"),
+            catalog_title="Book a service", queue_title="Admin dashboard",
+            action="Book now",
+            items=(("Consultation", 10000, "30 minutes, in person or by phone"),
+                   ("Standard service", 25000, "Our most booked option"),
+                   ("Premium service", 50000, "Priority scheduling included")),
+            note="Pick a service and a date; we confirm every booking.",
+            record_label="Bookings", done_label="Remind",
+            date_label="Preferred date", payments=False,
+        ),
+    )
+}
+
+# Domains that need an explicit scope decision before autonomous build.
+_SCOPE_GATED_DOMAINS = {"school", "clinic"}
+
+
+def _keyword_pattern(keyword: str) -> re.Pattern[str]:
+    # Word boundaries on both ends; allow a simple plural. This is what
+    # stops "workshop" matching shop and "restore" matching store.
+    return re.compile(r"\b" + re.escape(keyword) + r"(?:e?s)?\b", re.IGNORECASE)
+
+
+_KEYWORD_PATTERNS: dict[str, tuple[tuple[re.Pattern[str], int], ...]] = {
+    spec.key: tuple((_keyword_pattern(word), weight) for word, weight in spec.keywords)
+    for spec in DOMAIN_REGISTRY.values()
+}
+
+
+def detect_domain(prompt: str) -> DomainSpec:
+    """Score every domain against the prompt; highest score wins.
+
+    Ties break toward the domain mentioned first, then registry order.
+    Falls back to the generic booking spec when nothing matches.
+    """
+    text = prompt or ""
+    best: DomainSpec | None = None
+    best_rank: tuple[int, int, int] | None = None
+    for order, spec in enumerate(DOMAIN_REGISTRY.values()):
+        score = 0
+        first_pos: int | None = None
+        for pattern, weight in _KEYWORD_PATTERNS[spec.key]:
+            match = pattern.search(text)
+            if match:
+                score += weight
+                first_pos = match.start() if first_pos is None else min(first_pos, match.start())
+        if not score:
+            continue
+        rank = (score, -(first_pos or 0), -order)
+        if best_rank is None or rank > best_rank:
+            best, best_rank = spec, rank
+    return best or DOMAIN_REGISTRY["booking"]
+
+
+def domain_matched(prompt: str, spec: DomainSpec) -> bool:
+    """True when the prompt itself carries a signal for this domain."""
+    return any(p.search(prompt or "") for p, _w in _KEYWORD_PATTERNS[spec.key])
+
+
+_EXPLICIT_NAME_RE = re.compile(
+    r"(?<!so-)\b(?:called|named|name\s+it|name\s+is)\s+"
+    r"(?:\"([^\"]{2,60})\"|'([^']{2,60})'|(.+))",
+    re.IGNORECASE,
+)
+_NAME_STOP_RE = re.compile(
+    r"\s+(?:for|with|that|where|which|to|in|on|at|so)\s+|[.,;:!?()\[\]{}]",
+    re.IGNORECASE,
+)
+_NAME_TRAILING = {"app", "website", "platform", "system", "application", "online"}
+
+
+def extract_explicit_name(prompt: str) -> str | None:
+    """The name the user explicitly gave ("called Glow Clinic"), if any.
+
+    An explicit name always wins over domain defaults and model output.
+    """
+    match = _EXPLICIT_NAME_RE.search(prompt or "")
+    if not match:
+        return None
+    quoted = match.group(1) or match.group(2)
+    if quoted:
+        return quoted.strip()[:60] or None
+    tail = _NAME_STOP_RE.split(match.group(3).strip(), maxsplit=1)[0]
+    words = tail.split()[:6]
+    while words and words[-1].lower().strip(".'\"") in _NAME_TRAILING:
+        words.pop()
+    name = " ".join(words).strip(" .'\"")
+    if len(name) < 2:
+        return None
+    return name.title() if name.islower() else name[:60]
+
+
 def _fallback(text: str, language: str = "en") -> ProductBrief:
     lower = text.lower()
-    product_name = "New product"
-    for marker in ("called ", "named "):
-        if marker in lower:
-            tail = text[lower.index(marker) + len(marker):].strip(" .")
-            product_name = tail[:60] or product_name
-            break
-    product_name_by_language = {
-        "it": "Nuovo prodotto", "de": "Neues Produkt", "fr": "Nouveau produit",
-        "es": "Producto nuevo", "pt": "Novo produto", "ar": "منتج جديد",
-        "yo": "Ọjà tuntun", "ha": "Sabon samfuri", "ig": "Ngwaahịa ọhụrụ",
-    }
-    if product_name == "New product":
-        product_name = product_name_by_language.get(language, product_name)
-    users = ["Product owner"]
-    # Domain-aware extraction: a detailed chat prompt should yield a specific
-    # brief, not a generic scaffold. Chat-simple in, premium out.
+    spec = detect_domain(text)
+    matched = domain_matched(text, spec)
+    explicit_name = extract_explicit_name(text)
+    # An explicit name ("called Glow Clinic") always wins; otherwise the
+    # domain default names the product, never a generic "New product"
+    # for a recognisable domain.
+    product_name = explicit_name or spec.default_name
+    if not explicit_name and not matched:
+        product_name = {
+            "it": "Nuovo prodotto", "de": "Neues Produkt", "fr": "Nouveau produit",
+            "es": "Producto nuevo", "pt": "Novo produto", "ar": "منتج جديد",
+            "yo": "Ọjà tuntun", "ha": "Sabon samfuri", "ig": "Ngwaahịa ọhụrụ",
+        }.get(language, "New product")
     detailed = len(text.split()) >= 18
-    if any(k in lower for k in ("bakery", "baker", "bread", "cake shop", "pastry")):
-        product_name = "Bakery Orders"
-        users = ["Customers", "Bakery owner", "Bakers / counter staff"]
-        workflows = ["Browse today's bakes and order", "Pickup order queue", "Sales dashboard"]
-        screens = ["Bakes", "Orders", "Dashboard"]
-        entities = ["BakeItem", "Order", "Customer"]
-    elif any(k in lower for k in ("restaurant", "menu", "food order", "kitchen", "diner")):
-        product_name = "Restaurant Operations"
-        users = ["Diners", "Restaurant owner", "Kitchen staff"]
-        workflows = ["Browse menu and order", "Kitchen order queue", "Sales dashboard"]
-        screens = ["Menu", "Kitchen queue", "Sales dashboard"]
-        entities = ["MenuItem", "Order", "Customer"]
-    elif "solar" in lower:
-        product_name = "Solar Booking Studio"
-        users = ["Customers", "Business owner", "Installers / staff"]
-        workflows = ["Instant solar quote calculator", "Book an installation with date picker",
-                     "Customer list with reminder status", "Admin dashboard: revenue and upcoming jobs"]
-        screens = ["Quote calculator", "Booking", "Customers", "Admin dashboard"]
-        entities = ["Customer", "Booking", "Quote", "Job", "Reminder"]
-    elif any(k in lower for k in ("booking", "appointment", "reservation")):
-        product_name = "Booking Studio"
-        users = ["Customers", "Business owner", "Staff"]
-        workflows = ["Book a service with date picker", "Customer list with reminder status",
-                     "Admin dashboard: revenue and upcoming jobs"]
-        screens = ["Booking", "Customers", "Admin dashboard"]
-        entities = ["Customer", "Booking", "Job", "Reminder"]
-    elif any(k in lower for k in ("shop", "store", "ecommerce", "e-commerce", "sell")):
-        product_name = "Commerce Studio"
-        users = ["Shoppers", "Store owner"]
-        workflows = ["Browse products", "Cart and checkout", "Order management dashboard"]
-        screens = ["Catalogue", "Cart", "Checkout", "Dashboard"]
-        entities = ["Product", "Cart", "Order", "Customer"]
-    # Feature clauses after ':' or 'with' become workflows verbatim.
+    if matched:
+        users = list(spec.users)
+        workflows = list(spec.workflows)
+        screens = list(spec.screens)
+        entities = list(spec.entities)
+    else:
+        users = ["Product owner"]
+        workflows = ["User onboarding", "Core product workflow", "Administration"]
+        screens = ["Sign in / onboarding", "Dashboard", "Core workflow", "Settings"]
+        entities = ["User", "Organization", "Activity"]
+    # Feature clauses after ':' become workflows verbatim, ahead of the
+    # domain workflows they refine.
     if ":" in text:
-        clauses = [c.strip(" .").split(". ")[0] for c in text.split(":",1)[1].split(",")]
-        clauses = [c[4:].strip() if c.lower().startswith("and ") else c for c in clauses if len(c.split()) >= 2]
+        clauses = [c.strip(" .").split(". ")[0] for c in text.split(":", 1)[1].split(",")]
+        clauses = [c[4:].strip() if c.lower().startswith("and ") else c
+                   for c in clauses if len(c.split()) >= 2]
         if len(clauses) >= 2:
-            workflows = [(c[3:] if c.lower().startswith('an ') else c[2:] if c.lower().startswith('a ') else c) for c in clauses[:6]]
-            workflows = [c[:1].upper()+c[1:] for c in workflows]
-            screens = [c[:1].upper()+c[1:] for c in clauses[:6]]
-    if "school" in lower or "student" in lower:
-        users = ["School administrators", "Teachers", "Parents", "Students"]
-    elif "clinic" in lower or "patient" in lower:
-        users = ["Clinic administrators", "Clinicians", "Patients"]
-    workflows = locals().get("workflows") or ["User onboarding", "Core product workflow", "Administration"]
-    if "payment" in lower or "fee" in lower or "pay" in lower:
+            clause_workflows = [
+                (c[3:] if c.lower().startswith("an ")
+                 else c[2:] if c.lower().startswith("a ") else c)
+                for c in clauses[:6]
+            ]
+            clause_workflows = [c[:1].upper() + c[1:] for c in clause_workflows]
+            workflows = clause_workflows + [w for w in workflows if w not in clause_workflows]
+            workflows = workflows[:8]
+            screens = [c[:1].upper() + c[1:] for c in clauses[:6]]
+    wants_payments = bool(re.search(r"\b(pay|payment|payments|fee|fees|checkout)\b", lower))
+    if wants_payments and "Payments and transaction tracking" not in workflows:
         workflows.append("Payments and transaction tracking")
-    screens = locals().get("screens") or ["Sign in / onboarding", "Dashboard", "Core workflow", "Settings"]
-    entities = locals().get("entities") or ["User", "Organization", "Activity"]
-    if "school" in lower or "student" in lower:
-        entities += ["Student", "Teacher", "Attendance", "Result", "Fee"]
-    if "clinic" in lower or "patient" in lower:
-        entities += ["Patient", "Appointment", "Clinical record"]
-    missing = [] if detailed else ["exact target users", "must-have workflow", "deployment preference"]
-    if "school" in lower or "clinic" in lower:
+    if not detailed:
+        missing = ["exact target users", "must-have workflow", "deployment preference"]
+    elif spec.key in _SCOPE_GATED_DOMAINS:
         missing = ["exact MVP scope", "deployment preference"]
+    else:
+        missing = []
     labels = {
         "it": {
             "users": ["Amministratori", "Insegnanti", "Genitori", "Studenti"],
@@ -203,8 +622,11 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
         entities=list(dict.fromkeys(entities)),
         auth=auth,
         integrations=[],
-        payments=("payment" in lower or "fee" in lower or "pay" in lower),
-        notifications=any(k in lower for k in ("notification","alert","sms","reminder")),
+        payments=bool((matched and spec.payments) or wants_payments),
+        notifications=bool((matched and spec.notifications) or re.search(
+            r"\b(notification|notifications|alert|alerts|sms|reminder|reminders)\b", lower)),
+        domain=spec.key,
+        tagline=spec.tagline,
         deployment=deployment,
         build_ready=bool(detailed and not missing),
         missing=missing,
@@ -232,6 +654,15 @@ Rules: infer conservatively; missing means information genuinely needed before a
         fallback = _fallback(text, language)
         for key, value in fallback.to_dict().items():
             data.setdefault(key, value)
+        data["domain"] = fallback.domain
+        data["tagline"] = fallback.tagline
+        explicit_name = extract_explicit_name(text)
+        if explicit_name:
+            data["product_name"] = explicit_name
+        elif str(data.get("product_name") or "").strip().lower() in {
+            "new product", "new oae product", "product", "",
+        }:
+            data["product_name"] = fallback.product_name
         return data
     except (AIGatewayUnavailable, ValueError, json.JSONDecodeError):
         return _fallback(text, language).to_dict()

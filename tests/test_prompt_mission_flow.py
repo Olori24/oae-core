@@ -243,8 +243,11 @@ def test_preview_escapes_prompt_html(tmp_path, monkeypatch):
     ).json()
     assert approved["status"] == "preview_ready"
     preview = client.get(approved["preview_path"])
+    # The raw prompt is private: it is not rendered on the public page at
+    # all (escaped or otherwise); the subtitle is generated copy.
     assert "<script>alert(1)</script>" not in preview.text
-    assert "&lt;script&gt;" in preview.text
+    assert "alert(1)" not in preview.text
+    assert "selling solar kits online" not in preview.text
 
 
 def test_prompt_mission_ui_assets_are_referenced_and_served():
