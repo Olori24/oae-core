@@ -213,3 +213,69 @@ def test_preview_token_v2_expiry_and_legacy_grace(monkeypatch):
     monkeypatch.setenv("OAE_PREVIEW_LEGACY_GRACE_UNTIL", str(int(time.time()) - 10))
     assert not pm._preview_token_valid("mission-1", legacy)
     assert pm._preview_token_valid("mission-1", token)
+
+
+def test_groq_403_model_blocked_falls_back_and_saves(tmp_path, monkeypatch):
+    """Simulated CEO case: gpt-oss-120b 403 (model blocked), sibling works."""
+    client = _client(tmp_path, monkeypatch)
+    headers = _tenant(client)
+    seen = []
+
+    def transport(url, headers_, payload, timeout):
+        seen.append(payload["model"])
+        assert headers_["Authorization"].startswith("Bearer ")
+        if payload["model"] == "openai/gpt-oss-120b":
+            raise LLMUnavailable(
+                "unavailable", status_code=403,
+                provider_detail="The model `openai/gpt-oss-120b` is blocked "
+                                "at the organization level.",
+                provider_code="model_blocked")
+        return {"choices": [{"message": {"content": "OK"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+
+    monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", transport)
+    put = client.put("/v1/brain/config", headers=headers, json={
+        "provider": "openai", "api_key": "gsk_test_key_1234567890",
+        "base_url": "https://api.groq.com/openai/v1",
+        "model": "openai/gpt-oss-120b",
+    })
+    assert put.status_code == 200, put.text
+    body = put.json()
+    assert body["verified"] is True
+    assert body["model"] == "openai/gpt-oss-20b"
+    assert "switched" in body["detail"]
+    assert seen == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+
+
+def test_groq_403_all_models_surfaces_safe_detail_and_guide(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    headers = _tenant(client)
+
+    def transport(url, headers_, payload, timeout):
+        raise LLMUnavailable(
+            "unavailable", status_code=403,
+            provider_detail="The model is blocked at the project level.",
+            provider_code="model_blocked")
+
+    monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", transport)
+    put = client.put("/v1/brain/config", headers=headers, json={
+        "provider": "openai", "api_key": "gsk_test_key_1234567890",
+        "base_url": "https://api.groq.com/openai/v1",
+        "model": "openai/gpt-oss-120b",
+    })
+    assert put.status_code == 422, put.text
+    detail = put.json()["detail"]
+    assert "blocked at the project level" in detail
+    assert "Settings" in detail and "Limits" in detail
+    assert "gsk_test_key" not in put.text
+    assert client.get("/v1/brain/status", headers=headers).json()["brain_mode"] == "heuristic"
+
+
+def test_provider_error_detail_sanitised():
+    from oae.core.llm_providers import _safe_provider_error
+    detail, code = _safe_provider_error(
+        b'{"error":{"message":"bad key gsk_abcdefgh12345678 rejected","code":"invalid_api_key"}}')
+    assert code == "invalid_api_key"
+    assert "gsk_abcdefgh" not in detail
+    detail, code = _safe_provider_error(b"<html>Attention Required! Cloudflare</html>")
+    assert code == "edge_blocked"

@@ -173,7 +173,7 @@
               <label class="oae-brain-field oae-brain-key-field" for="oae-brain-key"><span>Paste your API key</span><input id="oae-brain-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="Paste API key here" aria-describedby="oae-brain-hint" /></label>
               <label class="oae-brain-field"><span>Model</span><input id="oae-brain-model" placeholder="default model" autocomplete="off" autocapitalize="none" spellcheck="false" /></label>
               <button type="submit" class="oae-brain-connect-btn">Connect brain</button>
-              <div class="oae-brain-secondary"><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button">Disconnect LLM</button></div>
+              <div class="oae-brain-secondary"><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button" hidden>Disconnect LLM</button></div>
               <span id="oae-brain-hint">Stored encrypted, never shown again. OAE tests it before saving.</span>
             </form>
           </div>
@@ -287,6 +287,7 @@
         : "Brain: heuristic — no LLM connected yet. Connect a free model key below.";
       const banner = $("oae-brain-banner");
       if (banner) banner.hidden = isLlm;
+      const disc = $("oae-brain-disconnect"); if (disc) disc.hidden = !isLlm;
     } catch { $("oae-brain-status").textContent = "Brain: heuristic — no LLM connected yet."; const b=$("oae-brain-banner"); if(b) b.hidden=false; }
     finally { el?.setAttribute("aria-busy", "false"); }
   }
@@ -621,16 +622,18 @@
         const r = await api("/v1/brain/config", { method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
         $("oae-brain-key").value = "";
         $("oae-brain-status").textContent = r.verified
-          ? `Brain: LLM verified · ${r.provider} · ${r.model} (your key, encrypted)`
+          ? `Brain: LLM verified · ${r.provider} · ${r.model} (your key, encrypted)${r.detail ? " " + r.detail : ""}`
           : `Brain: key saved but NOT verified — heuristic fallback active. ${r.detail || ""}`;
         const banner = $("oae-brain-banner"); if (banner) banner.hidden = !!r.verified;
+        const disc = $("oae-brain-disconnect"); if (disc) disc.hidden = false;
+        if (r.model) $("oae-brain-model").value = r.model;
         if (!r.verified) $("oae-brain-banner-text").textContent = "LLM key saved but not verified — replies are still rule-based until a model call succeeds.";
       } catch (err) { $("oae-brain-status").textContent = `Brain: ${err.message}`; }
       finally { setButtonLoading(brainBtn, false); }
     });
 
     $("oae-brain-disconnect")?.addEventListener("click", async () => {
-      try { await api("/v1/brain/config", {method:"DELETE"}); $("oae-brain-status").textContent="Brain: heuristic — LLM disconnected, key deleted."; const b=$("oae-brain-banner"); if(b){b.hidden=false;$("oae-brain-banner-text").textContent="LLM not connected — replies are rule-based, not a model.";} }
+      try { await api("/v1/brain/config", {method:"DELETE"}); const d0=$("oae-brain-disconnect"); if(d0) d0.hidden=true; $("oae-brain-status").textContent="Brain: heuristic — LLM disconnected, key deleted."; const b=$("oae-brain-banner"); if(b){b.hidden=false;$("oae-brain-banner-text").textContent="LLM not connected — replies are rule-based, not a model.";} }
       catch(err){ $("oae-brain-status").textContent = `Brain: ${err.message}`; }
     });
     const toolKind = $("oae-tool-kind");

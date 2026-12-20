@@ -67,7 +67,7 @@ def test_brain_config_probe_rate_limited(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     monkeypatch.setattr(brain, "validate_public_url", lambda url: url)
     monkeypatch.setattr(
-        brain, "_probe_config", lambda tenant_id, config: (False, None)
+        brain, "_probe_config", lambda tenant_id, config: (False, None, None)
     )
     created = client.post("/v1/tenants", json={"name": "Probe Tenant"})
     assert created.status_code == 201, created.text
