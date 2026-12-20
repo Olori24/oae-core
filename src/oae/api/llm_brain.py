@@ -139,9 +139,16 @@ def resolve_config(tenant_id: str) -> LLMConfig | None:
             (tenant_id,),
         ).fetchone()
     if row:
+        try:
+            api_key = decrypt_credential(tenant_id, str(row[3]))
+        except HTTPException:
+            # Key was encrypted under a different server secret (API vs
+            # background worker env parity). Never fail a build for this:
+            # fall back to heuristic and let status ask for one reconnect.
+            return None
         return LLMConfig(
             provider=str(row[0]), model=str(row[1]), base_url=str(row[2]),
-            api_key=decrypt_credential(tenant_id, str(row[3])), source="byok",
+            api_key=api_key, source="byok",
         )
     return env_config()
 
@@ -160,6 +167,19 @@ def brain_status(tenant_id: str) -> dict[str, Any]:
     """Honest status: a saved key is not claimed working until a call succeeds."""
     config = resolve_config(tenant_id)
     if config is None:
+        _ensure_tables()
+        with db(tenant_id) as conn:
+            saved = conn.execute(
+                "SELECT provider,model FROM llm_brain_configs WHERE tenant_id=?",
+                (tenant_id,),
+            ).fetchone()
+        if saved:
+            return {"brain_mode": "heuristic", "provider": str(saved[0]),
+                    "model": str(saved[1]), "source": "byok",
+                    "verified": False, "last_call_status": "credential_unreadable",
+                    "detail": ("Your saved LLM key could not be read on this server. "
+                               "Tap Connect LLM and paste it once more — builds keep "
+                               "working meanwhile.")}
         return {"brain_mode": "heuristic", "provider": None, "model": None, "source": None,
                 "verified": False, "last_call_status": None,
                 "detail": "No model configured; deterministic heuristic inference is used and labelled."}
@@ -345,7 +365,7 @@ _NEGATED_BUILD_RE = re.compile(
     r"|\b(?:just|only)\s+(?:chat|talk|explain|discuss|answer)\b"
 )
 _QUESTION_PREFIX_RE = re.compile(
-    r"^(?:explain|describe|tell me about|what(?:'s| is| are| does| do)?|how (?:does|do|can i|is|are)|"
+    r"^(?:explain|describe|tell me about|what(?:'s| is| are| does| do| can (?:we|you|i))?|how (?:does|do|can i|is|are)|"
     r"why|when|where|who|which|should (?:i|we)|difference between)\b"
 )
 _BUILD_VERB_RE = re.compile(
