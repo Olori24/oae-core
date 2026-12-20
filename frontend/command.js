@@ -127,6 +127,13 @@
           </form>
           <div id="oae-pending-attachments" class="oae-pending-attachments" aria-live="polite"></div><div class="oae-composer-foot"><span>Ask is read-only. Plan prepares. Execute requires an active governed authorization.</span><span id="oae-attachment-status"></span></div>
         </section>
+        <nav class="oae-tabbar" aria-label="Workspace">
+          <button type="button" class="oae-tab is-active" data-tab="chat" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg><span>Chat</span></button>
+          <button type="button" class="oae-tab" data-tab="history"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 12a9 9 0 1 0 2.6-6.3L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
+          <button type="button" class="oae-tab" data-tab="preview"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/><path d="M8 21h8"/></svg><span>Preview</span></button>
+          <button type="button" class="oae-tab" data-tab="tools"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3 3.7-3.7z"/></svg><span>Tools</span></button>
+          <button type="button" class="oae-tab" data-tab="more"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>More</span></button>
+        </nav>
       </main>
     `;
     app.prepend(shell);
@@ -151,6 +158,43 @@
   }
   const closeDrawer = () => setDrawer(false);
   const drawerOpen = () => document.querySelector(".oae-command-sidebar")?.classList.contains("is-open");
+
+  // Mobile tab bar: five labelled destinations, each wired to a real
+  // surface (chat stage, history drawer + its search, preview sheet,
+  // connected-tools section, Advanced controls). Active state is a
+  // filled pill + heavier label + aria-current, never colour alone.
+  let advancedTab = "more";
+  function setActiveTab(name) {
+    document.querySelectorAll(".oae-tab").forEach(t => {
+      const on = t.dataset.tab === name;
+      t.classList.toggle("is-active", on);
+      if (on) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
+    });
+  }
+  function syncTabbar() {
+    if (document.body.classList.contains("oae-pm-open")) setActiveTab("preview");
+    else if (drawerOpen()) setActiveTab("history");
+    else if ($("oae-command-center")?.classList.contains("show-advanced")) setActiveTab(advancedTab);
+    else setActiveTab("chat");
+  }
+  const scrollBehavior = () =>
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+  // The composer wrap is its own scroller on mobile; scroll it directly
+  // so Tools/More land on their section instead of near it.
+  function scrollComposerTo(el) {
+    const wrap = document.querySelector(".oae-composer-wrap");
+    if (!wrap || !el) return;
+    const top = wrap.scrollTop + el.getBoundingClientRect().top
+      - wrap.getBoundingClientRect().top - 8;
+    // Tab taps are navigation: land instantly, no long animated scroll.
+    wrap.scrollTo({top, behavior: "auto"});
+  }
+  function ensureAdvanced(tab) {
+    advancedTab = tab;
+    const shell = $("oae-command-center");
+    if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
+    syncTabbar();
+  }
 
   async function loadBrainStatus() {
     try {
@@ -364,6 +408,46 @@
     $("oae-signout").onclick = () => { try { localStorage.removeItem(KEY); localStorage.removeItem(SESSION_KEY); } catch {} location.reload(); };
     $("oae-history-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadSessions($("oae-history-search").value.trim()), 180); });
     $("oae-advanced-toggle").onclick = () => { const shell = $("oae-command-center"); const open = shell.classList.toggle("show-advanced"); $("oae-advanced-toggle").setAttribute("aria-expanded", String(open)); $("oae-advanced-toggle").textContent = open ? "Advanced ▴" : "Advanced ▾"; };
+    document.querySelectorAll(".oae-tab").forEach(tab => {
+      tab.onclick = () => {
+        const name = tab.dataset.tab;
+        if (name === "chat") {
+          closeDrawer();
+          window.OAEPromptMission?.close();
+          const shell = $("oae-command-center");
+          if (shell?.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
+          const stage = document.querySelector(".oae-chat-stage");
+          stage?.scrollTo({top: stage.scrollHeight, behavior: scrollBehavior()});
+        } else if (name === "history") {
+          window.OAEPromptMission?.close();
+          setDrawer(true);
+        } else if (name === "preview") {
+          closeDrawer();
+          if (window.OAEPromptMission) window.OAEPromptMission.open();
+          else $("oae-pm-toggle")?.click();
+        } else if (name === "tools") {
+          closeDrawer();
+          window.OAEPromptMission?.close();
+          ensureAdvanced("tools");
+          setTimeout(() => scrollComposerTo(document.querySelector(".oae-tools-bar")), 0);
+        } else if (name === "more") {
+          closeDrawer();
+          window.OAEPromptMission?.close();
+          const shell = $("oae-command-center");
+          if (shell?.classList.contains("show-advanced") && advancedTab === "more") {
+            $("oae-advanced-toggle")?.click();
+          } else {
+            ensureAdvanced("more");
+            setTimeout(() => scrollComposerTo($("oae-advanced-toggle")), 0);
+          }
+        }
+        syncTabbar();
+      };
+    });
+    const tabObserver = new MutationObserver(syncTabbar);
+    tabObserver.observe(document.body, {attributes: true, attributeFilter: ["class"]});
+    const shellEl = $("oae-command-center");
+    if (shellEl) tabObserver.observe(shellEl, {attributes: true, attributeFilter: ["class"]});
     $("oae-project-create").onclick = createProject;
     loadBrainStatus();
     loadConnectedClients();
