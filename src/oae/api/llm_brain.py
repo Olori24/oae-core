@@ -26,6 +26,7 @@ from oae.api.auth import (
 )
 from oae.api.config import settings
 from oae.api.db import db
+from oae.api.rate_limits import RateLimitExceeded, rate_limiter
 from oae.api.tool_connections import decrypt_credential, encrypt_credential, validate_public_url
 from oae.core.llm_providers import (
     LLMConfig,
@@ -623,6 +624,16 @@ def _probe_config(tenant_id: str, config: LLMConfig) -> tuple[bool, int | None]:
 @router.put("/config")
 def put_brain_config(data: BrainConfigWrite, principal: TenantPrincipal = Depends(require_principal)):
     principal = require_owner_principal(principal)
+    # Each save probes the provider with the candidate key; cap it so the
+    # endpoint cannot be used as a key-guessing / outbound-request oracle.
+    try:
+        rate_limiter.enforce(
+            scope="brain-config-probe", subject=principal.tenant_id, limit=10
+        )
+    except RateLimitExceeded as exc:
+        raise HTTPException(
+            status_code=429, detail=str(exc), headers={"Retry-After": "60"}
+        ) from exc
     _ensure_tables()
     base_url = data.base_url or default_base_url(data.provider)
     validate_public_url(base_url)

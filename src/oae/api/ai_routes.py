@@ -14,8 +14,23 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from oae.api.auth import TenantPrincipal, require_principal, require_requester_principal
+from oae.api.config import settings
 from oae.api.conversation_routes import assert_conversation_exists, persist_assistant_reply
 from oae.api.llm_brain import brain_chat, brain_status, brain_tool_plan
+from oae.api.rate_limits import RateLimitExceeded, rate_limiter
+
+
+def _enforce_ai_rate(scope: str, tenant_id: str) -> None:
+    """AI routes burn model budget; cap per tenant (strict 60/min ceiling)."""
+    limit = settings.api_control_rate_limit_per_minute
+    if limit > 0:
+        limit = min(limit, 60)
+    try:
+        rate_limiter.enforce(scope=scope, subject=tenant_id, limit=limit)
+    except RateLimitExceeded as exc:
+        raise HTTPException(
+            status_code=429, detail=str(exc), headers={"Retry-After": "60"}
+        ) from exc
 
 router = APIRouter(prefix="/v1/ai", tags=["ai"])
 
@@ -51,6 +66,7 @@ def ai_respond(
     principal: TenantPrincipal = Depends(require_principal),
 ):
     require_requester_principal(principal)
+    _enforce_ai_rate("ai-respond", principal.tenant_id)
     messages = [message.model_dump() for message in data.messages]
     last_user = next(
         (m["content"] for m in reversed(messages) if m.get("role") == "user"), None
@@ -98,4 +114,5 @@ class AIToolPlanRequest(BaseModel):
 def ai_tool_plan(data: AIToolPlanRequest, principal: TenantPrincipal = Depends(require_principal)):
     """Propose connected-tool calls; proposals only, writes still need approval."""
     require_requester_principal(principal)
+    _enforce_ai_rate("ai-tool-plan", principal.tenant_id)
     return brain_tool_plan(principal.tenant_id, data.prompt, data.tools)
