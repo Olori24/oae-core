@@ -12,6 +12,7 @@ paths = [
     '''examples/mcp/.*''',
     '''docs/MCP\.md''',
     '''tests/test_mcp_server\.py''',
+    '''tests/test_chat_brain_persistence\.py''',
     '''mcp-manifest\.json''',
     '''src/oae/mcp/.*''',
     '''README\.md''',
