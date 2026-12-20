@@ -18,7 +18,16 @@ Transport = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any
 
 
 class LLMUnavailable(RuntimeError):
-    """Raised when no model is configured or the provider fails."""
+    """Raised when no model is configured or the provider fails.
+
+    ``status_code`` carries the provider HTTP status when one was received
+    (e.g. 401/403 for a rejected API key) so callers can tell a definitively
+    bad credential from a transient network/provider failure.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -57,7 +66,11 @@ def _http_transport(url: str, headers: dict[str, str], payload: dict[str, Any], 
     try:
         with request.urlopen(req, timeout=timeout) as response:  # nosec B310 - https validated by caller config
             raw = response.read(MAX_RESPONSE_BYTES + 1)
-    except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+    except HTTPError as exc:
+        raise LLMUnavailable(
+            "The configured LLM provider is unavailable.", status_code=exc.code
+        ) from exc
+    except (URLError, TimeoutError, ValueError) as exc:
         raise LLMUnavailable("The configured LLM provider is unavailable.") from exc
     if len(raw) > MAX_RESPONSE_BYTES:
         raise LLMUnavailable("The LLM provider response was too large.")

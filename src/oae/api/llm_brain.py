@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from oae.api.auth import (
@@ -144,13 +145,36 @@ def resolve_config(tenant_id: str) -> LLMConfig | None:
     return env_config()
 
 
+def _last_usage_status(tenant_id: str) -> str | None:
+    _ensure_tables()
+    with db(tenant_id) as conn:
+        row = conn.execute(
+            "SELECT status FROM llm_usage_events WHERE tenant_id=? ORDER BY seq DESC LIMIT 1",
+            (tenant_id,),
+        ).fetchone()
+    return str(row[0]) if row else None
+
+
 def brain_status(tenant_id: str) -> dict[str, Any]:
+    """Honest status: a saved key is not claimed working until a call succeeds."""
     config = resolve_config(tenant_id)
     if config is None:
         return {"brain_mode": "heuristic", "provider": None, "model": None, "source": None,
+                "verified": False, "last_call_status": None,
                 "detail": "No model configured; deterministic heuristic inference is used and labelled."}
+    last = _last_usage_status(tenant_id)
+    verified = last == "completed"
+    if verified:
+        detail = "Model-backed brain configured; the last model call succeeded."
+    elif last is None:
+        detail = ("Model configured but not yet verified by a successful call; "
+                  "heuristic fallback is used and labelled until one succeeds.")
+    else:
+        detail = ("Model configured but the last model call did not succeed; "
+                  "heuristic fallback is used and labelled until a call succeeds.")
     return {"brain_mode": "llm", "provider": config.provider, "model": config.model,
-            "source": config.source, "detail": "Model-backed brain configured."}
+            "source": config.source, "verified": verified, "last_call_status": last,
+            "detail": detail}
 
 
 def _record_usage(tenant_id: str, operation: str, result: LLMResult | None,
@@ -241,12 +265,14 @@ def _parse_json_object(raw: str) -> Any:
         return None
 
 
-def brain_brief(tenant_id: str, prompt: str, *, mission_id: str | None = None) -> tuple[dict[str, Any], str]:
+def brain_brief(tenant_id: str, prompt: str, *, mission_id: str | None = None,
+                language: str = "en") -> tuple[dict[str, Any], str]:
     """Simple prompt -> structured brief. Returns (brief, brain_mode)."""
     system = (
         "You are OAE's product brain. Infer a premium, complete product from a simple prompt: "
         "users, core workflows, screens, entities, auth, integrations. Return ONLY valid JSON "
-        f"matching this schema: {_BRIEF_SCHEMA}. Never claim anything was built or deployed."
+        f"matching this schema: {_BRIEF_SCHEMA}. Never claim anything was built or deployed. "
+        f"Write all human-readable values in language: {language}."
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
     for attempt in range(2):  # one schema-repair iteration
@@ -261,7 +287,7 @@ def brain_brief(tenant_id: str, prompt: str, *, mission_id: str | None = None) -
             {"role": "assistant", "content": result.content[:2000]},
             {"role": "user", "content": f"That was not valid JSON for the schema {_BRIEF_SCHEMA}. Return only corrected JSON."},
         ]
-    return heuristic_product_brief(prompt), "heuristic"
+    return heuristic_product_brief(prompt, language), "heuristic"
 
 
 def brain_critique(tenant_id: str, brief: dict[str, Any], evidence: dict[str, Any],
@@ -299,38 +325,225 @@ def brain_critique(tenant_id: str, brief: dict[str, Any], evidence: dict[str, An
     }
 
 
+# --------------------------------------------------------------------------
+# Heuristic chat intent gate
+#
+# Without a model, OAE must not treat every message as a product brief:
+# greetings get greeted, questions get an honest explanation of the
+# heuristic limit, and "don't build" is obeyed. Only a build-shaped
+# message (build verb, want/need + product, or a product noun phrase)
+# is turned into a brief.
+# --------------------------------------------------------------------------
+
+ChatIntent = Literal["build", "question", "greeting", "negated", "chat"]
+
+_NEGATED_BUILD_RE = re.compile(
+    r"\b(?:don'?t|do not|never)\s+(?:(?:want|need|wish)\s+)?(?:(?:you|me|us)\s+)?(?:to\s+)?"
+    r"(?:build|create|make|develop|launch|code)\b"
+    r"|\b(?:stop|no)\s+(?:building|creating|developing)\b"
+    r"|\b(?:just|only)\s+(?:chat|talk|explain|discuss|answer)\b"
+)
+_QUESTION_PREFIX_RE = re.compile(
+    r"^(?:explain|describe|tell me about|what(?:'s| is| are| does| do)?|how (?:does|do|can i|is|are)|"
+    r"why|when|where|who|which|should (?:i|we)|difference between)\b"
+)
+_BUILD_VERB_RE = re.compile(
+    r"\b(?:build|create|make|develop|launch|design|set up|setup|code|generate)\b"
+)
+_EDIT_VERB_RE = re.compile(r"^(?:add|include|remove|change|update|fix)\b")
+_PRODUCT_NOUN_RE = re.compile(
+    r"\b(?:app|application|website|web ?site|platform|system|software|tool|dashboard|"
+    r"portal|store|shop|booking|marketplace|landing page|bakery|restaurant|solar|"
+    r"school|clinic|hotel|salon|gym|church|farm|inventory|pos)\b"
+)
+_WANT_RE = re.compile(r"\b(?:i|we)\s+(?:want|need|would like|'d like)\b|^(?:give|show) me\b")
+_GREETING_RE = re.compile(
+    r"^(?:hi+|hello|hey+|good (?:morning|afternoon|evening)|greetings|howdy|"
+    r"bonjour|hola|ciao|olá|ola|hallo|salut|salam|salaam|bawo|ẹ n lẹ|e n le|"
+    r"sannu|ndewo|daalu|how are you|how far|what'?s up)\b"
+)
+
+
+def chat_intent(text: str) -> ChatIntent:
+    """Classify a chat message for the heuristic (no-model) brain."""
+    normalized = " ".join(text.strip().lower().split())
+    if not normalized:
+        return "chat"
+    if _NEGATED_BUILD_RE.search(normalized):
+        return "negated"
+    if _QUESTION_PREFIX_RE.search(normalized) and not re.search(
+        r"\band (?:build|create|make|develop|launch)\b", normalized
+    ):
+        return "question"
+    if _BUILD_VERB_RE.search(normalized) or _EDIT_VERB_RE.search(normalized):
+        return "build"
+    if _WANT_RE.search(normalized) and _PRODUCT_NOUN_RE.search(normalized):
+        return "build"
+    if (
+        _GREETING_RE.search(normalized)
+        and len(normalized.split()) <= 6
+        and not re.search(r"\b(?:what|why|when|where|who|which|explain)\b", normalized)
+    ):
+        return "greeting"
+    if "?" in normalized:
+        return "question"
+    if _PRODUCT_NOUN_RE.search(normalized) and len(normalized.split()) >= 2:
+        return "build"
+    if _GREETING_RE.search(normalized) and len(normalized.split()) <= 8:
+        return "greeting"
+    return "chat"
+
+
+# Localized heuristic replies. The brief fields themselves are localized by
+# heuristic_product_brief(language); these templates frame them.
+_HEURISTIC_TEXT: dict[str, dict[str, str]] = {
+    "en": {
+        "greeting": "Hello! Tell me what you want to build in one simple sentence and I will infer the features, plan it, and ask for approval before building.",
+        "question": "I can't answer general questions well without a model connected. What I can do right now: turn one simple sentence about what you want to build into a product plan and a verified preview, with your approval first.",
+        "negated": "Understood — I won't build anything. Tell me what you'd like to discuss, or describe a product when you're ready and I'll plan it for your approval first.",
+        "chat": "Tell me what you want to build in one simple sentence and I will infer the features, plan it, and ask for approval before building.",
+        "brief_intro": "Here is how I understand it",
+        "for": "for",
+        "workflows": "Core workflows",
+        "brief_tail": "Approve a plan and I will build and verify a preview.",
+        "note": "(Heuristic mode — connect a model key in Advanced for the full LLM brain.)",
+    },
+    "it": {
+        "greeting": "Ciao! Dimmi in una frase semplice cosa vuoi costruire e io ne dedurrò le funzionalità, lo pianificherò e chiederò la tua approvazione prima di costruire.",
+        "question": "Senza un modello collegato non posso rispondere bene a domande generali. Ora posso trasformare una frase semplice su cosa vuoi costruire in un piano prodotto e un'anteprima verificata, con la tua approvazione.",
+        "negated": "Capito — non costruirò nulla. Dimmi di cosa vuoi parlare, oppure descrivi un prodotto quando sei pronto e lo pianificherò chiedendo prima la tua approvazione.",
+        "chat": "Dimmi in una frase semplice cosa vuoi costruire e io ne dedurrò le funzionalità, lo pianificherò e chiederò la tua approvazione prima di costruire.",
+        "brief_intro": "Ecco come lo capisco",
+        "for": "per",
+        "workflows": "Flussi principali",
+        "brief_tail": "Approva un piano e costruirò e verificherò un'anteprima.",
+        "note": "(Modalità euristica — collega una chiave modello in Avanzate per il cervello LLM completo.)",
+    },
+    "de": {
+        "greeting": "Hallo! Sag mir in einem einfachen Satz, was du bauen möchtest, und ich leite die Funktionen ab, plane es und bitte vor dem Bauen um deine Zustimmung.",
+        "question": "Ohne verbundenes Modell kann ich allgemeine Fragen nicht gut beantworten. Jetzt kann ich einen einfachen Satz zu deinem Vorhaben in einen Produktplan und eine geprüfte Vorschau verwandeln — mit deiner Zustimmung.",
+        "negated": "Verstanden — ich baue nichts. Sag mir, worüber du sprechen möchtest, oder beschreibe ein Produkt, wenn du bereit bist; ich plane es erst nach deiner Zustimmung.",
+        "chat": "Sag mir in einem einfachen Satz, was du bauen möchtest, und ich leite die Funktionen ab, plane es und bitte vor dem Bauen um deine Zustimmung.",
+        "brief_intro": "So verstehe ich es",
+        "for": "für",
+        "workflows": "Kernprozesse",
+        "brief_tail": "Genehmige einen Plan, und ich baue und prüfe eine Vorschau.",
+        "note": "(Heuristik-Modus — verbinde in „Erweitert“ einen Modellschlüssel für das volle LLM-Gehirn.)",
+    },
+    "fr": {
+        "greeting": "Bonjour ! Dites-moi en une phrase simple ce que vous voulez construire et j'en déduirai les fonctionnalités, je le planifierai et je demanderai votre accord avant de construire.",
+        "question": "Sans modèle connecté, je ne peux pas bien répondre aux questions générales. Je peux transformer une phrase simple sur ce que vous voulez construire en plan produit et aperçu vérifié, avec votre accord d'abord.",
+        "negated": "Compris — je ne construirai rien. Dites-moi de quoi vous voulez discuter, ou décrivez un produit quand vous serez prêt et je le planifierai avec votre accord d'abord.",
+        "chat": "Dites-moi en une phrase simple ce que vous voulez construire et j'en déduirai les fonctionnalités, je le planifierai et je demanderai votre accord avant de construire.",
+        "brief_intro": "Voici comment je le comprends",
+        "for": "pour",
+        "workflows": "Parcours principaux",
+        "brief_tail": "Approuvez un plan et je construirai et vérifierai un aperçu.",
+        "note": "(Mode heuristique — connectez une clé de modèle dans Avancé pour le cerveau LLM complet.)",
+    },
+    "es": {
+        "greeting": "¡Hola! Dime en una frase sencilla qué quieres construir e inferiré las funciones, lo planificaré y pediré tu aprobación antes de construir.",
+        "question": "Sin un modelo conectado no puedo responder bien a preguntas generales. Ahora puedo convertir una frase sencilla sobre lo que quieres construir en un plan de producto y una vista previa verificada, con tu aprobación primero.",
+        "negated": "Entendido: no construiré nada. Dime de qué quieres hablar o describe un producto cuando estés listo y lo planificaré con tu aprobación primero.",
+        "chat": "Dime en una frase sencilla qué quieres construir e inferiré las funciones, lo planificaré y pediré tu aprobación antes de construir.",
+        "brief_intro": "Así lo entiendo",
+        "for": "para",
+        "workflows": "Flujos principales",
+        "brief_tail": "Aprueba un plan y construiré y verificaré una vista previa.",
+        "note": "(Modo heurístico: conecta una clave de modelo en Avanzado para el cerebro LLM completo.)",
+    },
+    "pt": {
+        "greeting": "Olá! Diga-me numa frase simples o que quer construir e eu infiro as funcionalidades, planeio e peço a sua aprovação antes de construir.",
+        "question": "Sem um modelo ligado, não consigo responder bem a perguntas gerais. Posso transformar uma frase simples sobre o que quer construir num plano de produto e numa pré-visualização verificada, com a sua aprovação primeiro.",
+        "negated": "Entendido — não vou construir nada. Diga-me do que quer falar, ou descreva um produto quando estiver pronto e eu planeio com a sua aprovação primeiro.",
+        "chat": "Diga-me numa frase simples o que quer construir e eu infiro as funcionalidades, planeio e peço a sua aprovação antes de construir.",
+        "brief_intro": "É assim que eu entendo",
+        "for": "para",
+        "workflows": "Fluxos principais",
+        "brief_tail": "Aprove um plano e eu construo e verifico uma pré-visualização.",
+        "note": "(Modo heurístico — ligue uma chave de modelo em Avançado para o cérebro LLM completo.)",
+    },
+    "ar": {
+        "greeting": "مرحبًا! أخبرني في جملة بسيطة بما تريد بناءه وسأستنتج الميزات وأخطط له وأطلب موافقتك قبل البناء.",
+        "question": "لا أستطيع الإجابة جيدًا عن الأسئلة العامة دون نموذج متصل. يمكنني الآن تحويل جملة بسيطة عما تريد بناءه إلى خطة منتج ومعاينة موثقة، بموافقتك أولًا.",
+        "negated": "مفهوم — لن أبني شيئًا. أخبرني بما تريد مناقشته، أو صِف منتجًا عندما تكون جاهزًا وسأخطط له بموافقتك أولًا.",
+        "chat": "أخبرني في جملة بسيطة بما تريد بناءه وسأستنتج الميزات وأخطط له وأطلب موافقتك قبل البناء.",
+        "brief_intro": "هكذا أفهمه",
+        "for": "لـ",
+        "workflows": "سير العمل الأساسي",
+        "brief_tail": "وافق على خطة وسأبني معاينة وأتحقق منها.",
+        "note": "(الوضع الإرشادي — صِل مفتاح نموذج في الإعدادات المتقدمة للحصول على عقل LLM الكامل.)",
+    },
+    "yo": {
+        "greeting": "Bawo! Sọ fún mi ní gbólóhùn kan tó rọrùn ohun tí o fẹ́ kọ́, èmi yóò sì mọ àwọn ẹ̀yà rẹ̀, ṣètò rẹ̀, kí n sì béèrè ìfọwọ́sí rẹ kí n tó kọ́ ọ.",
+        "question": "Mi ò lè dáhùn ìbéèrè gbogbogbò dáadáa láìsí àwòṣe tí a so pọ̀. Ohun tí mo lè ṣe báyìí: sọ gbólóhùn kan nípa ohun tí o fẹ́ kọ́ di ètò ọjà àti àyẹ̀wò tí a fìdí múlẹ̀, pẹ̀lú ìfọwọ́sí rẹ ní àkọ́kọ́.",
+        "negated": "Ó yé mi — mi ò ní kọ́ ohunkóhun. Sọ ohun tí o fẹ́ bá mi sọ̀rọ̀ nípa rẹ̀, tàbí ṣàpèjúwe ọjà kan nígbà tí o bá ṣetán, èmi yóò ṣètò rẹ̀ pẹ̀lú ìfọwọ́sí rẹ ní àkọ́kọ́.",
+        "chat": "Sọ fún mi ní gbólóhùn kan tó rọrùn ohun tí o fẹ́ kọ́, èmi yóò sì mọ àwọn ẹ̀yà rẹ̀, ṣètò rẹ̀, kí n sì béèrè ìfọwọ́sí rẹ kí n tó kọ́ ọ.",
+        "brief_intro": "Báyìí ni mo ṣe lóye rẹ̀",
+        "for": "fún",
+        "workflows": "Àwọn ìlànà iṣẹ́ pàtàkì",
+        "brief_tail": "Fọwọ́sí ètò kan, èmi yóò kọ́ àyẹ̀wò kí n sì yẹ̀ ẹ́ wò.",
+        "note": "(Ìpo heuristic — so kọ́kọ́rọ́ àwòṣe pọ̀ ní Advanced fún ọpọlọ LLM kíkún.)",
+    },
+    "ha": {
+        "greeting": "Sannu! Faɗa mini a jumla ɗaya mai sauƙi abin da kake son ginawa, zan gane fasalolinsa, in tsara shi, in kuma nemi amincewarka kafin in gina.",
+        "question": "Ba zan iya amsa tambayoyi na gaba ɗaya da kyau ba tare da samfuri da aka haɗa ba. Abin da zan iya yi yanzu: mayar da jumla ɗaya game da abin da kake son ginawa zuwa tsarin samfur da duba da aka tabbatar, da amincewarka tukuna.",
+        "negated": "Na gane — ba zan gina komai ba. Faɗa mini abin da kake son mu tattauna, ko ka bayyana samfur idan ka shirya, zan tsara shi da amincewarka tukuna.",
+        "chat": "Faɗa mini a jumla ɗaya mai sauƙi abin da kake son ginawa, zan gane fasalolinsa, in tsara shi, in kuma nemi amincewarka kafin in gina.",
+        "brief_intro": "Ga yadda na fahimce shi",
+        "for": "don",
+        "workflows": "Babban tsarin aiki",
+        "brief_tail": "Amince da tsari, zan gina in kuma tabbatar da duba.",
+        "note": "(Yanayin heuristic — haɗa maɓallin samfuri a Advanced don cikakken kwakwalwar LLM.)",
+    },
+    "ig": {
+        "greeting": "Ndewo! Gwa m n'otu ahịrịokwu dị mfe ihe ị chọrọ iwu, m ga-achọpụta atụmatụ ya, hazie ya, ma rịọ nkwenye gị tupu m ewuo ya.",
+        "question": "Enweghị m ike ịza ajụjụ izugbe nke ọma na-enweghị ihe nlereanya ejikọrọ. Ihe m nwere ike ime ugbu a: gbanwee otu ahịrịokwu banyere ihe ị chọrọ iwu ka ọ bụrụ atụmatụ ngwaahịa na nlele akwadoro, site na nkwenye gị mbụ.",
+        "negated": "Aghọtara m — agaghị m ewuo ihe ọ bụla. Gwa m ihe ị chọrọ ka anyị kparịta, ma ọ bụ kọwaa ngwaahịa mgbe ị dị njikere, m ga-ahazi ya site na nkwenye gị mbụ.",
+        "chat": "Gwa m n'otu ahịrịokwu dị mfe ihe ị chọrọ iwu, m ga-achọpụta atụmatụ ya, hazie ya, ma rịọ nkwenye gị tupu m ewuo ya.",
+        "brief_intro": "Otu a ka m si ghọta ya",
+        "for": "maka",
+        "workflows": "Usoro ọrụ bụ isi",
+        "brief_tail": "Kwado atụmatụ, m ga-ewuo ma nyochaa nlele.",
+        "note": "(Ụdị heuristic — jikọọ igodo ihe nlereanya na Advanced maka ụbụrụ LLM zuru oke.)",
+    },
+}
+
+
+def _heuristic_reply(last: str, language: str) -> str:
+    text = _HEURISTIC_TEXT.get(language, _HEURISTIC_TEXT["en"])
+    intent = chat_intent(last)
+    if intent == "build" and len(last.split()) >= 3:
+        brief = heuristic_product_brief(last, language)
+        if brief["core_workflows"]:
+            return (
+                f"{text['brief_intro']}: {brief['product_name']} {text['for']} "
+                f"{', '.join(brief['users'][:3])}. {text['workflows']}: "
+                f"{'; '.join(brief['core_workflows'][:4])}. "
+                f"{text['brief_tail']} {text['note']}"
+            )
+    return f"{text[intent]} {text['note']}"
+
+
 def brain_chat(tenant_id: str, messages: list[dict[str, str]], *, system: str | None = None,
                language: str = "en") -> tuple[str, str]:
     """Chat respond via brain; honest heuristic reply when no model configured."""
-    prompt_messages: list[dict[str, str]] = [{
-        "role": "system",
-        "content": system or (
-            "You are OAE, a calm engineering partner. Be concise and premium. "
-            "You may propose connected-tool calls, but write calls always require human approval; "
-            "never claim a write executed. Respond in language: " + language
-        ),
-    }] + messages[-24:]
+    system_content = system or (
+        "You are OAE, a calm engineering partner. Be concise and premium. "
+        "You may propose connected-tool calls, but write calls always require human approval; "
+        "never claim a write executed."
+    )
+    # The language instruction must survive a caller-supplied system prompt.
+    system_content += f"\nRespond in language: {language}"
+    prompt_messages: list[dict[str, str]] = [
+        {"role": "system", "content": system_content}
+    ] + messages[-24:]
     try:
         result = brain_complete(tenant_id, "chat", prompt_messages, max_tokens=1200)
         return result.content, "llm"
     except LLMUnavailable:
         last = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
-        brief = heuristic_product_brief(last) if len(last.split()) >= 3 else None
-        if brief and brief["core_workflows"]:
-            reply = (
-                f"Here is how I understand it: {brief['product_name']} for "
-                f"{', '.join(brief['users'][:3])}. Core workflows: "
-                f"{'; '.join(brief['core_workflows'][:4])}. "
-                "Approve a plan and I will build and verify a preview. "
-                "(Heuristic mode — connect a model key in Advanced for the full LLM brain.)"
-            )
-        else:
-            reply = (
-                "Tell me what you want to build in one simple sentence and I will infer the "
-                "features, plan it, and ask for approval before building. "
-                "(Heuristic mode — connect a model key in Advanced for the full LLM brain.)"
-            )
-        return reply, "heuristic"
+        return _heuristic_reply(last, language), "heuristic"
 
 
 def brain_tool_plan(tenant_id: str, prompt: str, tools: list[dict[str, Any]]) -> dict[str, Any]:
@@ -387,6 +600,26 @@ def get_brain_status(principal: TenantPrincipal = Depends(require_principal)):
     return brain_status(principal.tenant_id)
 
 
+def _probe_config(tenant_id: str, config: LLMConfig) -> tuple[bool, int | None]:
+    """One tiny completion to verify a candidate BYOK key before saving.
+
+    Returns (verified, provider_http_status). A 401/403 means the key is
+    definitively rejected; any other failure is inconclusive (provider or
+    network down) and must not block saving a possibly-valid key.
+    """
+    provider = make_provider(config, TRANSPORT_OVERRIDE)
+    try:
+        result = provider.complete(
+            [{"role": "user", "content": "Reply with OK."}],
+            max_tokens=16, timeout=min(brain_timeout(), 10.0),
+        )
+    except LLMUnavailable as exc:
+        _record_usage(tenant_id, "config_probe", None, "unavailable", None, config)
+        return False, exc.status_code
+    _record_usage(tenant_id, "config_probe", result, "completed", None, config)
+    return True, None
+
+
 @router.put("/config")
 def put_brain_config(data: BrainConfigWrite, principal: TenantPrincipal = Depends(require_principal)):
     principal = require_owner_principal(principal)
@@ -394,6 +627,16 @@ def put_brain_config(data: BrainConfigWrite, principal: TenantPrincipal = Depend
     base_url = data.base_url or default_base_url(data.provider)
     validate_public_url(base_url)
     model = data.model or default_model(data.provider)
+    candidate = LLMConfig(provider=data.provider, model=model, base_url=base_url,
+                          api_key=data.api_key, source="byok")
+    verified, probe_status = _probe_config(principal.tenant_id, candidate)
+    if probe_status in (401, 403):
+        # Definitively bad key: save nothing, keep any previous config.
+        raise HTTPException(
+            status_code=422,
+            detail=(f"The provider rejected this API key (HTTP {probe_status}). "
+                    "Check the key and provider, then try again. Nothing was saved."),
+        )
     encrypted = encrypt_credential(principal.tenant_id, data.api_key)
     now = _now()
     with db(principal.tenant_id) as conn:
@@ -407,7 +650,11 @@ def put_brain_config(data: BrainConfigWrite, principal: TenantPrincipal = Depend
              principal.principal_id, now, now),
         )
     return {"brain_mode": "llm", "provider": data.provider, "model": model, "source": "byok",
-            "has_api_key": True}
+            "has_api_key": True, "verified": verified,
+            "verification": "verified" if verified else "unverified",
+            "detail": ("API key verified with the provider." if verified else
+                       "Saved, but the provider could not be reached to verify the key; "
+                       "heuristic fallback is used and labelled until a model call succeeds.")}
 
 
 @router.delete("/config")

@@ -30,6 +30,18 @@
         "additionalProperties": false,
         "description": "Conversation request with explicit response-language control.",
         "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
           "language": {
             "default": "en",
             "enum": [

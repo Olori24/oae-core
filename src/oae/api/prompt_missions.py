@@ -286,7 +286,7 @@ def _derive_name(prompt: str, brief: dict[str, Any]) -> str:
     return (title or "New OAE product")[:120]
 
 
-def _preview_token(mission_id: str) -> str:
+def _preview_secret() -> str:
     secret = settings.api_key_pepper or os.getenv("SECRET_KEY", "").strip()
     if not secret:
         if settings.app_env == "production":
@@ -294,9 +294,65 @@ def _preview_token(mission_id: str) -> str:
                 "Preview signing requires API_KEY_PEPPER or SECRET_KEY in production."
             )
         secret = "oae-dev-preview-signing-secret"
+    return secret
+
+
+def _legacy_preview_token(mission_id: str) -> str:
+    """Pre-v2 token: deterministic, no expiry. Accepted only as grace."""
     return hmac.new(
-        secret.encode("utf-8"), f"prompt-preview:{mission_id}".encode(), hashlib.sha256
+        _preview_secret().encode("utf-8"),
+        f"prompt-preview:{mission_id}".encode(),
+        hashlib.sha256,
     ).hexdigest()[:40]
+
+
+def _preview_token_ttl_seconds() -> int:
+    try:
+        ttl = int(os.getenv("OAE_PREVIEW_TOKEN_TTL_SECONDS", str(7 * 24 * 3600)))
+    except ValueError:
+        ttl = 7 * 24 * 3600
+    return min(90 * 24 * 3600, max(60, ttl))
+
+
+def _preview_token(mission_id: str, *, expires_at: int | None = None) -> str:
+    """Versioned, expiring preview token: ``v2.<unix-expiry>.<hmac>``."""
+    if expires_at is None:
+        # Round up to the hour so repeated preview_path() calls in polling
+        # responses return a stable link instead of churning every second.
+        expires_at = -(-(int(time.time()) + _preview_token_ttl_seconds()) // 3600) * 3600
+    signature = hmac.new(
+        _preview_secret().encode("utf-8"),
+        f"prompt-preview:v2:{mission_id}:{expires_at}".encode(),
+        hashlib.sha256,
+    ).hexdigest()[:40]
+    return f"v2.{expires_at}.{signature}"
+
+
+def _preview_token_valid(mission_id: str, token: str, *, now: int | None = None) -> bool:
+    now = int(time.time()) if now is None else now
+    if token.startswith("v2."):
+        parts = token.split(".")
+        if len(parts) != 3:
+            return False
+        try:
+            expires_at = int(parts[1])
+        except ValueError:
+            return False
+        if expires_at < now:
+            return False
+        expected = _preview_token(mission_id, expires_at=expires_at)
+        return hmac.compare_digest(token, expected)
+    # Grace for links issued before v2: legacy tokens keep working until
+    # the operator sets OAE_PREVIEW_LEGACY_GRACE_UNTIL (unix timestamp),
+    # after which only expiring v2 tokens are accepted.
+    grace_until = os.getenv("OAE_PREVIEW_LEGACY_GRACE_UNTIL", "").strip()
+    if grace_until:
+        try:
+            if now > int(grace_until):
+                return False
+        except ValueError:
+            return False
+    return hmac.compare_digest(token, _legacy_preview_token(mission_id))
 
 
 def preview_path(mission_id: str) -> str:
@@ -1674,7 +1730,7 @@ def poll_prompt_mission_events(
 def serve_preview(mission_id: str, token: str):
     """Serve a deployed static preview to whoever holds the signed URL."""
     _ensure_tables()
-    if not hmac.compare_digest(token, _preview_token(mission_id)):
+    if not _preview_token_valid(mission_id, token):
         raise HTTPException(status_code=404, detail="Preview not found")
     with db() as conn:
         row = conn.execute(
