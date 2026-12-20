@@ -459,7 +459,20 @@
     let params;
     try { params = new URLSearchParams(location.search); } catch { return; }
     const connected = params.get("connected");
-    if (!connected) return;
+    const connectError = params.get("connect_error");
+    if (!connected && !connectError) return;
+    if (connectError) {
+      const label = {github: "GitHub", vercel: "Vercel"}[connectError] || connectError;
+      const reason = params.get("reason") || "sign-in did not complete";
+      const shell = $("oae-command-center");
+      if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
+      toolStatus(`${label} connection failed: ${reason} — tap Connect to retry.`);
+      toast(`${label} connection failed — tap Connect to retry`);
+      params.delete("connect_error"); params.delete("reason");
+      const query = params.toString();
+      try { history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash); } catch {}
+      return;
+    }
     const label = {github: "GitHub", vercel: "Vercel"}[connected] || connected;
     const shell = $("oae-command-center");
     if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
