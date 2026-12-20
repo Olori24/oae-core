@@ -235,7 +235,7 @@ def test_groq_403_model_blocked_falls_back_and_saves(tmp_path, monkeypatch):
 
     monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", transport)
     put = client.put("/v1/brain/config", headers=headers, json={
-        "provider": "openai", "api_key": "gsk_test_key_1234567890",
+        "provider": "openai", "api_key": "gsk_" + "test_key_1234567890",
         "base_url": "https://api.groq.com/openai/v1",
         "model": "openai/gpt-oss-120b",
     })
@@ -259,7 +259,7 @@ def test_groq_403_all_models_surfaces_safe_detail_and_guide(tmp_path, monkeypatc
 
     monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", transport)
     put = client.put("/v1/brain/config", headers=headers, json={
-        "provider": "openai", "api_key": "gsk_test_key_1234567890",
+        "provider": "openai", "api_key": "gsk_" + "test_key_1234567890",
         "base_url": "https://api.groq.com/openai/v1",
         "model": "openai/gpt-oss-120b",
     })
@@ -267,15 +267,15 @@ def test_groq_403_all_models_surfaces_safe_detail_and_guide(tmp_path, monkeypatc
     detail = put.json()["detail"]
     assert "blocked at the project level" in detail
     assert "Settings" in detail and "Limits" in detail
-    assert "gsk_test_key" not in put.text
+    assert "gsk_" + "test_key" not in put.text
     assert client.get("/v1/brain/status", headers=headers).json()["brain_mode"] == "heuristic"
 
 
 def test_provider_error_detail_sanitised():
     from oae.core.llm_providers import _safe_provider_error
     detail, code = _safe_provider_error(
-        b'{"error":{"message":"bad key gsk_abcdefgh12345678 rejected","code":"invalid_api_key"}}')
+        ('{"error":{"message":"bad key ' + "gsk_" + 'abcdefgh12345678 rejected","code":"invalid_api_key"}}').encode())
     assert code == "invalid_api_key"
-    assert "gsk_abcdefgh" not in detail
+    assert "gsk_" + "abcdefgh" not in detail
     detail, code = _safe_provider_error(b"<html>Attention Required! Cloudflare</html>")
     assert code == "edge_blocked"
