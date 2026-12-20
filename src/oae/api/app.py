@@ -88,7 +88,9 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    # microphone=(self): the composer's voice input (SpeechRecognition)
+    # needs mic access on our own origin; microphone=() silently killed it.
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=(), payment=(), usb=()"
     if request.url.path.startswith(("/preview/", "/apps/")):
         # Prompt-mission previews are working apps from a fixed template with
         # fully escaped prompt/brief content; inline script is preview-scoped.

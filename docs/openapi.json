@@ -7607,6 +7607,16 @@
               "title": "Error",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "error_description",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Error Description",
+              "type": "string"
+            }
           }
         ],
         "responses": {
