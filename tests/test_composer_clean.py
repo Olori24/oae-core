@@ -36,3 +36,19 @@ def test_no_helper_clutter_above_tabbar():
     assert 'class="oae-advanced-note">Ask is read-only.' in JS
     foot = JS.split('class="oae-composer-foot"')[1][:200]
     assert "Ask is read-only" not in foot
+
+
+def test_llm_banner_and_free_presets_visible():
+    js = (ROOT / "frontend" / "command.js").read_text()
+    assert "oae-brain-banner" in js
+    assert "LLM not connected" in js
+    assert "Connect LLM (free key)" in js
+    for preset in ("api.groq.com/openai/v1", "generativelanguage.googleapis.com",
+                   "openrouter.ai/api/v1", "console.groq.com/keys"):
+        assert preset in js
+    assert "body.base_url = preset.base_url" in js
+    assert "NOT verified" in js
+    assert "oae-brain-disconnect" in js
+    html = (ROOT / "frontend" / "index.html").read_text()
+    assert 'data-cfasync="false"' in html
+    assert "oae-core-shell-v3" in (ROOT / "frontend" / "sw.js").read_text()

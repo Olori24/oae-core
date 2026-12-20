@@ -169,10 +169,10 @@
           <div class="oae-brain-bar">
             <span id="oae-brain-status" role="status">Brain: checking…</span>
             <form id="oae-brain-form" class="oae-brain-form">
-              <label class="oae-select"><span>PROVIDER</span><select id="oae-brain-provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option></select></label>
+              <label class="oae-select"><span>PROVIDER</span><select id="oae-brain-provider"><option value="groq">Groq — free tier</option><option value="gemini">Google Gemini — free tier</option><option value="openrouter">OpenRouter — free models</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
               <label class="oae-input-mini"><span>MODEL</span><input id="oae-brain-model" placeholder="default model" /></label>
               <label class="oae-input-mini"><span>API KEY (BYOK, encrypted)</span><input id="oae-brain-key" type="password" autocomplete="off" placeholder="sk-…" /></label>
-              <button type="submit" class="oae-continuity-button">Connect brain</button>
+              <button type="submit" class="oae-continuity-button">Connect brain</button><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button">Disconnect LLM</button><span id="oae-brain-hint">Paste the key here — stored encrypted, never shown again. OAE tests it before saving.</span>
             </form>
           </div>
           <div class="oae-tools-bar">
@@ -191,6 +191,7 @@
             <span>Connected clients (Claude / ChatGPT)</span>
             <div id="oae-clients-list" aria-busy="false"></div>
           </div>
+          <div id="oae-brain-banner" class="oae-brain-banner" hidden><span id="oae-brain-banner-text">LLM not connected — replies are rule-based, not a model.</span><button id="oae-brain-connect" type="button">Connect LLM (free key)</button></div>
           <div id="oae-pending-attachments" class="oae-pending-attachments" aria-live="polite"></div>
           <form id="oae-composer-form" class="oae-composer">
             <button id="oae-plus" type="button" class="oae-icon-button oae-plus" aria-label="Add attachment or open advanced settings" aria-haspopup="menu" aria-expanded="false" aria-controls="oae-plus-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -278,10 +279,13 @@
     const el = $("oae-brain-status"); el?.setAttribute("aria-busy", "true");
     try {
       const r = await api("/v1/brain/status");
-      $("oae-brain-status").textContent = r.brain_mode === "llm"
+      const isLlm = r.brain_mode === "llm";
+      $("oae-brain-status").textContent = isLlm
         ? `Brain: LLM · ${r.provider} · ${r.model}`
-        : "Brain: heuristic (connect a model key for the full LLM brain)";
-    } catch { $("oae-brain-status").textContent = "Brain: heuristic"; }
+        : "Brain: heuristic — no LLM connected yet. Connect a free model key below.";
+      const banner = $("oae-brain-banner");
+      if (banner) banner.hidden = isLlm;
+    } catch { $("oae-brain-status").textContent = "Brain: heuristic — no LLM connected yet."; const b=$("oae-brain-banner"); if(b) b.hidden=false; }
     finally { el?.setAttribute("aria-busy", "false"); }
   }
 
@@ -556,6 +560,25 @@
     loadConnectedTools();
     loadToolCatalog();
     handleOAuthReturn();
+    const BRAIN_PRESETS = {
+      groq: {provider:"openai", base_url:"https://api.groq.com/openai/v1", model:"openai/gpt-oss-120b", keyUrl:"https://console.groq.com/keys", hint:"Free Groq key: console.groq.com/keys — paste it here, stored encrypted."},
+      gemini: {provider:"openai", base_url:"https://generativelanguage.googleapis.com/v1beta/openai", model:"gemini-2.5-flash", keyUrl:"https://aistudio.google.com/apikey", hint:"Free Gemini key: aistudio.google.com/apikey — note Google may review free-tier prompts. Paste key here, stored encrypted."},
+      openrouter: {provider:"openai", base_url:"https://openrouter.ai/api/v1", model:"openrouter/free", keyUrl:"https://openrouter.ai/keys", hint:"OpenRouter key: openrouter.ai/keys — free models, paste key here."},
+      openai: {provider:"openai", base_url:"", model:"", keyUrl:"https://platform.openai.com/api-keys", hint:"OpenAI key — paste it here, stored encrypted."},
+      anthropic: {provider:"anthropic", base_url:"", model:"", keyUrl:"https://console.anthropic.com/settings/keys", hint:"Anthropic key — paste it here, stored encrypted."},
+    };
+    const syncBrainPreset = () => {
+      const preset = BRAIN_PRESETS[$("oae-brain-provider").value] || BRAIN_PRESETS.groq;
+      $("oae-brain-model").value = preset.model;
+      $("oae-brain-model").placeholder = preset.model || "default model";
+      const link = $("oae-brain-getkey"); if (link) link.href = preset.keyUrl;
+      const hint = $("oae-brain-hint"); if (hint) hint.textContent = preset.hint;
+    };
+    $("oae-brain-provider").addEventListener("change", syncBrainPreset); syncBrainPreset();
+    $("oae-brain-connect")?.addEventListener("click", () => {
+      ensureAdvanced("more");
+      setTimeout(() => { scrollComposerTo(document.querySelector(".oae-brain-bar")); $("oae-brain-key")?.focus(); }, 50);
+    });
     $("oae-brain-form").addEventListener("submit", async e => {
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();
@@ -563,15 +586,25 @@
       const brainBtn = e.target.querySelector('button[type="submit"]');
       setButtonLoading(brainBtn, true, "Connecting…");
       try {
-        const body = { provider: $("oae-brain-provider").value, api_key: apiKey };
+        const preset = BRAIN_PRESETS[$("oae-brain-provider").value] || {};
+        const body = { provider: preset.provider || "openai", api_key: apiKey };
+        if (preset.base_url) body.base_url = preset.base_url;
         const model = $("oae-brain-model").value.trim(); if (model) body.model = model;
         const r = await api("/v1/brain/config", { method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body) });
         $("oae-brain-key").value = "";
-        $("oae-brain-status").textContent = `Brain: LLM · ${r.provider} · ${r.model} (your key, encrypted)`;
+        $("oae-brain-status").textContent = r.verified
+          ? `Brain: LLM verified · ${r.provider} · ${r.model} (your key, encrypted)`
+          : `Brain: key saved but NOT verified — heuristic fallback active. ${r.detail || ""}`;
+        const banner = $("oae-brain-banner"); if (banner) banner.hidden = !!r.verified;
+        if (!r.verified) $("oae-brain-banner-text").textContent = "LLM key saved but not verified — replies are still rule-based until a model call succeeds.";
       } catch (err) { $("oae-brain-status").textContent = `Brain: ${err.message}`; }
       finally { setButtonLoading(brainBtn, false); }
     });
 
+    $("oae-brain-disconnect")?.addEventListener("click", async () => {
+      try { await api("/v1/brain/config", {method:"DELETE"}); $("oae-brain-status").textContent="Brain: heuristic — LLM disconnected, key deleted."; const b=$("oae-brain-banner"); if(b){b.hidden=false;$("oae-brain-banner-text").textContent="LLM not connected — replies are rule-based, not a model.";} }
+      catch(err){ $("oae-brain-status").textContent = `Brain: ${err.message}`; }
+    });
     const toolKind = $("oae-tool-kind");
     const syncToolUrl = () => { $("oae-tool-url-wrap").hidden = !["mcp_http","http_api"].includes(toolKind.value); };
     toolKind.addEventListener("change", syncToolUrl); syncToolUrl();
