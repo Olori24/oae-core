@@ -28,9 +28,16 @@ class LLMUnavailable(RuntimeError):
     bad credential from a transient network/provider failure.
     """
 
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+    def __init__(self, message: str, *, status_code: int | None = None,
+                 provider_detail: str | None = None,
+                 provider_code: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        # Sanitised provider error text/code (never the key) so a 403 can
+        # say *why* — model blocked vs bad key vs Cloudflare — instead of
+        # a generic "rejected".
+        self.provider_detail = provider_detail
+        self.provider_code = provider_code
 
 
 @dataclass(frozen=True)
@@ -100,12 +107,46 @@ class _NoRedirectHandler(request.HTTPRedirectHandler):
         return None
 
 
+def _safe_provider_error(raw: bytes) -> tuple[str | None, str | None]:
+    """Extract provider error message/code, sanitised for display.
+
+    Drops anything key-shaped, collapses whitespace, caps length. A
+    non-JSON body (e.g. a Cloudflare block page) yields a generic note
+    naming that possibility, never raw HTML.
+    """
+    try:
+        body = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        text = raw.decode("utf-8", "replace").lower()
+        if "cloudflare" in text or "attention required" in text:
+            return ("The provider's edge network (Cloudflare) blocked the "
+                    "server request before it reached the API.", "edge_blocked")
+        return None, None
+    err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, str):
+        err = {"message": err}
+    if not isinstance(err, dict):
+        return None, None
+    message = err.get("message")
+    code = err.get("code") or err.get("type")
+    detail = None
+    if isinstance(message, str) and message.strip():
+        import re as _re
+        detail = _re.sub(r"\s+", " ", message).strip()
+        detail = _re.sub(r"(sk|gsk|AIza)[-_A-Za-z0-9]{8,}", "[redacted]", detail)[:300]
+    return detail, (str(code)[:80] if code else None)
+
+
 def _http_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float) -> dict[str, Any]:
     _validate_provider_url(url)
     req = request.Request(
         url,
         data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
-        headers={**headers, "Content-Type": "application/json"},
+        # Explicit UA/Accept: the urllib default UA is a known Cloudflare
+        # bot-block trigger on provider edges (Groq included) -> bare 403.
+        headers={**headers, "Content-Type": "application/json",
+                 "Accept": "application/json",
+                 "User-Agent": "OAE/1.0 (+https://oae.nsos.top)"},
         method="POST",
     )
     opener = request.build_opener(_NoRedirectHandler)
@@ -113,8 +154,13 @@ def _http_transport(url: str, headers: dict[str, str], payload: dict[str, Any], 
         with opener.open(req, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as exc:
+        try:
+            detail, code = _safe_provider_error(exc.read(MAX_RESPONSE_BYTES))
+        except Exception:  # error body is best-effort only
+            detail, code = None, None
         raise LLMUnavailable(
-            "The configured LLM provider is unavailable.", status_code=exc.code
+            "The configured LLM provider is unavailable.", status_code=exc.code,
+            provider_detail=detail, provider_code=code,
         ) from exc
     except (URLError, TimeoutError, ValueError) as exc:
         raise LLMUnavailable("The configured LLM provider is unavailable.") from exc
@@ -140,7 +186,11 @@ class OpenAICompatibleProvider:
         body = self.transport(
             self.config.base_url.rstrip("/") + "/chat/completions",
             {"Authorization": f"Bearer {self.config.api_key}"},
-            {"model": self.config.model, "messages": messages, "max_tokens": max_tokens},
+            {"model": self.config.model, "messages": messages, "max_tokens": max_tokens,
+             # gpt-oss are reasoning models: without this, a small probe
+             # budget is spent thinking and content comes back empty.
+             **({"reasoning_effort": "low"}
+                if "gpt-oss" in self.config.model else {})},
             timeout,
         )
         choices = body.get("choices")

@@ -601,12 +601,20 @@ def get_brain_status(principal: TenantPrincipal = Depends(require_principal)):
     return brain_status(principal.tenant_id)
 
 
-def _probe_config(tenant_id: str, config: LLMConfig) -> tuple[bool, int | None]:
+# Current Groq free-tier models (verified Dec 2026): Llama 3.3/3.1 were
+# retired for free/developer accounts 2026-08-16, so they are NOT
+# fallbacks. Order: preset, smaller sibling, preview Qwen.
+GROQ_FALLBACK_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b",
+                        "qwen/qwen3.8-27b")
+
+
+def _probe_config(tenant_id: str, config: LLMConfig):
     """One tiny completion to verify a candidate BYOK key before saving.
 
-    Returns (verified, provider_http_status). A 401/403 means the key is
-    definitively rejected; any other failure is inconclusive (provider or
-    network down) and must not block saving a possibly-valid key.
+    Returns (verified, provider_http_status, safe_provider_detail).
+    A 401 means the key itself is rejected; a 403 usually means the
+    *model* is blocked for the org/project (Groq model permissions) or
+    the edge blocked the request — the detail distinguishes them.
     """
     provider = make_provider(config, TRANSPORT_OVERRIDE)
     try:
@@ -616,9 +624,36 @@ def _probe_config(tenant_id: str, config: LLMConfig) -> tuple[bool, int | None]:
         )
     except LLMUnavailable as exc:
         _record_usage(tenant_id, "config_probe", None, "unavailable", None, config)
-        return False, exc.status_code
+        return False, exc.status_code, exc.provider_detail
     _record_usage(tenant_id, "config_probe", result, "completed", None, config)
-    return True, None
+    return True, None, None
+
+
+def _probe_with_fallback(tenant_id: str, candidate: LLMConfig):
+    """Probe, auto-trying sibling free models on model-level rejection.
+
+    Returns (config_to_save, verified, status, detail, switched_from).
+    Only for Groq endpoints and only on 400/403/404 (model blocked /
+    decommissioned / unknown); a 401 is the key and stops immediately.
+    """
+    verified, status, detail = _probe_config(tenant_id, candidate)
+    if verified or status not in (400, 403, 404):
+        return candidate, verified, status, detail, None
+    if "api.groq.com" not in candidate.base_url:
+        return candidate, verified, status, detail, None
+    for model in GROQ_FALLBACK_MODELS:
+        if model == candidate.model:
+            continue
+        alt = LLMConfig(provider=candidate.provider, model=model,
+                        base_url=candidate.base_url, api_key=candidate.api_key,
+                        source=candidate.source)
+        ok, alt_status, alt_detail = _probe_config(tenant_id, alt)
+        if ok:
+            return alt, True, None, alt_detail, candidate.model
+        status, detail = alt_status, alt_detail or detail
+        if alt_status == 401:
+            break
+    return candidate, False, status, detail, None
 
 
 @router.put("/config")
@@ -640,15 +675,29 @@ def put_brain_config(data: BrainConfigWrite, principal: TenantPrincipal = Depend
     model = data.model or default_model(data.provider)
     candidate = LLMConfig(provider=data.provider, model=model, base_url=base_url,
                           api_key=data.api_key, source="byok")
-    verified, probe_status = _probe_config(principal.tenant_id, candidate)
-    if probe_status in (401, 403):
+    candidate, verified, probe_status, probe_detail, switched_from = \
+        _probe_with_fallback(principal.tenant_id, candidate)
+    model = candidate.model
+    why = f" Provider said: {probe_detail}" if probe_detail else ""
+    if probe_status == 401:
         raise HTTPException(status_code=422, detail=(
-            f"The provider rejected this API key (HTTP {probe_status}). "
-            "Check the key and provider, then try again. Nothing was saved."))
+            "The provider rejected this API key (HTTP 401 — invalid key)."
+            f"{why} Create a fresh key at the provider console, paste the "
+            "whole key with no spaces, then try again. Nothing was saved."))
+    if probe_status == 403:
+        raise HTTPException(status_code=422, detail=(
+            "The provider refused the request (HTTP 403) and fallback "
+            f"models were refused too.{why} This is usually model "
+            "permissions, not the key: in Groq console check Settings > "
+            "Limits (org) and Settings > Project > Limits allow a model, "
+            "confirm your email/org is verified, and that the key belongs "
+            "to that project — then tap Connect brain again. "
+            "Nothing was saved."))
     if probe_status in (400, 404):
         raise HTTPException(status_code=422, detail=(
-            f"The provider rejected the model or endpoint (HTTP {probe_status}). "
-            "The preset model may have changed — pick another provider/model. Nothing was saved."))
+            f"The provider rejected the model or endpoint (HTTP {probe_status})."
+            f"{why} The preset model may have changed — pick another "
+            "provider/model. Nothing was saved."))
     encrypted = encrypt_credential(principal.tenant_id, data.api_key)
     now = _now()
     with db(principal.tenant_id) as conn:
@@ -664,7 +713,9 @@ def put_brain_config(data: BrainConfigWrite, principal: TenantPrincipal = Depend
     return {"brain_mode": "llm", "provider": data.provider, "model": model, "source": "byok",
             "has_api_key": True, "verified": verified,
             "verification": "verified" if verified else "unverified",
-            "detail": ("API key verified with the provider." if verified else
+            "detail": ((f"Model {switched_from} was refused, so OAE switched "
+                        f"to {model} and verified your key." if switched_from
+                        else "API key verified with the provider.") if verified else
                        "Saved, but the provider could not be reached to verify the key; "
                        "heuristic fallback is used and labelled until a model call succeeds.")}
 
