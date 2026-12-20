@@ -65,3 +65,19 @@ body.oae-pm-open{overflow:hidden}
 #oae-command-center .oae-pm-sheet button:focus-visible,#oae-command-center .oae-pm-sheet a:focus-visible,#oae-command-center .oae-pm-sheet summary:focus-visible{outline:2px solid #e8c476;outline-offset:2px}
 #oae-command-center .oae-pm-toggle:focus-visible{outline:2px solid #e8c476;outline-offset:2px}
 @media(prefers-reduced-motion:reduce){.oae-pm-sheet{animation:none}.oae-pm *{transition:none!important}}
+
+/* Premium loaders in the sheet: same family as command.css (Skeleton
+   shimmer stage rows, Orbit dots beside honest status words, Button
+   loading state). Skeleton/orbit/ring styles live in command.css;
+   only sheet-specific geometry is here. No fake percent. */
+.oae-pm-honest-status{display:flex;align-items:center;gap:2px;margin:10px 0 0;padding:10px 12px;border:1px solid rgba(232,196,118,.3);border-radius:12px;background:rgba(232,196,118,.05);color:#f7f4ec;font-size:13px;line-height:1.5}
+.oae-pm-honest-status[hidden]{display:none}
+.oae-pm-honest-status[data-status="failed"],.oae-pm-honest-status[data-status="verification_failed"],.oae-pm-honest-status[data-status="blocked"],.oae-pm-honest-status[data-status="rejected"]{border-color:rgba(255,150,130,.5);background:rgba(255,120,90,.06);color:#ffd9cf}
+.oae-pm-honest-status[data-status="preview_ready"],.oae-pm-honest-status[data-status="completed"]{border-color:rgba(101,229,154,.45);background:rgba(101,229,154,.07)}
+.oae-pm-skeleton{grid-column:1/-1;list-style:none}
+.oae-pm-stage-icon .oae-orbit-dots{width:16px;height:16px;flex-basis:16px;margin:0}
+.oae-pm-stage-icon .oae-orbit-dots span{width:4px;height:4px;margin:-2px}
+.oae-pm-stage[data-status="running"]{border-color:rgba(232,196,118,.45)}
+.oae-pm-stage[data-status="pending"] .oae-pm-stage-status{color:#e8c476}
+@media(prefers-reduced-motion:reduce){.oae-pm-honest-status .oae-orbit-dots{animation:none}}
+@media(forced-colors:active){.oae-pm-honest-status{border:1px solid CanvasText;background:Canvas;color:CanvasText}}

@@ -21,8 +21,30 @@
     if (el) { el.textContent = text; el.className = `inline-message${type ? ` message-${type}` : ""}`; }
   }
 
+  // Premium loaders: Skeleton shimmer rows + Button loading state,
+  // same family as command.js. Delayed ~300ms, aria-busy while loading,
+  // honest failed state with retry, no fake percent.
+  const skeletonRows = (label) => `<div class="oae-skeleton" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${[0,1].map(() => `<div class="oae-skel-row" aria-hidden="true"><span class="oae-skel-avatar"></span><span class="oae-skel-lines"><span class="oae-skel-line" style="width:72%"></span><span class="oae-skel-line" style="width:44%"></span></span></div>`).join("")}</div>`;
+  function setButtonLoading(btn, busy, busyLabel) {
+    if (!btn) return;
+    if (busy) {
+      if (!btn.dataset.idleLabel) btn.dataset.idleLabel = btn.textContent;
+      btn.style.minWidth = `${btn.offsetWidth}px`;
+      btn.disabled = true; btn.setAttribute("aria-busy", "true");
+      btn.classList.add("oae-btn-loading"); btn.textContent = busyLabel;
+    } else {
+      btn.disabled = false; btn.setAttribute("aria-busy", "false");
+      btn.classList.remove("oae-btn-loading");
+      if (btn.dataset.idleLabel) { btn.textContent = btn.dataset.idleLabel; delete btn.dataset.idleLabel; }
+      btn.style.minWidth = "";
+    }
+  }
+
   async function refresh() {
     if (!$("tool-connections-list")) return;
+    const listEl = $("tool-connections-list");
+    listEl.setAttribute("aria-busy", "true");
+    const skeletonTimer = setTimeout(() => { listEl.innerHTML = skeletonRows("Loading connected tools"); }, 300);
     try {
       const [{ connections }, { approvals }, { events }, { catalog }] = await Promise.all([
         api("/v1/tool-connections"),
@@ -68,8 +90,10 @@
         `<p class="tool-event">${esc(e.created_at)} — ${esc(e.event_type.replaceAll("_", " "))}</p>`).join("")
         : '<p class="muted">No activity yet.</p>';
     } catch (error) {
-      message(error.message);
-    }
+      message(`Connected tools failed to load: ${error.message}`);
+      listEl.innerHTML = `<div class="oae-load-failed" role="alert"><strong>Connected tools failed to load: ${esc(error.message)}</strong><button type="button" class="button button-secondary oae-load-retry">Retry</button></div>`;
+      listEl.querySelector(".oae-load-retry").onclick = refresh;
+    } finally { clearTimeout(skeletonTimer); listEl.setAttribute("aria-busy", "false"); }
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -81,6 +105,9 @@
     kind.addEventListener("change", syncUrl); syncUrl();
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      const submitBtn = form.querySelector('button[type="submit"]');
+      setButtonLoading(submitBtn, true, "Connecting…");
+      message("Connecting tool — waiting for it to respond…");
       try {
         const body = { kind: kind.value, name: $("tool-name").value.trim() };
         if (!$("tool-url-label").hidden && $("tool-url").value.trim()) body.base_url = $("tool-url").value.trim();
@@ -91,7 +118,8 @@
         try { await api(`/v1/tool-connections/${created.id}/test`, { method: "POST" }); message("Connected and tools discovered.", "success"); }
         catch (error) { message(`Connected, but test failed: ${error.message}`); }
         refresh();
-      } catch (error) { message(error.message); }
+      } catch (error) { message(`Connect failed: ${error.message}`); }
+      finally { setButtonLoading(submitBtn, false); }
     });
     document.addEventListener("click", async (event) => {
       const test = event.target.closest("[data-tool-test]");
@@ -102,6 +130,10 @@
       const disconnect = event.target.closest("[data-tool-disconnect]");
       const oauthBtn = event.target.closest("[data-oauth-connect]");
       const pick = event.target.closest("[data-catalog-pick]");
+      const actionBtn = test || del || disconnect || oauthBtn || approve || reject;
+      const busyVerb = test ? "Testing…" : del ? "Removing…" : disconnect ? "Disconnecting…"
+        : oauthBtn ? "Connecting…" : approve ? "Running…" : reject ? "Rejecting…" : "";
+      if (actionBtn) { setButtonLoading(actionBtn, true, busyVerb); message(`${busyVerb} waiting for the tool to respond…`); }
       try {
         if (nav) refresh();
         if (test) { await api(`/v1/tool-connections/${test.dataset.toolTest}/test`, { method: "POST" }); message("Tools discovered.", "success"); refresh(); }
@@ -111,7 +143,8 @@
         if (pick) { kind.value = pick.dataset.catalogPick; kind.dispatchEvent(new Event("change")); $("tool-name").focus(); }
         if (approve) { await api(`/v1/tool-call-approvals/${approve.dataset.approvalApprove}/approve`, { method: "POST", body: "{}" }); message("Approved and executed.", "success"); refresh(); }
         if (reject) { await api(`/v1/tool-call-approvals/${reject.dataset.approvalReject}/reject`, { method: "POST", body: "{}" }); refresh(); }
-      } catch (error) { message(error.message); }
+      } catch (error) { message(`Failed: ${error.message} — tap the action again to retry.`); }
+      finally { if (actionBtn) setButtonLoading(actionBtn, false); }
     });
     refresh();
   });

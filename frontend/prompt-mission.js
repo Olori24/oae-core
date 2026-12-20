@@ -6,7 +6,35 @@
   // conversation screen stays free and calm.
   const KEY = "oae.api_key";
   const MISSION_KEY = "oae.active_prompt_mission";
-  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "" };
+  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "", lastPrompt: "" };
+  // Premium loaders (premium_css_loaders skill), same OAE family as
+  // command.js: Skeleton shimmer rows for the stage list, Orbit dots
+  // beside clear status text while a stage runs, Button loading state
+  // for approve/reject/retry. No fake percent — queued / running /
+  // waiting / failed / done come from the mission's real status.
+  const LOADER_DELAY_MS = 300;
+  const orbitDots = `<span class="oae-orbit-dots" aria-hidden="true"><span></span><span></span><span></span></span>`;
+  const stageSkeleton = (label) => `<li class="oae-skeleton oae-pm-skeleton" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${[0,1,2].map(() => `<span class="oae-skel-row" aria-hidden="true"><span class="oae-skel-avatar"></span><span class="oae-skel-lines"><span class="oae-skel-line" style="width:72%"></span><span class="oae-skel-line" style="width:44%"></span></span></span>`).join("")}</li>`;
+  function honestMissionStatus(mission) {
+    const stages = mission.stages || [];
+    const running = stages.find((s) => s.status === "running");
+    if (running) return `Running — ${running.title}`;
+    return {
+      queued: "Queued — waiting for a worker",
+      planning: "Running — preparing the plan",
+      awaiting_approval: "Waiting for your approval — nothing is generated yet",
+      building: "Running — building",
+      verifying: "Running — verifying",
+      deploying: "Running — deploying the preview",
+      preview_ready: "Done — preview ready",
+      completed: "Done",
+      failed: "Failed — see the stage timeline, then retry",
+      verification_failed: "Failed — verification did not pass",
+      rejected: "Rejected",
+      blocked: "Blocked",
+    }[mission.status] || (stages.some((s) => s.status === "pending")
+      ? "Queued — waiting for the next stage" : "Waiting");
+  }
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const key = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
@@ -58,6 +86,7 @@
     panel.className = "oae-pm oae-pm-sheet";
     panel.hidden = true;
     panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-busy", "false");
     panel.setAttribute("aria-labelledby", "oae-pm-title");
     panel.innerHTML = `
       <div class="oae-pm-grab" aria-hidden="true"></div>
@@ -69,6 +98,7 @@
         <button id="oae-pm-close" class="oae-pm-close" type="button" aria-label="Close preview">✕</button>
       </div>
       <p id="oae-pm-message" class="oae-pm-message" role="status" aria-live="polite"></p>
+      <p id="oae-pm-honest-status" class="oae-pm-honest-status" role="status" aria-live="polite" hidden></p>
       <div id="oae-pm-empty" class="oae-pm-empty">
         <p>No build yet. Describe what to build in the chat below — for example, “Build a booking app for my solar business” — and the plan will appear here.</p>
       </div>
@@ -88,6 +118,10 @@
           <p id="oae-pm-retry-text"></p>
           <button id="oae-pm-retry-button" class="oae-pm-secondary" type="button">Retry mission</button>
         </div>
+        <div id="oae-pm-poll-retry" class="oae-pm-gate" hidden>
+          <p id="oae-pm-poll-retry-text"></p>
+          <button id="oae-pm-poll-retry-button" class="oae-pm-secondary" type="button">Resume watching</button>
+        </div>
         <h3 class="oae-pm-timeline-title">Progress &amp; evidence</h3>
         <ol id="oae-pm-timeline" class="oae-pm-timeline" aria-live="polite"></ol>
         <details class="oae-pm-evidence"><summary>Full mission evidence (JSON)</summary>
@@ -98,6 +132,7 @@
     $("oae-pm-approve").onclick = () => decide("approve");
     $("oae-pm-reject").onclick = () => decide("reject");
     $("oae-pm-retry-button").onclick = retry;
+    $("oae-pm-poll-retry-button").onclick = () => { $("oae-pm-poll-retry").hidden = true; message("Watching again — queued and running stages will update here."); poll(); };
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.open) setOpen(false); });
     // Swipe down on the sheet header/grab closes it on touch devices.
     let touchY = null;
@@ -127,17 +162,39 @@
     let saved = null;
     try { saved = localStorage.getItem(MISSION_KEY); } catch {}
     if (!saved) return;
+    const panel = $("oae-prompt-mission");
+    panel?.setAttribute("aria-busy", "true");
+    const skeletonTimer = setTimeout(() => {
+      const stages = $("oae-pm-stages");
+      if (stages && !state.mission) { $("oae-pm-empty").hidden = true; $("oae-pm-body").hidden = false; stages.innerHTML = stageSkeleton("Loading your build"); }
+    }, LOADER_DELAY_MS);
     try {
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(saved)}`);
       state.cursor = 0;
       render();
       poll();
     } catch { try { localStorage.removeItem(MISSION_KEY); } catch {} }
+    finally { clearTimeout(skeletonTimer); panel?.setAttribute("aria-busy", "false"); }
   }
 
-  function setBusy(busy) {
+  const BUSY_VERB = { "oae-pm-approve": "Approving…", "oae-pm-reject": "Rejecting…", "oae-pm-retry-button": "Retrying…" };
+  function setBusy(busy, activeId) {
+    $("oae-prompt-mission")?.setAttribute("aria-busy", busy ? "true" : "false");
     ["oae-pm-approve", "oae-pm-reject", "oae-pm-retry-button"].forEach((id) => {
-      const el = $(id); if (el) el.disabled = busy;
+      const el = $(id); if (!el) return;
+      el.disabled = busy;
+      if (busy && id === activeId) {
+        if (!el.dataset.idleLabel) el.dataset.idleLabel = el.textContent;
+        el.style.minWidth = `${el.offsetWidth}px`;
+        el.setAttribute("aria-busy", "true");
+        el.classList.add("oae-btn-loading");
+        el.textContent = BUSY_VERB[id];
+      } else if (!busy) {
+        el.setAttribute("aria-busy", "false");
+        el.classList.remove("oae-btn-loading");
+        if (el.dataset.idleLabel) { el.textContent = el.dataset.idleLabel; delete el.dataset.idleLabel; }
+        el.style.minWidth = "";
+      }
     });
   }
 
@@ -172,8 +229,13 @@
   async function createMission(rawPrompt) {
     const prompt = String(rawPrompt || "").trim();
     if (prompt.length < 10) { message("Describe the product in at least 10 characters in the chat."); setOpen(true); return; }
+    state.lastPrompt = prompt;
     setBusy(true);
-    message("Creating mission and plan…");
+    message("Queued — creating your mission and plan…");
+    const skeletonTimer = setTimeout(() => {
+      const stages = $("oae-pm-stages");
+      if (stages) { $("oae-pm-empty").hidden = true; $("oae-pm-body").hidden = false; stages.innerHTML = stageSkeleton("Creating your mission and plan"); }
+    }, LOADER_DELAY_MS);
     try {
       state.mission = await api("/v1/prompt-missions", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -186,14 +248,25 @@
       render();
       setOpen(true);
       poll();
-    } catch (e) { message(`Could not create mission: ${e.message}`); setOpen(true); }
-    finally { setBusy(false); }
+    } catch (e) {
+      message(`Failed to create mission: ${e.message}`);
+      setOpen(true);
+      const box = $("oae-pm-poll-retry");
+      if (box) {
+        box.hidden = false;
+        $("oae-pm-poll-retry-text").textContent = "The mission was not created. Retry sends the same prompt again — no duplicate build.";
+        const btn = $("oae-pm-poll-retry-button");
+        btn.textContent = "Retry creating mission";
+        btn.onclick = () => { box.hidden = true; createMission(state.lastPrompt); };
+      }
+    }
+    finally { clearTimeout(skeletonTimer); setBusy(false); }
   }
 
   async function decide(action) {
     if (!state.mission) return;
-    setBusy(true);
-    message(action === "approve" ? "Approved. Build job queued…" : "Rejecting plan…");
+    setBusy(true, action === "approve" ? "oae-pm-approve" : "oae-pm-reject");
+    message(action === "approve" ? "Queued — build job is waiting for a worker…" : "Rejecting plan…");
     try {
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/${action}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
@@ -206,7 +279,8 @@
 
   async function retry() {
     if (!state.mission) return;
-    setBusy(true);
+    setBusy(true, "oae-pm-retry-button");
+    message("Queued — retry is waiting for a worker…");
     try {
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/retry`, { method: "POST" });
       render();
@@ -228,9 +302,22 @@
         state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}`);
         render();
         if (result.terminal || state.mission.status === "awaiting_approval") break;
+        if (attempt === 199) throw new Error("still not finished after a long wait");
       }
     } catch (e) {
-      message(`Progress polling paused: ${e.message}. Reload to resume watching this mission.`);
+      // Honest timeout: watching stopped, the build itself may not have.
+      // Surface a resume wired to the existing poll, plus the mission
+      // retry when the watchdog already says one is available.
+      message(`Timed out watching progress: ${e.message}. The build has not been marked failed.`);
+      const box = $("oae-pm-poll-retry");
+      if (box) {
+        box.hidden = false;
+        $("oae-pm-poll-retry-text").textContent = "Watching timed out. Resume watching to see the real queued / running / failed state, or retry the mission if it is stuck.";
+        const btn = $("oae-pm-poll-retry-button");
+        btn.textContent = "Resume watching";
+        btn.onclick = () => { box.hidden = true; message("Watching again — queued and running stages will update here."); poll(); };
+      }
+      if (!state.open) setOpen(true);
     } finally { state.polling = false; }
   }
 
@@ -262,15 +349,26 @@
         toggle.removeAttribute("aria-label");
       }
     }
+    $("oae-prompt-mission")?.setAttribute("aria-busy",
+      ["queued", "planning", "building", "verifying", "deploying"].includes(mission.status)
+      || (mission.stages || []).some((s) => s.status === "running") ? "true" : "false");
+    const honest = $("oae-pm-honest-status");
+    if (honest) {
+      const active = ["queued", "planning", "building", "verifying", "deploying"].includes(mission.status)
+        || (mission.stages || []).some((s) => s.status === "running");
+      honest.hidden = false;
+      honest.dataset.status = mission.status;
+      honest.innerHTML = `${active ? orbitDots : ""}<span>${esc(honestMissionStatus(mission))}</span>`;
+    }
     const badge = $("oae-pm-status");
     badge.hidden = false;
     badge.textContent = mission.status.replace(/_/g, " ").toUpperCase();
     badge.dataset.status = mission.status;
     $("oae-pm-stages").innerHTML = (mission.stages || []).map((stage) => `
       <li class="oae-pm-stage" data-status="${esc(stage.status)}">
-        <span class="oae-pm-stage-icon" aria-hidden="true">${STAGE_ICON[stage.status] || "○"}</span>
+        <span class="oae-pm-stage-icon" aria-hidden="true">${stage.status === "running" ? orbitDots : (STAGE_ICON[stage.status] || "○")}</span>
         <span class="oae-pm-stage-title">${esc(stage.title)}</span>
-        <span class="oae-pm-stage-status">${esc(stage.status.replace(/_/g, " "))}</span>
+        <span class="oae-pm-stage-status">${esc({pending: "queued", awaiting: "waiting"}[stage.status] || stage.status.replace(/_/g, " "))}</span>
         ${stage.detail ? `<small>${esc(stage.detail)}</small>` : ""}
       </li>`).join("");
     const brief = mission.brief || {};

@@ -10,6 +10,78 @@
   const esc = (v) => String(v ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
   const key = () => localStorage.getItem(KEY) || "";
 
+  // Premium loaders (premium_css_loaders skill), OAE family: Skeleton
+  // shimmer rows/cards for content waits + Orbit dots beside clear AI
+  // status text + Button loading state for short actions. One family,
+  // Deep Forest/Gold. No fake progress percent: queued / running /
+  // waiting / failed / done are words taken from real state only.
+  const LOADER_DELAY_MS = 300; // under 300ms show nothing, avoid flash
+  const LOADER_TIMEOUT_MS = 30000; // honest timeout, then retry
+  const skelLines = (widths) => `<span class="oae-skel-lines" aria-hidden="true">${widths.map(w => `<span class="oae-skel-line" style="width:${w}"></span>`).join("")}</span>`;
+  const skeletonRows = (label, rows = 3) => `<div class="oae-skeleton" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${Array.from({length: rows}, (_, i) => `<div class="oae-skel-row" aria-hidden="true"><span class="oae-skel-avatar"></span>${skelLines(i % 2 ? ["72%", "44%"] : ["86%", "52%"])}</div>`).join("")}</div>`;
+  const skeletonCards = (label, cards = 2) => `<div class="oae-skeleton oae-skel-cards" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${Array.from({length: cards}, () => `<div class="oae-skel-card" aria-hidden="true">${skelLines(["58%", "92%", "76%", "40%"])}</div>`).join("")}</div>`;
+  const skeletonMessages = (label) => `<div class="oae-skeleton oae-skel-messages" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span><div class="oae-skel-bubble is-user" aria-hidden="true">${skelLines(["82%", "55%"])}</div><div class="oae-skel-bubble" aria-hidden="true">${skelLines(["94%", "88%", "47%"])}</div></div>`;
+  const orbitDots = `<span class="oae-orbit-dots" aria-hidden="true"><span></span><span></span><span></span></span>`;
+  // Delay the skeleton ~300ms so fast loads never flash it; the returned
+  // finisher clears the timer and always settles aria-busy back to false.
+  function showSkeleton(el, html) {
+    if (!el) return () => {};
+    el.setAttribute("aria-busy", "true");
+    const timer = setTimeout(() => {
+      el.innerHTML = html;
+      // A conversation skeleton replaces the empty state, not stacks under it.
+      if (el.id === "oae-messages") { const empty = $("oae-empty-state"); if (empty) empty.style.display = "none"; }
+    }, LOADER_DELAY_MS);
+    return () => { clearTimeout(timer); el.setAttribute("aria-busy", "false"); };
+  }
+  // Honest failure: words, not a forever spinner, plus a retry wired to
+  // the existing loader/action that failed.
+  function loadFailed(el, label, retryLabel, onRetry) {
+    if (!el) return;
+    el.setAttribute("aria-busy", "false");
+    el.innerHTML = `<div class="oae-load-failed" role="alert"><strong>${esc(label)}</strong><button type="button" class="oae-continuity-button oae-load-retry">${esc(retryLabel)}</button></div>`;
+    el.querySelector(".oae-load-retry").onclick = onRetry;
+  }
+  // Button loading state: keep the button's width, swap in a clear verb,
+  // block repeat taps, restore the idle label afterwards.
+  function setButtonLoading(btn, busy, busyLabel) {
+    if (!btn) return;
+    if (busy) {
+      if (!btn.dataset.idleLabel) btn.dataset.idleLabel = btn.textContent;
+      btn.style.minWidth = `${btn.offsetWidth}px`;
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+      btn.classList.add("oae-btn-loading");
+      if (busyLabel) btn.textContent = busyLabel;
+    } else {
+      btn.disabled = false;
+      btn.setAttribute("aria-busy", "false");
+      btn.classList.remove("oae-btn-loading");
+      if (btn.dataset.idleLabel) { btn.textContent = btn.dataset.idleLabel; delete btn.dataset.idleLabel; }
+      btn.style.minWidth = "";
+    }
+  }
+  const withTimeout = (promise, ms = LOADER_TIMEOUT_MS) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error("timed out — no response yet. Check your connection, then retry.")), ms)),
+  ]);
+  // Honest job-state words. Unknown states read as waiting, never as a
+  // made-up percent or a spinner implying work that may not be running.
+  const honestStatus = (status) => ({
+    queued: "Queued — waiting for a worker",
+    pending: "Waiting",
+    awaiting_approval: "Waiting for approval — nothing has run yet",
+    running: "Running",
+    completed: "Done",
+    preview_ready: "Done — preview ready",
+    failed: "Failed",
+    verification_failed: "Failed — verification did not pass",
+    blocked: "Blocked",
+    rejected: "Rejected",
+    cancelled: "Cancelled",
+  }[status] || "Waiting");
+
   async function api(path, options = {}) {
     const headers = { ...(options.headers || {}), Authorization: `Bearer ${key()}` };
     let r;
@@ -43,7 +115,7 @@
         <button id="oae-new-session" class="oae-new-session">＋ New engineering session</button>
         <div class="oae-session-label">CONVERSATION HISTORY</div>
         <input id="oae-history-search" class="oae-history-search" type="search" placeholder="Search conversations…" aria-label="Search conversations" />
-        <div id="oae-session-list" class="oae-session-list"></div>
+        <div id="oae-session-list" class="oae-session-list" aria-busy="false"></div>
         <div class="oae-command-sidebar-foot"><span class="oae-ready-dot"></span> Governed control plane<button id="oae-signout" type="button" class="oae-signout">Sign out</button></div>
       </aside>
       <main class="oae-command-main">
@@ -68,7 +140,7 @@
               <button data-example="Read the attached specification and implement it.">Implement a specification</button>
             </div>
           </div>
-          <div id="oae-messages" class="oae-messages" aria-live="polite"></div>
+          <div id="oae-messages" class="oae-messages" aria-live="polite" aria-busy="false"></div>
         </section>
         <section class="oae-composer-wrap">
           <button id="oae-advanced-toggle" type="button" class="oae-advanced-toggle" aria-expanded="false">Advanced ▾</button>
@@ -111,12 +183,12 @@
               <label class="oae-input-mini"><span>TOKEN (ENCRYPTED)</span><input id="oae-tool-token" type="password" autocomplete="off" placeholder="paste token" /></label>
               <button type="submit" class="oae-continuity-button">Connect tool</button>
             </form>
-            <div id="oae-tool-catalog" class="oae-tool-catalog" role="status">Loading connectors…</div>
-            <div id="oae-tools-status" role="status" aria-live="polite"></div><div id="oae-tools-list" role="status">Loading…</div>
+            <div id="oae-tool-catalog" class="oae-tool-catalog" aria-busy="false"></div>
+            <div id="oae-tools-status" role="status" aria-live="polite"></div><div id="oae-tools-list" aria-busy="false"></div>
           </div>
           <div class="oae-clients-bar">
             <span>Connected clients (Claude / ChatGPT)</span>
-            <div id="oae-clients-list" role="status">Loading…</div>
+            <div id="oae-clients-list" aria-busy="false"></div>
           </div>
           <form id="oae-composer-form" class="oae-composer">
             <button id="oae-attach" type="button" class="oae-icon-button" title="Attach document, image, audio or video">＋</button>
@@ -197,18 +269,22 @@
   }
 
   async function loadBrainStatus() {
+    const el = $("oae-brain-status"); el?.setAttribute("aria-busy", "true");
     try {
       const r = await api("/v1/brain/status");
       $("oae-brain-status").textContent = r.brain_mode === "llm"
         ? `Brain: LLM · ${r.provider} · ${r.model}`
         : "Brain: heuristic (connect a model key for the full LLM brain)";
     } catch { $("oae-brain-status").textContent = "Brain: heuristic"; }
+    finally { el?.setAttribute("aria-busy", "false"); }
   }
 
   async function loadConnectedClients() {
     const el = $("oae-clients-list"); if (!el) return;
+    const done = showSkeleton(el, skeletonRows("Loading connected clients", 2));
     try {
       const r = await api("/v1/oauth/clients");
+      done();
       if (!r.clients.length) { el.textContent = "No connected clients yet."; return; }
       el.innerHTML = "";
       r.clients.forEach(c => {
@@ -216,10 +292,10 @@
         row.textContent = `${c.client_name} · ${c.scope} `;
         const b = document.createElement("button");
         b.type = "button"; b.className = "oae-continuity-button"; b.textContent = "Revoke";
-        b.onclick = async () => { await api(`/v1/oauth/clients/${encodeURIComponent(c.client_id)}`, {method: "DELETE"}); loadConnectedClients(); };
+        b.onclick = async () => { setButtonLoading(b, true, "Revoking…"); try { await withTimeout(api(`/v1/oauth/clients/${encodeURIComponent(c.client_id)}`, {method: "DELETE"})); loadConnectedClients(); } catch (err) { setButtonLoading(b, false); el.setAttribute("aria-busy", "false"); toast(`Revoke failed: ${err.message}`); } };
         row.appendChild(b); el.appendChild(row);
       });
-    } catch { el.textContent = "Connected clients unavailable."; }
+    } catch (err) { done(); loadFailed(el, `Connected clients failed to load: ${err.message}`, "Retry", loadConnectedClients); }
   }
 
 
@@ -254,14 +330,17 @@
   };
   async function loadConnectedTools() {
     const el = $("oae-tools-list"); if (!el) return;
+    const done = showSkeleton(el, skeletonRows("Loading connected tools", 2));
     try {
-      const r = await api("/v1/tool-connections");
+      const r = await withTimeout(api("/v1/tool-connections"));
+      done();
       if (!r.connections.length) { el.textContent = "No tools connected yet — tap Connect on GitHub or Web below, they work instantly."; return; }
       el.innerHTML = "";
       r.connections.forEach(c => {
         const row = document.createElement("div");
         row.textContent = `${c.status === "connected" ? "●" : "○"} ${c.name} (${c.kind})${c.account_label ? " · " + c.account_label : ""} · ${c.status} · ${(c.tools||[]).length} tools${c.last_error ? " · last error: " + c.last_error : ""} `;
-        const mk = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label; b.onclick = async () => { b.disabled = true; toolStatus(`${label} ${c.name}…`); try { await fn(); } catch (err) { toolStatus(`${c.name} ${label} ✕ ${err.message}`); loadConnectedTools(); loadToolCatalog(); } b.disabled = false; }; row.appendChild(b); };
+        const BUSY_VERB = { "Test": "Testing…", "Try it": "Trying…", "Disconnect": "Disconnecting…", "Reconnect": "Reconnecting…" };
+        const mk = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label; b.onclick = async () => { setButtonLoading(b, true, BUSY_VERB[label] || "Working…"); toolStatus(`${BUSY_VERB[label] || label} ${c.name} — waiting for it to respond…`); try { await withTimeout(fn()); } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} ${label} timed out — no response yet. Tap ${label} again to retry.` : `${c.name} ${label} ✕ ${err.message}`); loadConnectedTools(); loadToolCatalog(); } setButtonLoading(b, false); }; row.appendChild(b); };
         if (c.status === "disconnected") {
           mk("Reconnect", async () => { const token = $("oae-tool-token")?.value || ""; await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(token ? {credential: token} : {})}); if (token) $("oae-tool-token").value = ""; toolStatus(`${c.name} reconnected ✓`); loadConnectedTools(); loadToolCatalog(); });
         } else {
@@ -272,11 +351,12 @@
         }
         el.appendChild(row);
       });
-    } catch (err) { el.textContent = `Connected tools unavailable: ${err.message}`; }
+    } catch (err) { done(); loadFailed(el, `Connected tools failed to load: ${err.message}`, "Retry", loadConnectedTools); }
   }
 
   async function loadToolCatalog() {
     const el = $("oae-tool-catalog"); if (!el) return;
+    const done = showSkeleton(el, skeletonCards("Loading connectors", 2));
     try {
       const [r, existing] = await Promise.all([
         api("/v1/tool-connections/catalog"),
@@ -285,7 +365,8 @@
       const catalog = r.catalog || [];
       const existingByKind = {};
       (existing.connections || []).forEach(c => { if (!existingByKind[c.kind]) existingByKind[c.kind] = c; });
-      if (!catalog.length) { el.textContent = "Connector catalog unavailable."; return; }
+      done();
+      if (!catalog.length) { loadFailed(el, "Connector catalog unavailable.", "Retry", loadToolCatalog); return; }
       el.innerHTML = "";
       catalog.forEach(c => {
         const oauth = (c.auth_methods || []).find(m => m.type === "oauth");
@@ -309,10 +390,11 @@
           const b = document.createElement("button");
           b.type = "button"; b.className = "oae-continuity-button"; b.textContent = oauth.label || "Connect";
           b.onclick = async () => {
+            setButtonLoading(b, true, "Connecting…");
             try {
-              const start = await api(`/v1/tool-connections/oauth/${encodeURIComponent(c.kind)}/start`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name: c.kind})});
+              const start = await withTimeout(api(`/v1/tool-connections/oauth/${encodeURIComponent(c.kind)}/start`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name: c.kind})}));
               window.location.href = start.authorize_url;
-            } catch (err) { toolStatus(`${c.name}: ${err.message}`); }
+            } catch (err) { setButtonLoading(b, false); toolStatus(`${c.name}: ${err.message}`); }
           };
           actions.appendChild(b);
         }
@@ -331,7 +413,7 @@
         if (instant && !oauth?.available && already?.status === "connected") pick.disabled = true;
         pick.onclick = async () => {
           if (instant && !oauth?.available) {
-            pick.disabled = true; toolStatus(`Connecting ${c.name}…`);
+            setButtonLoading(pick, true, "Connecting…"); toolStatus(`Connecting ${c.name} — waiting for it to respond…`);
             try {
               // Reuse the existing row (reconnect if disconnected) instead
               // of minting a duplicate on every tap.
@@ -341,9 +423,10 @@
               } else if (!conn) {
                 conn = await api("/v1/tool-connections", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({kind: c.kind, name: c.name})});
               }
-              const t = await api(`/v1/tool-connections/${encodeURIComponent(conn.id)}/test`, {method: "POST"});
+              const t = await withTimeout(api(`/v1/tool-connections/${encodeURIComponent(conn.id)}/test`, {method: "POST"}));
               toolStatus(`${c.name} connected ✓ ${(t.tools||[]).length} tools ready — tap Try it below.`);
-            } catch (err) { toolStatus(`${c.name} ✕ ${err.message}`); }
+            } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} connect timed out — tap Connect again to retry.` : `${c.name} ✕ ${err.message}`); }
+            setButtonLoading(pick, false);
             // Refresh both lists either way: a failed test must not leave
             // a stale "connected" row/card behind.
             loadConnectedTools(); loadToolCatalog();
@@ -360,7 +443,7 @@
         card.appendChild(actions);
         el.appendChild(card);
       });
-    } catch (err) { el.textContent = `Connector catalog unavailable: ${err.message}`; }
+    } catch (err) { done(); loadFailed(el, `Connector catalog failed to load: ${err.message}`, "Retry", loadToolCatalog); }
   }
 
   // OAuth callback lands back on /?connected=<kind>; without this the
@@ -458,6 +541,8 @@
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();
       if (!apiKey) { $("oae-brain-status").textContent = "Brain: paste a model API key to connect (stored encrypted, never shown again)."; return; }
+      const brainBtn = e.target.querySelector('button[type="submit"]');
+      setButtonLoading(brainBtn, true, "Connecting…");
       try {
         const body = { provider: $("oae-brain-provider").value, api_key: apiKey };
         const model = $("oae-brain-model").value.trim(); if (model) body.model = model;
@@ -465,6 +550,7 @@
         $("oae-brain-key").value = "";
         $("oae-brain-status").textContent = `Brain: LLM · ${r.provider} · ${r.model} (your key, encrypted)`;
       } catch (err) { $("oae-brain-status").textContent = `Brain: ${err.message}`; }
+      finally { setButtonLoading(brainBtn, false); }
     });
 
     const toolKind = $("oae-tool-kind");
@@ -473,6 +559,9 @@
     $("oae-tools-form").addEventListener("submit", async e => {
       e.preventDefault();
       const el = $("oae-tools-list");
+      const connectBtn = e.target.querySelector('button[type="submit"]');
+      setButtonLoading(connectBtn, true, "Connecting…");
+      toolStatus("Connecting tool — waiting for it to respond…");
       try {
         const body = { kind: toolKind.value, name: $("oae-tool-name").value.trim() || toolKind.options[toolKind.selectedIndex].text };
         if (!$("oae-tool-url-wrap").hidden && $("oae-tool-url").value.trim()) body.base_url = $("oae-tool-url").value.trim();
@@ -486,6 +575,7 @@
         } catch (err) { toolStatus(`${created.name}: connected, but test ✕ ${err.message}`); }
         loadConnectedTools(); loadToolCatalog();
       } catch (err) { toolStatus(`Connect ✕ ${err.message}`); loadConnectedTools(); }
+      finally { setButtonLoading(connectBtn, false); }
     });
     $("oae-repository-add-toggle").onclick = () => {
       const form = $("oae-repository-add-form");
@@ -688,6 +778,7 @@
   }
 
   async function bootstrap() {
+    const done = showSkeleton($("oae-messages"), skeletonMessages("Loading your conversation"));
     try {
       await loadRepositories();
       await loadProjects();
@@ -700,12 +791,15 @@
       await loadProjectContinuity();
     } catch (e) {
       toast(e.message || "Unable to open an engineering session.");
-    }
+      loadFailed($("oae-messages"), `Conversation failed to load: ${e.message || "unknown error"}`, "Retry", bootstrap);
+    } finally { done(); }
   }
 
   async function loadSessions(query = "") {
+    const done = showSkeleton($("oae-session-list"), skeletonRows("Loading conversations", 4));
     try {
-      const sessions = await api(`/v1/history/conversations${query ? `?q=${encodeURIComponent(query)}` : ""}`);
+      const sessions = await withTimeout(api(`/v1/history/conversations${query ? `?q=${encodeURIComponent(query)}` : ""}`));
+      done();
       $("oae-session-list").innerHTML = sessions.length
         ? sessions.map(s => `<div class="oae-session-row"><button class="oae-session ${state.conversation?.id === s.id ? "is-current" : ""}" data-id="${esc(s.id)}"><strong>${esc(s.title)}</strong><small>${esc(s.mode.toUpperCase())} · ${esc(new Date(s.updated_at).toLocaleDateString())}</small></button><div class="oae-session-actions"><button type="button" data-rename="${esc(s.id)}" aria-label="Rename conversation" title="Rename">✎</button><button type="button" data-archive="${esc(s.id)}" aria-label="Archive conversation" title="Archive">↧</button><button type="button" data-delete="${esc(s.id)}" aria-label="Delete conversation" title="Delete">×</button></div></div>`).join("")
         : '<div class="oae-session-empty">No matching conversations.</div>';
@@ -725,7 +819,7 @@
         try { await api(`/v1/history/conversations/${encodeURIComponent(b.dataset.delete)}`,{method:"DELETE"}); if (state.conversation?.id === b.dataset.delete) { state.conversation = null; localStorage.removeItem(SESSION_KEY); await createSession(); } await loadSessions($("oae-history-search").value.trim()); }
         catch(e) { toast(e.message); }
       });
-    } catch(e) { $("oae-session-list").innerHTML = `<div class="oae-session-empty">History unavailable: ${esc(e.message)}</div>`; }
+    } catch(e) { done(); loadFailed($("oae-session-list"), `History failed to load: ${e.message}`, "Retry", () => loadSessions(query)); }
   }
 
   async function createSession() {
@@ -747,7 +841,9 @@
   }
 
   async function openSession(id) {
-    try { state.conversation = await api(`/v1/conversations/${encodeURIComponent(id)}`); localStorage.setItem(SESSION_KEY, state.conversation.id); state.mode=(localStorage.getItem(MODE_KEY) ? savedMode() : (state.conversation.mode || savedMode())); persistMode(state.mode); $("oae-mode").value=state.mode; render(); await loadSessions($("oae-history-search").value.trim()); await loadProjectContinuity(); } catch(e) { toast(e.message); }
+    const done = showSkeleton($("oae-messages"), skeletonMessages("Loading conversation"));
+    try { state.conversation = await withTimeout(api(`/v1/conversations/${encodeURIComponent(id)}`)); localStorage.setItem(SESSION_KEY, state.conversation.id); state.mode=(localStorage.getItem(MODE_KEY) ? savedMode() : (state.conversation.mode || savedMode())); persistMode(state.mode); $("oae-mode").value=state.mode; done(); render(); await loadSessions($("oae-history-search").value.trim()); await loadProjectContinuity(); }
+    catch(e) { done(); toast(e.message); loadFailed($("oae-messages"), `Conversation failed to load: ${e.message}`, "Retry", () => openSession(id)); }
   }
 
   async function updateContext() {
@@ -782,6 +878,7 @@
   function render() {
     if (!state.conversation) return;
     const messages=state.conversation.messages || [];
+    $("oae-messages").setAttribute("aria-busy", "false");
     $("oae-empty-state").style.display=messages.some(m=>m.role==="user") ? "none" : "flex";
     $("oae-messages").innerHTML=messages.map(m => {
       const meta=m.metadata?.objective;
@@ -805,7 +902,56 @@
     if (!button) return;
     button.disabled = busy;
     button.setAttribute("aria-busy", busy ? "true" : "false");
+    button.classList.toggle("oae-btn-loading", busy);
+    if (busy && !button.style.minWidth) button.style.minWidth = `${button.offsetWidth}px`;
+    if (!busy) button.style.minWidth = "";
     button.innerHTML = busy ? `Sending…` : `${esc(label)} <span aria-hidden="true">↗</span>`;
+  }
+
+  // Orbit dots only beside clear AI status text (never a lone spinner):
+  // thinking while the model answers, queued while a build plan is made.
+  function appendThinking(label) {
+    const el = document.createElement("article");
+    el.className = "oae-message assistant oae-thinking";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    el.innerHTML = `<div class="oae-message-role">OAE</div><div class="oae-message-body oae-thinking-body">${orbitDots}<span>${esc(label)}</span>${skelLines(["88%", "52%"])}</div>`;
+    $("oae-messages").appendChild(el);
+    $("oae-messages").setAttribute("aria-busy", "true");
+    $("oae-empty-state").style.display = "none";
+    scrollChatToEnd();
+    return el;
+  }
+  function clearThinking(el) {
+    el?.remove();
+    $("oae-messages")?.setAttribute("aria-busy", "false");
+  }
+  // A live status bubble for long waits (approval, governed run): the
+  // words change with real state — waiting, queued, running, failed,
+  // done — and a timeout swaps in a retry instead of spinning forever.
+  function appendStatusBubble(text) {
+    const el = document.createElement("article");
+    el.className = "oae-message assistant oae-status-bubble";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    el.innerHTML = `<div class="oae-message-role">OAE</div><div class="oae-message-body"></div>`;
+    el.querySelector(".oae-message-body").textContent = text;
+    $("oae-messages").appendChild(el);
+    scrollChatToEnd();
+    return el;
+  }
+  function setStatusBubble(el, text, retryLabel, onRetry) {
+    if (!el) return;
+    const body = el.querySelector(".oae-message-body");
+    body.textContent = text;
+    if (retryLabel && onRetry) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "oae-run-action"; b.textContent = retryLabel;
+      b.onclick = () => { setButtonLoading(b, true, "Retrying…"); onRetry(); };
+      body.appendChild(document.createElement("br"));
+      body.appendChild(b);
+    }
+    scrollChatToEnd();
   }
 
   async function send() {
@@ -824,6 +970,10 @@
     if (!state.conversation) return;
     setComposerBusy(true);
     $("oae-attachment-status").textContent = "Sending to OAE…";
+    const wantsToBuildEarly = /\b(build|create|make|develop|launch)\b/i.test(content || "");
+    const thinking = content
+      ? appendThinking(wantsToBuildEarly ? "Queued — preparing your build plan…" : "OAE is thinking…")
+      : null;
     try {
       if (state.pendingFiles.length) {
         const files = [...state.pendingFiles];
@@ -837,6 +987,7 @@
       }
       if (!content) {
         input.value = "";
+        clearThinking(thinking);
         render();
         await loadSessions();
         return;
@@ -845,11 +996,20 @@
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({content,mode:$("oae-mode").value})
       });
-      const wantsToBuild = /\b(build|create|make|develop|launch)\b/i.test(content);
-      const modelReply = wantsToBuild ? "" : await requestModelResponse();
+      const wantsToBuild = wantsToBuildEarly;
+      const model = wantsToBuild ? {text: "", failed: ""} : await requestModelResponse();
 
-      input.value=""; input.style.height="auto"; render();
-      if (modelReply) appendLive(modelReply, {model:true});
+      input.value=""; input.style.height="auto"; clearThinking(thinking); render();
+      if (model.text) appendLive(model.text, {model:true});
+      if (model.failed) {
+        // Honest timeout/failure with a retry wired to the same model call.
+        const bubble = appendStatusBubble(model.failed);
+        setStatusBubble(bubble, model.failed, "Retry reply", async () => {
+          const again = await requestModelResponse();
+          if (again.text) { bubble.remove(); appendLive(again.text, {model:true}); }
+          else setStatusBubble(bubble, again.failed || model.failed, "Retry reply", () => bubble.querySelector(".oae-run-action")?.click());
+        });
+      }
       if (wantsToBuild) {
         // One conversation: the same message that chats also starts the
         // governed build. Plan/approval/preview live in the bottom sheet.
@@ -877,7 +1037,7 @@
         watchAuthorization(gate.authorization_id);
       }
       await loadSessions();
-    } catch(e) { toast(e.message); $("oae-attachment-status").textContent = `Send failed: ${e.message}`; } finally { setComposerBusy(false); if (!$("oae-attachment-status").textContent.startsWith("Send failed")) $("oae-attachment-status").textContent = "Ready"; }
+    } catch(e) { clearThinking(thinking); toast(e.message); $("oae-attachment-status").textContent = `Send failed: ${e.message}`; } finally { clearThinking(thinking); setComposerBusy(false); if (!$("oae-attachment-status").textContent.startsWith("Send failed")) $("oae-attachment-status").textContent = "Ready"; }
   }
 
   function uploadFiles() {
@@ -933,13 +1093,15 @@
     r.start();
   }
 
-  async function watchAuthorization(authorizationId) {
+  async function watchAuthorization(authorizationId, bubble) {
+    bubble = bubble || appendStatusBubble("Waiting for approval — nothing has run yet. OAE will say so here when a decision lands.");
     for (let attempt=0; attempt<40; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 3000));
       try {
         const result=await api(`/v1/conversations/${state.conversation.id}/authorization`);
         const auth=result.authorization;
         if (auth?.id===authorizationId && auth.status==="approved") {
+          bubble.remove();
           appendLive("Execution approved. OAE can now start the governed engineering run.", {
             authorization_id:authorizationId, status:"approved",
             action:`<button type="button" class="oae-run-action" data-run-auth="${esc(authorizationId)}">Start governed run</button>`
@@ -951,11 +1113,15 @@
           return;
         }
         if (auth?.id===authorizationId && ["rejected","revoked"].includes(auth.status)) {
-          appendLive(`Execution approval ${esc(auth.status)}. No mutation was started.`);
+          setStatusBubble(bubble, `Execution approval ${auth.status}. No mutation was started.`);
           return;
         }
       } catch {}
     }
+    // Honest timeout: stop implying progress, offer to keep watching.
+    setStatusBubble(bubble,
+      "Still waiting for approval — OAE timed out watching, but the request itself has not failed. Nothing has run yet.",
+      "Keep watching", () => watchAuthorization(authorizationId, bubble));
   }
 
   async function executeApproved(authorizationId) {
@@ -964,26 +1130,33 @@
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({authorization_id:authorizationId})
       });
-      appendLive("Governed engineering run started. OAE will verify and repair within the approved pipeline.", {
+      appendLive(`Governed engineering run ${honestStatus(result.status).toLowerCase()}. OAE will verify and repair within the approved pipeline.`, {
         run_id:result.run_id, status:result.status
       });
       watchRun(result.run_id);
     } catch(e) {
-      appendLive(`Execution blocked: ${e.message}`);
+      const bubble = appendStatusBubble(`Execution failed to start: ${e.message}`);
+      setStatusBubble(bubble, `Execution failed to start: ${e.message}`, "Retry start", () => { bubble.remove(); executeApproved(authorizationId); });
     }
   }
 
-  async function watchRun(runId) {
+  async function watchRun(runId, bubble) {
+    bubble = bubble || appendStatusBubble("Run queued — waiting for a worker. OAE will update this as the state changes.");
     for (let attempt=0; attempt<120; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 3000));
       try {
         const run=await api(`/v1/conversations/${state.conversation.id}/runs/${runId}`);
         if (["completed","failed","blocked"].includes(run.status)) {
-          appendLive(`Engineering run ${run.status}. Completed steps: ${run.completed_steps.length}.`, {run_id:runId, status:run.status});
+          bubble.remove();
+          appendLive(`Engineering run ${honestStatus(run.status).toLowerCase()}. Completed steps: ${run.completed_steps.length}.`, {run_id:runId, status:run.status});
           return;
         }
+        setStatusBubble(bubble, `Engineering run: ${honestStatus(run.status)}. Completed steps so far: ${run.completed_steps.length}.`);
       } catch {}
     }
+    setStatusBubble(bubble,
+      "OAE timed out watching this run — that does not mean the run failed. Retry watching to see its real state.",
+      "Retry watching", () => watchRun(runId, bubble));
   }
 
   async function requestModelResponse() {
@@ -1015,9 +1188,12 @@
       }),
         new Promise((_, reject) => setTimeout(() => reject(new Error("model timeout")), 12000))
       ]);
-      return result.response || "";
+      return {text: result.response || "", failed: ""};
     } catch (e) {
-      return "";
+      const timedOut = /timeout/i.test(e.message || "");
+      return {text: "", failed: timedOut
+        ? "OAE timed out waiting for a reply — nothing was lost. Retry the reply, or send again."
+        : `OAE could not reply: ${e.message || "unknown error"}. Retry the reply, or send again.`};
     }
   }
 
@@ -1029,7 +1205,7 @@
 
   function appendLive(text, meta={}) {
     const el=document.createElement("article"); el.className="oae-message assistant";
-    el.innerHTML=`<div class="oae-message-role">OAE</div><div class="oae-message-body">${esc(text)}${meta.job_id ? `<div class="oae-run-card"><span>MISSION QUEUED</span><code>${esc(meta.job_id)}</code></div>` : ""}${meta.authorization_id ? `<div class="oae-run-card"><span>APPROVAL</span><code>${esc(meta.authorization_id)}</code><small>${esc(meta.status||"pending")}</small>${meta.action||""}</div>` : ""}${meta.run_id ? `<div class="oae-run-card"><span>ENGINEERING RUN</span><code>${esc(meta.run_id)}</code><small>${esc(meta.status||"running")}</small></div>` : ""}${meta.html||""}</div>`;
+    el.innerHTML=`<div class="oae-message-role">OAE</div><div class="oae-message-body">${esc(text)}${meta.job_id ? `<div class="oae-run-card" data-status="queued"><span>MISSION QUEUED</span><code>${esc(meta.job_id)}</code><small>${esc(honestStatus("queued"))}</small></div>` : ""}${meta.authorization_id ? `<div class="oae-run-card" data-status="${esc(meta.status||"pending")}"><span>APPROVAL</span><code>${esc(meta.authorization_id)}</code><small>${esc(honestStatus(meta.status||"pending"))}</small>${meta.action||""}</div>` : ""}${meta.run_id ? `<div class="oae-run-card" data-status="${esc(meta.status||"queued")}"><span>ENGINEERING RUN</span><code>${esc(meta.run_id)}</code><small>${esc(honestStatus(meta.status||"queued"))}</small></div>` : ""}${meta.html||""}</div>`;
     $("oae-messages").appendChild(el); scrollChatToEnd();
   }
 
