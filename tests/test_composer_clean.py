@@ -51,4 +51,27 @@ def test_llm_banner_and_free_presets_visible():
     assert "oae-brain-disconnect" in js
     html = (ROOT / "frontend" / "index.html").read_text()
     assert 'data-cfasync="false"' in html
-    assert "oae-core-shell-v3" in (ROOT / "frontend" / "sw.js").read_text()
+    assert "oae-core-shell-v4" in (ROOT / "frontend" / "sw.js").read_text()
+
+
+def test_brain_api_key_input_visible_above_connect():
+    # CEO screenshot 20 Dec: no place to paste API key on phone. Root cause was
+    # the mobile rule hiding .oae-input-mini, which wrapped MODEL + API KEY.
+    form = JS.split('id="oae-brain-form"')[1].split("</form>")[0]
+    assert "Paste your API key" in form
+    assert 'id="oae-brain-key" type="password"' in form
+    assert 'placeholder="Paste API key here"' in form
+    assert 'autocapitalize="none"' in form and 'spellcheck="false"' in form
+    # key field is not wrapped in the mobile-hidden class, and sits above Connect
+    assert 'class="oae-input-mini"><span>API KEY' not in form
+    assert form.index('id="oae-brain-key"') < form.index("Connect brain")
+    assert form.index('id="oae-brain-provider"') < form.index('id="oae-brain-key"')
+    # model preset field also visible, prefilled by preset sync
+    assert 'id="oae-brain-model"' in form
+    assert '$("oae-brain-model").value = preset.model' in JS
+    assert 'base_url:"https://api.groq.com/openai/v1", model:"openai/gpt-oss-120b"' in JS
+    # CSS: brain fields are full-width column, never display:none on mobile
+    assert ".oae-brain-field{display:flex;flex-direction:column" in CSS
+    assert ".oae-brain-key-field input" in CSS
+    assert "@media(max-width:760px){.oae-brain-form .oae-brain-field" in CSS
+    assert ".oae-brain-connect-btn{min-height:52px;width:100%" in CSS

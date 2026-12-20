@@ -386,3 +386,19 @@
 .oae-skel-w40{width:40%}.oae-skel-w44{width:44%}.oae-skel-w58{width:58%}.oae-skel-w72{width:72%}.oae-skel-w92{width:92%}
 .oae-skel-w47{width:47%}.oae-skel-w52{width:52%}.oae-skel-w55{width:55%}.oae-skel-w76{width:76%}.oae-skel-w82{width:82%}.oae-skel-w86{width:86%}.oae-skel-w88{width:88%}.oae-skel-w94{width:94%}
 .wa-btn{display:inline-block;background:#25d366;color:#06281a;font-weight:700;padding:.7rem 1.1rem;border-radius:999px;text-decoration:none}
+
+/* Brain connect: required API key field must never be hidden on mobile
+   (the generic .oae-input-mini mobile rule hid MODEL + API KEY, CEO screenshot).
+   Charles laws: one primary action, required field visible, label above input. */
+.oae-brain-bar{flex-direction:column;align-items:stretch;max-width:1000px;width:100%;margin:0 auto}
+.oae-brain-form{display:flex;flex-direction:column;gap:.6rem;align-items:stretch;width:100%}
+.oae-brain-field{display:flex;flex-direction:column;gap:.3rem;width:100%}
+.oae-brain-field>span{font:600 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#9fc3ab}
+.oae-brain-field select,.oae-brain-field input{display:block;width:100%;min-height:48px;font-size:16px;padding:.65rem .8rem;border-radius:12px;border:1px solid rgba(154,232,190,.35);background:#091910;color:#e6f4ec;outline:none;box-sizing:border-box}
+.oae-brain-key-field input{border-color:rgba(250,204,21,.65);background:#0c1f14}
+.oae-brain-field input:focus,.oae-brain-field select:focus{border-color:#facc15;box-shadow:0 0 0 3px rgba(250,204,21,.25)}
+.oae-brain-connect-btn{min-height:52px;width:100%;border:0;border-radius:999px;background:#facc15;color:#111827;font:800 15px system-ui,sans-serif;cursor:pointer}
+.oae-brain-secondary{display:flex;gap:.6rem;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.oae-brain-secondary a,.oae-brain-secondary button{min-height:44px;display:inline-flex;align-items:center}
+@media(max-width:760px){.oae-brain-form .oae-brain-field,.oae-tools-form .oae-input-mini{display:flex}}
+#oae-brain-hint{flex-basis:auto}

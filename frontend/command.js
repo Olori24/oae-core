@@ -169,10 +169,12 @@
           <div class="oae-brain-bar">
             <span id="oae-brain-status" role="status">Brain: checking…</span>
             <form id="oae-brain-form" class="oae-brain-form">
-              <label class="oae-select"><span>PROVIDER</span><select id="oae-brain-provider"><option value="groq">Groq — free tier</option><option value="gemini">Google Gemini — free tier</option><option value="openrouter">OpenRouter — free models</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
-              <label class="oae-input-mini"><span>MODEL</span><input id="oae-brain-model" placeholder="default model" /></label>
-              <label class="oae-input-mini"><span>API KEY (BYOK, encrypted)</span><input id="oae-brain-key" type="password" autocomplete="off" placeholder="sk-…" /></label>
-              <button type="submit" class="oae-continuity-button">Connect brain</button><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button">Disconnect LLM</button><span id="oae-brain-hint">Paste the key here — stored encrypted, never shown again. OAE tests it before saving.</span>
+              <label class="oae-brain-field"><span>Provider</span><select id="oae-brain-provider"><option value="groq">Groq, free tier</option><option value="gemini">Google Gemini, free tier</option><option value="openrouter">OpenRouter, free models</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
+              <label class="oae-brain-field oae-brain-key-field" for="oae-brain-key"><span>Paste your API key</span><input id="oae-brain-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="Paste API key here" aria-describedby="oae-brain-hint" /></label>
+              <label class="oae-brain-field"><span>Model</span><input id="oae-brain-model" placeholder="default model" autocomplete="off" autocapitalize="none" spellcheck="false" /></label>
+              <button type="submit" class="oae-brain-connect-btn">Connect brain</button>
+              <div class="oae-brain-secondary"><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button">Disconnect LLM</button></div>
+              <span id="oae-brain-hint">Stored encrypted, never shown again. OAE tests it before saving.</span>
             </form>
           </div>
           <div class="oae-tools-bar">
@@ -582,7 +584,7 @@
     $("oae-brain-form").addEventListener("submit", async e => {
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();
-      if (!apiKey) { $("oae-brain-status").textContent = "Brain: paste a model API key to connect (stored encrypted, never shown again)."; return; }
+      if (!apiKey) { $("oae-brain-status").textContent = "Brain: paste your API key in the box above, then tap Connect brain."; $("oae-brain-key")?.focus(); return; }
       const brainBtn = e.target.querySelector('button[type="submit"]');
       setButtonLoading(brainBtn, true, "Connecting…");
       try {
