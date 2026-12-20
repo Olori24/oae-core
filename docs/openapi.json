@@ -1693,6 +1693,38 @@
         "title": "PromptMissionDecision",
         "type": "object"
       },
+      "PromptMissionIterate": {
+        "additionalProperties": false,
+        "properties": {
+          "prompt": {
+            "maxLength": 2000,
+            "minLength": 3,
+            "title": "Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "title": "PromptMissionIterate",
+        "type": "object"
+      },
+      "PromptMissionRollback": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "PromptMissionRollback",
+        "type": "object"
+      },
       "PullRequestRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6373,6 +6405,62 @@
         ]
       }
     },
+    "/v1/prompt-missions/{mission_id}/iterate": {
+      "post": {
+        "description": "Prompt a correction to a live app: same mission, same URL, new version.\n\nThe correction is folded into the persisted brief, build/verify/deploy\nre-run under the same approval already granted for this app, and the\ndeploy records a new version (rollback available). Loop until the\nsoftware is complete -- conversation, mission and app all persist\nserver-side per tenant, across reloads and devices.",
+        "operationId": "iterate_prompt_mission_v1_prompt_missions__mission_id__iterate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptMissionIterate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Iterate Prompt Mission",
+        "tags": [
+          "prompt-missions"
+        ]
+      }
+    },
     "/v1/prompt-missions/{mission_id}/reject": {
       "post": {
         "operationId": "reject_prompt_mission_v1_prompt_missions__mission_id__reject_post",
@@ -6468,6 +6556,62 @@
           }
         ],
         "summary": "Retry Prompt Mission",
+        "tags": [
+          "prompt-missions"
+        ]
+      }
+    },
+    "/v1/prompt-missions/{mission_id}/rollback": {
+      "post": {
+        "description": "Restore a previous version's HTML to the same live URL.",
+        "operationId": "rollback_prompt_mission_v1_prompt_missions__mission_id__rollback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptMissionRollback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rollback Prompt Mission",
         "tags": [
           "prompt-missions"
         ]
@@ -7652,6 +7796,51 @@
           }
         },
         "summary": "Oauth Callback",
+        "tags": [
+          "tool-connections"
+        ]
+      }
+    },
+    "/v1/tool-connections/oauth/{kind}/diagnose": {
+      "get": {
+        "operationId": "oauth_diagnose_route_v1_tool_connections_oauth__kind__diagnose_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "title": "Kind",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Oauth Diagnose Route",
         "tags": [
           "tool-connections"
         ]

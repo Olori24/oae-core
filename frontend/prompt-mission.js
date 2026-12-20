@@ -143,6 +143,7 @@
       touchY = null;
     }, { passive: true });
     window.addEventListener("oae:build-prompt", (e) => createMission(e.detail?.prompt || ""));
+    window.addEventListener("oae:iterate-prompt", (e) => iterateMission(e.detail?.prompt || ""));
     restore();
   }
 
@@ -161,6 +162,17 @@
   async function restore() {
     let saved = null;
     try { saved = localStorage.getItem(MISSION_KEY); } catch {}
+    if (!saved) {
+      // Persistent across devices: mission lives server-side per
+      // workspace, so a fresh browser restores the latest build.
+      try {
+        const list = await api("/v1/prompt-missions?limit=1");
+        if (Array.isArray(list) && list[0]?.id) {
+          saved = list[0].id;
+          try { localStorage.setItem(MISSION_KEY, saved); } catch {}
+        }
+      } catch {}
+    }
     if (!saved) return;
     const panel = $("oae-prompt-mission");
     panel?.setAttribute("aria-busy", "true");
@@ -289,6 +301,36 @@
     finally { setBusy(false); render(); }
   }
 
+  async function iterateMission(rawPrompt) {
+    const prompt = String(rawPrompt || "").trim();
+    if (!state.mission || prompt.length < 3) return;
+    setBusy(true);
+    message("Queued — applying your correction to the same app…");
+    try {
+      state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/iterate`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+      message("Correction queued — same live URL, new version when verified.");
+      render(); setOpen(true); poll();
+    } catch (e) { message(`Correction failed: ${e.message}`); setOpen(true); }
+    finally { setBusy(false); render(); }
+  }
+
+  async function rollbackMission(version) {
+    if (!state.mission) return;
+    setBusy(true);
+    try {
+      state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/rollback`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version }),
+      });
+      message(`Rolled back to version ${version} — same live URL.`);
+      render();
+    } catch (e) { message(`Rollback failed: ${e.message}`); }
+    finally { setBusy(false); render(); }
+  }
+
   async function poll() {
     if (state.polling || !state.mission) return;
     state.polling = true;
@@ -393,7 +435,13 @@
         <p><a class="oae-pm-preview-link" href="${esc((mission.live_url || mission.preview_url))}" target="_blank" rel="noopener">Open the generated app preview ↗</a></p>
         <p class="oae-pm-sub">Static preview of the generated scaffold — not a production deployment.
         Workspace <code>${esc(build.workspace_id || mission.workspace_id || "")}</code> ·
-        ${esc(build.file_count ?? "?")} files · verification ${verification.verified ? "passed" : "not passed"}.</p>`;
+        ${esc(build.file_count ?? "?")} files · verification ${verification.verified ? "passed" : "not passed"}.</p>
+        <p class="oae-pm-sub">Not right yet? Just prompt a correction in chat — “add …”, “rename it to …”, “make it purple” — OAE updates this same app at the same URL.</p>
+        ${(mission.versions || []).length ? `<div class="oae-pm-versions"><p class="oae-pm-kicker">VERSIONS</p>${mission.versions.slice().reverse().map((v) => `
+          <div class="oae-pm-version"><span><b>v${esc(v.version)}</b> ${esc(v.summary || v.prompt || "")}</span>
+          ${v.version !== mission.current_version ? `<button type="button" class="oae-pm-secondary" data-rollback="${esc(v.version)}">Roll back</button>` : "<span>current</span>"}</div>`).join("")}</div>` : ""}`;
+      preview.querySelectorAll("[data-rollback]").forEach((b) =>
+        b.addEventListener("click", () => rollbackMission(Number(b.dataset.rollback))));
     } else {
       preview.hidden = true;
       preview.innerHTML = "";
@@ -423,7 +471,10 @@
       { id: mission.id, status: mission.status, stages: mission.stages, evidence: mission.evidence }, null, 2);
   }
 
-  window.OAEPromptMission = { create: createMission, open: () => setOpen(true), close: () => setOpen(false), toggle: () => setOpen(!state.open) };
+  window.OAEPromptMission = { create: createMission, iterate: iterateMission,
+    canIterate: () => Boolean(state.mission && ["preview_ready", "failed", "verification_failed"].includes(state.mission.status)),
+    current: () => state.mission,
+    open: () => setOpen(true), close: () => setOpen(false), toggle: () => setOpen(!state.open) };
 
   const boot = setInterval(() => {
     mount();

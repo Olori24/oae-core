@@ -76,6 +76,16 @@ class PromptMissionCreate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
 
 
+class PromptMissionIterate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    prompt: str = Field(min_length=3, max_length=2000)
+
+
+class PromptMissionRollback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1, le=10000)
+
+
 class PromptMissionDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     reason: str | None = Field(default=None, min_length=1, max_length=500)
@@ -360,6 +370,11 @@ def preview_path(mission_id: str) -> str:
 
 
 def hosted_slug(mission: dict[str, Any]) -> str:
+    # Slug is pinned at first deploy: renaming the app in a correction
+    # prompt must update the SAME live URL, never move it.
+    pinned = ((mission.get("evidence") or {}).get("preview") or {}).get("slug")
+    if pinned:
+        return str(pinned)
     base = re.sub(r"[^a-z0-9]+", "-", str(mission.get("name") or "app").lower()).strip("-")[:40] or "app"
     return f"{base}-{mission['id'][:8]}"
 
@@ -374,6 +389,17 @@ def _public(
     watchdog: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = {key: value for key, value in mission.items() if key != "tenant_id"}
+    # Version history is visible (prompt, time, sha) but stored HTML
+    # snapshots never leave the server in mission responses.
+    evidence = dict(result.get("evidence") or {})
+    versions = evidence.get("versions") or []
+    if versions:
+        evidence["versions"] = [
+            {k: v for k, v in item.items() if k != "html"} for item in versions
+        ]
+        result["evidence"] = evidence
+        result["current_version"] = versions[-1].get("version")
+        result["versions"] = evidence["versions"]
     result["preview_url"] = None
     if mission["status"] == "preview_ready":
         path = preview_path(mission["id"])
@@ -1020,6 +1046,102 @@ def _hosted_live_html(preview_html: str) -> str:
     )
 
 
+
+# --------------------------------------------------------------------------
+# Persistent iterative prompting: prompt a correction, same app updates.
+# Versions (with HTML snapshots for rollback) live in mission evidence,
+# which is already server-persisted per tenant -- reload/device safe.
+# --------------------------------------------------------------------------
+
+_THEMES = {
+    "blue": "#5aa9e6", "purple": "#b388ff", "violet": "#b388ff",
+    "red": "#ff7a7a", "pink": "#ff9ecb", "teal": "#2dd4bf",
+    "orange": "#ffb86b", "gold": "#e8c476", "green": "#65e59a",
+    "mint": "#65e59a",
+}
+
+
+def _versions(mission: dict[str, Any]) -> list[dict[str, Any]]:
+    return list((mission.get("evidence") or {}).get("versions") or [])
+
+
+def _record_version(mission: dict[str, Any], live_html: str) -> None:
+    sha = hashlib.sha256(live_html.encode()).hexdigest()
+    versions = _versions(mission)
+    if versions and versions[-1].get("sha256") == sha:
+        return
+    pending = (mission.get("evidence") or {}).pop("pending_iteration", None)
+    versions.append({
+        "version": len(versions) + 1,
+        "prompt": (pending or {}).get("prompt") or mission.get("prompt"),
+        "summary": (pending or {}).get("summary") or "Initial build",
+        "sha256": sha,
+        "html": live_html,
+        "created_at": _now(),
+    })
+    mission["evidence"]["versions"] = versions[-20:]
+
+
+def apply_correction(mission: dict[str, Any], prompt: str) -> str:
+    """Fold a correction prompt into the brief; return a plain summary.
+
+    Deterministic intents (rename, add/remove catalogue item, theme,
+    tagline, announcement) change the rendered app directly; anything
+    else is recorded as a visible update note so no correction is
+    silently dropped. With an LLM key the brain brief can enrich this,
+    but the loop must work honestly without one.
+    """
+    brief = dict(mission.get("brief") or {})
+    text = prompt.strip()
+    low = text.lower()
+    summary = None
+    rename = re.search(
+        r"(?:rename(?: it| the app)? to|call it|change (?:the )?name to|name it)\s+[\"']?([^\"'.,;]{2,60}?)(?:\s+and\s+|\s*$)",
+        text, re.IGNORECASE)
+    if rename:
+        mission["name"] = rename.group(1).strip().title()
+        brief["product_name"] = mission["name"]
+        summary = f"Renamed to {mission['name']}"
+    add = re.search(
+        r"add\s+(?:an?\s+)?(?:item\s+|product\s+|service\s+)?(.+?)\s+(?:for|at|@|priced)\s+₦?\s*([\d,]+)",
+        text, re.IGNORECASE)
+    if add and "announcement" not in low:
+        items = list(brief.get("custom_items") or [])
+        name = add.group(1).strip(" .").title()
+        price = int(add.group(2).replace(",", ""))
+        items = [i for i in items if str(i.get("name", "")).lower() != name.lower()]
+        items.append({"name": name, "price": price, "detail": "Added at your request"})
+        brief["custom_items"] = items[-30:]
+        summary = f"Added {name} at ₦{price:,}"
+    remove = re.search(r"(?:remove|delete)\s+(?:the\s+)?(.+?)(?:\s+from|\.|$)", text, re.IGNORECASE)
+    if remove and brief.get("custom_items"):
+        target = remove.group(1).strip(" .").lower()
+        kept = [i for i in brief["custom_items"]
+                if target not in str(i.get("name", "")).lower()]
+        if len(kept) != len(brief["custom_items"]):
+            brief["custom_items"] = kept
+            summary = f"Removed {target}"
+    for colour, hex_value in _THEMES.items():
+        if re.search(rf"\b{colour}\b", low) and any(
+                w in low for w in ("colour", "color", "theme", "make it", "change")):
+            brief["theme_accent"] = hex_value
+            summary = summary or f"Theme accent changed to {colour}"
+            break
+    tagline = re.search(r"(?:tagline|subtitle|slogan)(?:\s+to|:)\s*[\"']?(.{3,140})", text, re.IGNORECASE)
+    if tagline:
+        brief["custom_tagline"] = tagline.group(1).strip(" \"'.")
+        summary = summary or "Tagline updated"
+    announce = re.search(r"(?:announcement|banner)(?:\s+saying|\s+to|:)\s*[\"']?(.{3,180})", text, re.IGNORECASE)
+    if announce:
+        brief["announcement"] = announce.group(1).strip(" \"'.")
+        summary = summary or "Announcement updated"
+    notes = list(brief.get("update_notes") or [])
+    notes.append(text[:300])
+    brief["update_notes"] = notes[-20:]
+    mission["brief"] = brief
+    return summary or f"Applied your update: {text[:120]}"
+
+
 def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
     """Deploy the verified artifact. Idempotent: a replay after a crash
     or lease expiry that finds the artifact already deployed (with or
@@ -1075,6 +1197,7 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
             (slug, mission["id"], mission["tenant_id"], mission["name"], live_html,
              hashlib.sha256(live_html.encode()).hexdigest(), "live", _now(), _now()),
         )
+    _record_version(mission, live_html)
     mission["evidence"]["preview"] = {
         "preview_path": path, "live_path": live, "slug": slug,
         "kind": "hosted_live_app", "production_deployment": True,
@@ -1275,12 +1398,18 @@ def _domain_body_and_script(
             .replace("__SAVING_NGN__", str(_SOLAR_SAVING_PER_PANEL_NGN))
         )
         return body, script
+    custom_items = [
+        (str(i.get("name") or ""), int(i.get("price") or 0),
+         str(i.get("detail") or "Added at your request"))
+        for i in ((mission.get("brief") or {}).get("custom_items") or [])
+        if str(i.get("name") or "").strip()
+    ]
     if spec.mode == "order":
         items_html = "".join(
             f'<div class="row"><div><b>{esc_text(name)}</b><br>'
             f'<span class="muted">{esc_text(detail)} · {_price_ngn(price)}</span></div>'
             f'<button class="ghost" data-add="{esc(name)}" data-price="{price}">Add</button></div>'
-            for name, price, detail in spec.items
+            for name, price, detail in (*spec.items, *custom_items)
         )
         body = f"""
 <div class="grid">
@@ -1302,12 +1431,12 @@ def _domain_body_and_script(
         f'<div class="row"><div><b>{esc_text(name)}</b><br>'
         f'<span class="muted">{esc_text(detail)} · {_price_ngn(price)}</span></div>'
         f'<button class="ghost" data-select="{esc(name)}">Select</button></div>'
-        for name, price, detail in spec.items
+        for name, price, detail in (*spec.items, *custom_items)
     )
     options_html = "".join(
         f'<option value="{esc(name)}" data-price="{price}">'
         f"{esc_text(name)} — {_price_ngn(price)}</option>"
-        for name, price, detail in spec.items
+        for name, price, detail in (*spec.items, *custom_items)
     )
     body = f"""
 <div class="grid">
@@ -1359,13 +1488,33 @@ def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
         f"<li>{html.escape(w, quote=False)}</li>" for w in spec.workflows[:6]
     )
     body, script = _domain_body_and_script(mission, spec)
+    accent = str(brief.get("theme_accent") or "#e8c476")
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
+        accent = "#e8c476"
+    tagline = str(brief.get("custom_tagline") or spec.tagline)
+    announcement = str(brief.get("announcement") or "").strip()
+    announce_html = (
+        f'<p class="sub" role="status"><b>{html.escape(announcement, quote=False)}</b></p>'
+        if announcement else "")
+    notes = [str(n) for n in (brief.get("update_notes") or [])][-5:]
+    notes_html = ""
+    if notes:
+        items = "".join(f"<li>{html.escape(n, quote=False)}</li>" for n in notes)
+        notes_html = (f'<section class="card"><h2>Updates you asked for</h2>'
+                      f"<ul>{items}</ul></section>")
+    custom = brief.get("custom_items") or []
+    if spec.mode == "solar" and custom:
+        rows = "".join(
+            f'<div class="row"><div><b>{html.escape(str(i.get("name")), quote=False)}</b></div>'
+            f"<b>{_price_ngn(int(i.get('price') or 0))}</b></div>" for i in custom)
+        notes_html += f'<section class="card"><h2>Also available</h2>{rows}</section>'
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>{name} — OAE preview</title>
 <style>
-:root{{--ink:#07140d;--paper:#f7f4ec;--gold:#e8c476;--mint:#65e59a;--card:#0d1f14;--line:rgba(154,232,190,.16)}}
+:root{{--ink:#07140d;--paper:#f7f4ec;--gold:{accent};--mint:#65e59a;--card:#0d1f14;--line:rgba(154,232,190,.16)}}
 *{{box-sizing:border-box}}body{{font-family:system-ui,-apple-system,sans-serif;margin:0;background:radial-gradient(900px 500px at 80% -10%,#14301e,transparent),var(--ink);color:var(--paper)}}
 .banner{{background:var(--gold);color:#1c1602;padding:.55rem 1rem;font-weight:650;text-align:center;font-size:.85rem}}
 main{{max-width:1020px;margin:0 auto;padding:2rem 1rem 3.5rem}}
@@ -1391,8 +1540,10 @@ ul{{padding-left:1.1rem;line-height:1.7}} .row{{display:flex;justify-content:spa
 <main>
 <p class="kicker">GENERATED BY OAE · WORKING PREVIEW</p>
 <h1>{name}</h1>
-<p class="sub">{html.escape(spec.tagline, quote=False)}</p>
+<p class="sub">{html.escape(tagline, quote=False)}</p>
+{announce_html}
 {body}
+{notes_html}
 <section class="card"><h2>What OAE built for you</h2><ul>{workflow_items}</ul>
 <p class="muted">Build evidence: generated files {esc(str(build.get('file_count')))} ·
 readiness {esc(str(generation.get('readiness_score')))} · status {esc(str(generation.get('status')))} ·
@@ -1612,6 +1763,107 @@ def reject_prompt_mission(
     principal: TenantPrincipal = Depends(require_principal),
 ):
     return _decide(mission_id, data, background_tasks, request, principal, approved=False)
+
+
+
+@router.post("/v1/prompt-missions/{mission_id}/iterate")
+def iterate_prompt_mission(
+    mission_id: str,
+    data: PromptMissionIterate,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    """Prompt a correction to a live app: same mission, same URL, new version.
+
+    The correction is folded into the persisted brief, build/verify/deploy
+    re-run under the same approval already granted for this app, and the
+    deploy records a new version (rollback available). Loop until the
+    software is complete -- conversation, mission and app all persist
+    server-side per tenant, across reloads and devices.
+    """
+    principal = require_requester_principal(principal)
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    if mission["status"] not in {"preview_ready", "failed", "verification_failed"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Mission is {mission['status']}; wait for the current build, then prompt your correction.",
+        )
+    # Pin the live slug before any rename so the URL never moves.
+    preview = dict(mission["evidence"].get("preview") or {})
+    if not preview.get("slug"):
+        preview["slug"] = hosted_slug(mission)
+        mission["evidence"]["preview"] = preview
+    summary = apply_correction(mission, data.prompt)
+    mission["evidence"]["pending_iteration"] = {
+        "prompt": data.prompt, "summary": summary, "at": _now(),
+        "by": principal.principal_id,
+    }
+    mission["evidence"].pop("verification", None)
+    for stage_id in JOB_STAGES:
+        _stage(mission, stage_id).update(
+            status="pending", started_at=None, completed_at=None, detail=None)
+    mission["status"] = "building"
+    _save_mission(mission)
+    _emit(mission, "mission.iteration_requested",
+          f"Correction prompted: {summary}. Rebuilding the same app at the same URL.",
+          stage="build", data={"summary": summary})
+    _emit(mission, "build.queued", "Build job queued for your correction.",
+          stage="build", data={"durable": _durable()})
+    _enqueue_stage(mission, "build")
+    if _durable():
+        background_tasks.add_task(_drain_durable)
+    return _public(_get_mission(principal.tenant_id, mission_id) or mission, request)
+
+
+@router.post("/v1/prompt-missions/{mission_id}/rollback")
+def rollback_prompt_mission(
+    mission_id: str,
+    data: PromptMissionRollback,
+    request: Request,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    """Restore a previous version's HTML to the same live URL."""
+    principal = require_requester_principal(principal)
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    versions = _versions(mission)
+    target = next((v for v in versions if v.get("version") == data.version), None)
+    if not target or not target.get("html"):
+        raise HTTPException(status_code=404, detail="That version is not available.")
+    live_html = str(target["html"])
+    slug = hosted_slug(mission)
+    with db(principal.tenant_id) as conn:
+        conn.execute(
+            "UPDATE prompt_preview_artifacts SET html=?,sha256=?,status='deployed',deployed_at=? "
+            "WHERE mission_id=? AND tenant_id=?",
+            (live_html, hashlib.sha256(live_html.encode()).hexdigest(),
+             _now(), mission_id, principal.tenant_id))
+        conn.execute(
+            "INSERT INTO hosted_apps(slug,mission_id,tenant_id,name,html,sha256,status,created_at,deployed_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET html=EXCLUDED.html,"
+            "sha256=EXCLUDED.sha256,status='live',deployed_at=EXCLUDED.deployed_at"
+            if settings.database_backend == "postgres" else
+            "INSERT INTO hosted_apps(slug,mission_id,tenant_id,name,html,sha256,status,created_at,deployed_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET html=excluded.html,"
+            "sha256=excluded.sha256,status='live',deployed_at=excluded.deployed_at",
+            (slug, mission_id, principal.tenant_id, mission["name"], live_html,
+             hashlib.sha256(live_html.encode()).hexdigest(), "live", _now(), _now()))
+    mission["evidence"]["pending_iteration"] = {
+        "prompt": f"Rollback to version {data.version}",
+        "summary": f"Rolled back to version {data.version}", "at": _now(),
+        "by": principal.principal_id,
+    }
+    _record_version(mission, live_html)
+    mission["status"] = "preview_ready"
+    _save_mission(mission)
+    _emit(mission, "mission.rolled_back",
+          f"Rolled back to version {data.version} at the same live URL.",
+          stage="deploy_preview", data={"version": data.version})
+    return _public(mission, request)
 
 
 @router.post("/v1/prompt-missions/{mission_id}/retry")

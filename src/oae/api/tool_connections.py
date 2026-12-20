@@ -127,8 +127,8 @@ def oauth_config(kind: str) -> dict | None:
     provider = OAUTH_PROVIDERS.get(kind)
     if not provider:
         return None
-    client_id = os.getenv(provider["client_id_env"], "").strip()
-    client_secret = os.getenv(provider["client_secret_env"], "").strip()
+    client_id = os.getenv(provider["client_id_env"], "").strip().strip('"').strip("'").strip()
+    client_secret = os.getenv(provider["client_secret_env"], "").strip().strip('"').strip("'").strip()
     if not client_id or not client_secret:
         return None
     return {**provider, "client_id": client_id, "client_secret": client_secret}
@@ -1074,6 +1074,65 @@ def _redirect_uri(request: Request, kind: str) -> str:
     base = settings.public_base_url or str(request.base_url).rstrip("/")
     return f"{base}/v1/tool-connections/oauth/{kind}/callback"
 
+
+_OAUTH_PROBE_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def oauth_diagnose(kind: str, request: Request | None = None) -> dict:
+    """Probe provider config without a user code or any secret exposure.
+
+    GitHub answers a dummy-code exchange with bad_verification_code when
+    client_id/secret are correct, and incorrect_client_credentials when
+    the server secret is wrong/mismatched (the CEO's live failure:
+    catalog said available, every connect died at token exchange).
+    Cached 5 minutes; never returns secret values.
+    """
+    config = oauth_config(kind)
+    if not config:
+        return {"kind": kind, "configured": False, "config_ok": False,
+                "reason": "One-click sign-in is not configured yet."}
+    cached = _OAUTH_PROBE_CACHE.get(kind)
+    if cached and time.time() - cached[0] < 300:
+        return dict(cached[1])
+    result = {"kind": kind, "configured": True, "config_ok": None,
+              "reason": "Could not verify provider configuration."}
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            response = client.post(
+                config["token_url"],
+                data={"client_id": config["client_id"],
+                      "client_secret": config["client_secret"],
+                      "code": "oae-config-probe-invalid-code",
+                      "redirect_uri": _redirect_uri(request, kind) if request else "",
+                      "grant_type": "authorization_code"},
+                headers={"Accept": "application/json", "User-Agent": "oae-core"})
+        payload = response.json() if response.content else {}
+        error = str(payload.get("error") or "")
+        if error in {"bad_verification_code", "invalid_grant"}:
+            result = {"kind": kind, "configured": True, "config_ok": True,
+                      "reason": "Provider credentials accepted; waiting for user sign-in."}
+        elif error in {"incorrect_client_credentials", "invalid_client"}:
+            result = {"kind": kind, "configured": True, "config_ok": False,
+                      "reason": (f"OAE's {kind.title()} app secret on the server is incorrect. "
+                                 f"The operator must generate a fresh secret in the {kind.title()} "
+                                 f"OAuth app and update {OAUTH_PROVIDERS[kind]['client_secret_env']} "
+                                 "in both Enzonic projects (oae + oaebackground), then redeploy. "
+                                 "Token connect works today.")}
+        elif error:
+            result["reason"] = f"Provider probe returned: {error}"
+    except Exception as exc:  # probe must never break connect flow
+        result["reason"] = f"Provider probe unreachable ({type(exc).__name__})."
+    _OAUTH_PROBE_CACHE[kind] = (time.time(), dict(result))
+    return result
+
+
+@router.get("/v1/tool-connections/oauth/{kind}/diagnose")
+def oauth_diagnose_route(kind: str, request: Request,
+                         principal: TenantPrincipal = Depends(require_principal)):
+    if kind not in OAUTH_PROVIDERS:
+        raise HTTPException(404, "One-click sign-in is not available for this tool.")
+    return oauth_diagnose(kind, request)
+
 @router.post("/v1/tool-connections/oauth/{kind}/start")
 def oauth_start(kind: str, body: OAuthStart, request: Request,
                 principal: TenantPrincipal = Depends(require_principal)):
@@ -1085,6 +1144,9 @@ def oauth_start(kind: str, body: OAuthStart, request: Request,
         raise HTTPException(503, f"One-click {kind} sign-in is not configured yet. "
                             f"Register the OAE OAuth app and set {OAUTH_PROVIDERS[kind]['client_id_env']} / "
                             f"{OAUTH_PROVIDERS[kind]['client_secret_env']}, or connect with a token today.")
+    diagnosis = oauth_diagnose(kind, request)
+    if diagnosis.get("config_ok") is False:
+        raise HTTPException(503, diagnosis["reason"])
     state = _sign_state({"tenant_id": principal.tenant_id, "principal_id": principal.principal_id,
                          "kind": kind, "name": body.name or kind.title(),
                          "nonce": secrets.token_hex(8), "exp": int(time.time()) + 600})
@@ -1154,6 +1216,12 @@ def oauth_callback(kind: str, request: Request, code: str = "", state: str = "",
         if existing:
             logger.info("oauth callback replay kind=%s already connected", kind)
             return RedirectResponse(url=f"/?connected={kind}", status_code=303)
+        if str(token_payload.get("error")) in {"incorrect_client_credentials", "invalid_client"}:
+            _OAUTH_PROBE_CACHE.pop(kind, None)
+            return _connect_error_redirect(
+                kind, f"OAE's {kind.title()} app secret on the server is incorrect — "
+                      "the operator must rotate it in both Enzonic projects. "
+                      "Use token connect today.")
         return _connect_error_redirect(kind, f"{kind.title()} sign-in did not complete: {reason}")
     try:
         info = validate_builtin(kind, token)
