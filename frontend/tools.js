@@ -24,7 +24,7 @@
   // Premium loaders: Skeleton shimmer rows + Button loading state,
   // same family as command.js. Delayed ~300ms, aria-busy while loading,
   // honest failed state with retry, no fake percent.
-  const skeletonRows = (label) => `<div class="oae-skeleton" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${[0,1].map(() => `<div class="oae-skel-row" aria-hidden="true"><span class="oae-skel-avatar"></span><span class="oae-skel-lines"><span class="oae-skel-line" style="width:72%"></span><span class="oae-skel-line" style="width:44%"></span></span></div>`).join("")}</div>`;
+  const skeletonRows = (label) => `<div class="oae-skeleton" role="status" aria-live="polite"><span class="oae-sr-only">${esc(label)}</span>${[0,1].map(() => `<div class="oae-skel-row" aria-hidden="true"><span class="oae-skel-avatar"></span><span class="oae-skel-lines"><span class="oae-skel-line oae-skel-w72"></span><span class="oae-skel-line oae-skel-w44"></span></span></div>`).join("")}</div>`;
   function setButtonLoading(btn, busy, busyLabel) {
     if (!btn) return;
     if (busy) {

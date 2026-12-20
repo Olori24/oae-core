@@ -146,7 +146,7 @@ def catalog_public() -> list[dict[str, Any]]:
                             "available": oauth_config(kind) is not None,
                             "scopes": OAUTH_PROVIDERS[kind]["scope_labels"],
                             "setup_hint": None if oauth_config(kind) else
-                            f"One-click {item['name']} sign-in activates when the workspace operator registers the OAE OAuth app ({OAUTH_PROVIDERS[kind]['client_id_env']}). Token connect works today."})
+                            f"One-click {item['name']} sign-in is not set up yet. Token connect works today."})
         methods.append({"type": "token" if kind in ("github", "vercel") else "direct",
                         "label": "Connect with token" if kind in ("github", "vercel") else "Connect",
                         "available": True, "scopes": []})

@@ -1096,15 +1096,18 @@ def apply_correction(mission: dict[str, Any], prompt: str) -> str:
     low = text.lower()
     summary = None
     rename = re.search(
-        r"(?:rename(?: it| the app)? to|call it|change (?:the )?name to|name it)\s+[\"']?([^\"'.,;]{2,60}?)(?:\s+and\s+|\s*$)",
+        r"(?:rename(?:\s+(?:it|the\s+\w+(?:\s+\w+)?|this(?:\s+\w+)?))?\s+to|call it|change (?:the )?name to|name it)\s+[\"']?([^\"'.,;]{2,60}?)(?:\s+and\s+|\s*,\s*|\s*$)",
         text, re.IGNORECASE)
     if rename:
         mission["name"] = rename.group(1).strip().title()
         brief["product_name"] = mission["name"]
         summary = f"Renamed to {mission['name']}"
-    add = re.search(
-        r"add\s+(?:an?\s+)?(?:item\s+|product\s+|service\s+)?(.+?)\s+(?:for|at|@|priced)\s+₦?\s*([\d,]+)",
-        text, re.IGNORECASE)
+    adds = list(re.finditer(
+        r"add\s+(?:an?\s+)?(?:item\s+|product\s+|service\s+)?([^,;]+?)\s+(?:for|at|@|priced)\s+₦?\s*([\d,]+)",
+        text, re.IGNORECASE))
+    add = adds[-1] if adds else None
+    if "whatsapp" in low:
+        brief["whatsapp_button"] = True
     if add and "announcement" not in low:
         items = list(brief.get("custom_items") or [])
         name = add.group(1).strip(" .").title()
@@ -1496,6 +1499,9 @@ def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
     announce_html = (
         f'<p class="sub" role="status"><b>{html.escape(announcement, quote=False)}</b></p>'
         if announcement else "")
+    if brief.get("whatsapp_button"):
+        announce_html += ('<p><a class="wa-btn" href="https://wa.me/" '
+                          'target="_blank" rel="noopener">Order on WhatsApp</a></p>')
     notes = [str(n) for n in (brief.get("update_notes") or [])][-5:]
     notes_html = ""
     if notes:

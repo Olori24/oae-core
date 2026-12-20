@@ -612,7 +612,7 @@ def _probe_config(tenant_id: str, config: LLMConfig) -> tuple[bool, int | None]:
     try:
         result = provider.complete(
             [{"role": "user", "content": "Reply with OK."}],
-            max_tokens=16, timeout=min(brain_timeout(), 10.0),
+            max_tokens=256, timeout=min(brain_timeout(), 15.0),
         )
     except LLMUnavailable as exc:
         _record_usage(tenant_id, "config_probe", None, "unavailable", None, config)
@@ -642,12 +642,13 @@ def put_brain_config(data: BrainConfigWrite, principal: TenantPrincipal = Depend
                           api_key=data.api_key, source="byok")
     verified, probe_status = _probe_config(principal.tenant_id, candidate)
     if probe_status in (401, 403):
-        # Definitively bad key: save nothing, keep any previous config.
-        raise HTTPException(
-            status_code=422,
-            detail=(f"The provider rejected this API key (HTTP {probe_status}). "
-                    "Check the key and provider, then try again. Nothing was saved."),
-        )
+        raise HTTPException(status_code=422, detail=(
+            f"The provider rejected this API key (HTTP {probe_status}). "
+            "Check the key and provider, then try again. Nothing was saved."))
+    if probe_status in (400, 404):
+        raise HTTPException(status_code=422, detail=(
+            f"The provider rejected the model or endpoint (HTTP {probe_status}). "
+            "The preset model may have changed — pick another provider/model. Nothing was saved."))
     encrypted = encrypt_credential(principal.tenant_id, data.api_key)
     now = _now()
     with db(principal.tenant_id) as conn:
