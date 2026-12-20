@@ -23,6 +23,7 @@ import hmac
 import html
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -46,6 +47,13 @@ from oae.api.durable_jobs import DurableJobRepository
 from oae.api.workspace_manager import WorkspaceManager
 from oae.api.workspace_paths import resolve_workspace_root
 from oae.core.engineering_planner import build_engineering_plan
+from oae.core.product_builder import (
+    DOMAIN_REGISTRY,
+    DomainSpec,
+    detect_domain,
+    domain_matched,
+    extract_explicit_name,
+)
 from oae.core.vertical_slice_mission import VerticalSliceMission
 
 router = APIRouter(tags=["prompt-missions"])
@@ -257,9 +265,15 @@ def _emit(
 
 
 def _derive_name(prompt: str, brief: dict[str, Any]) -> str:
+    explicit_name = extract_explicit_name(prompt)
+    if explicit_name:
+        return explicit_name[:120]
     brief_name = str(brief.get("product_name") or "").strip()
     if brief_name and brief_name.lower() not in {"new product", "new oae product", "product"}:
         return brief_name[:120]
+    spec = detect_domain(prompt)
+    if spec.key != "booking":
+        return spec.default_name
     words = [
         word.strip(".,:;!?()[]{}\"'")
         for word in prompt.split()
@@ -290,7 +304,6 @@ def preview_path(mission_id: str) -> str:
 
 
 def hosted_slug(mission: dict[str, Any]) -> str:
-    import re
     base = re.sub(r"[^a-z0-9]+", "-", str(mission.get("name") or "app").lower()).strip("-")[:40] or "app"
     return f"{base}-{mission['id'][:8]}"
 
@@ -770,6 +783,67 @@ def _local_manifest(content_root: Path) -> list[dict[str, Any]]:
     return entries
 
 
+def _artifact_checks(mission: dict[str, Any], page: str) -> list[dict[str, Any]]:
+    """Checks on the rendered artifact itself, incl. domain coherence.
+
+    Verification must prove the app matches the prompt's domain: its own
+    catalogue/queue markers present, no other domain's catalogue, naira
+    pricing, per-app storage namespace with a schema guard, and the
+    user's raw prompt nowhere on the public page.
+    """
+    spec = _app_spec(mission)
+    markers = [spec.catalog_title, spec.queue_title]
+    markers.append(spec.items[0][0] if spec.items else "Book an installation")
+    banned = [
+        other.catalog_title
+        for other in DOMAIN_REGISTRY.values()
+        if other.key != spec.key
+    ]
+    prompt = str(mission.get("prompt") or "").strip()
+    raw_prompt_ok = len(prompt) < 30 or (
+        prompt not in page and html.escape(prompt) not in page
+    )
+    storage_key = _storage_key(mission, spec)
+    text_page = html.unescape(page)
+    domain_ok = all(marker in text_page for marker in markers) and not any(
+        f">{title}<" in text_page for title in banned
+    )
+    return [
+        {
+            "id": "preview_content_escaped",
+            "passed": bool(page)
+            and page.lower().count("<script") == 1
+            and "localStorage" in page,
+            "detail": "Working preview app: one fixed template script, "
+            "generated copy only, no raw prompt text.",
+        },
+        {
+            "id": "domain_template_match",
+            "passed": bool(page) and domain_ok,
+            "detail": f"Domain '{spec.key}' markers {markers} present; "
+            "no other domain catalogue rendered.",
+        },
+        {
+            "id": "currency_ngn",
+            "passed": "₦" in page,
+            "detail": "Prices rendered in naira (₦).",
+        },
+        {
+            "id": "storage_namespaced",
+            "passed": storage_key in page
+            and "Array.isArray" in page
+            and not any(legacy in page for legacy in _LEGACY_STORAGE_KEYS),
+            "detail": f"localStorage key '{storage_key}' is per-app with "
+            "a record schema guard.",
+        },
+        {
+            "id": "no_raw_prompt",
+            "passed": bool(page) and raw_prompt_ok,
+            "detail": "The user's raw prompt is not rendered on the public page.",
+        },
+    ]
+
+
 def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
     build = mission["evidence"].get("build") or {}
     generation = build.get("generation") or {}
@@ -805,18 +879,12 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
         },
         {
             "id": "preview_artifact_built",
-            "passed": bool(artifact) and str(artifact[1]) == "built",
+            "passed": bool(artifact) and str(artifact[1]) in {"built", "deployed"},
             "detail": "Interactive working preview artifact rendered from the brief."
             if artifact
             else "No preview artifact was built.",
         },
-        {
-            "id": "preview_content_escaped",
-            "passed": bool(artifact)
-            and str(artifact[2]).lower().count("<script") == 1
-            and "localStorage" in str(artifact[2]),
-            "detail": "Working preview app: one fixed template script, prompt text HTML-escaped.",
-        },
+        *_artifact_checks(mission, str(artifact[2]) if artifact else ""),
     ]
     if build.get("workspace_record") == "postgres":
         checks.append(
@@ -850,9 +918,10 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
                 (preview_html, hashlib.sha256(preview_html.encode()).hexdigest(),
                  mission["id"], mission["tenant_id"]),
             )
+        refreshed = {c["id"]: c for c in _artifact_checks(mission, preview_html)}
         for check in checks:
-            if check["id"] == "preview_content_escaped":
-                check["passed"] = preview_html.lower().count("<script") == 1 and "localStorage" in preview_html
+            if check["id"] in refreshed:
+                check["passed"] = refreshed[check["id"]]["passed"]
             if check["id"] == "preview_artifact_built":
                 check["passed"] = True
         verified = all(check["passed"] for check in checks)
@@ -896,24 +965,49 @@ def _hosted_live_html(preview_html: str) -> str:
 
 
 def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
+    """Deploy the verified artifact. Idempotent: a replay after a crash
+    or lease expiry that finds the artifact already deployed (with or
+    without its hosted row) completes the job instead of failing it."""
     if not mission["evidence"].get("verification", {}).get("verified"):
         raise ValueError("Preview deploy requires passing verification evidence.")
     path = preview_path(mission["id"])  # raises in production without a signing secret
-    with db(mission["tenant_id"]) as conn:
-        changed = conn.execute(
-            "UPDATE prompt_preview_artifacts SET status='deployed',deployed_at=? "
-            "WHERE mission_id=? AND tenant_id=? AND status='built'",
-            (_now(), mission["id"], mission["tenant_id"]),
-        ).rowcount
-    if changed != 1:
-        raise ValueError("Preview artifact is missing or already deployed.")
     slug = hosted_slug(mission)
     live = hosted_path(mission)
     with db(mission["tenant_id"]) as conn:
         row = conn.execute(
-            "SELECT html FROM prompt_preview_artifacts WHERE mission_id=?", (mission["id"],)
+            "SELECT html,status FROM prompt_preview_artifacts "
+            "WHERE mission_id=? AND tenant_id=?",
+            (mission["id"], mission["tenant_id"]),
         ).fetchone()
-        live_html = _hosted_live_html(str(row[0]))
+    if not row:
+        raise ValueError("Preview artifact is missing.")
+    already_deployed = str(row[1]) == "deployed"
+    if not already_deployed:
+        with db(mission["tenant_id"]) as conn:
+            changed = conn.execute(
+                "UPDATE prompt_preview_artifacts SET status='deployed',deployed_at=? "
+                "WHERE mission_id=? AND tenant_id=? AND status='built'",
+                (_now(), mission["id"], mission["tenant_id"]),
+            ).rowcount
+        if changed != 1:
+            # Lost a race with a concurrent deploy: success if it landed.
+            with db(mission["tenant_id"]) as conn:
+                status_row = conn.execute(
+                    "SELECT status FROM prompt_preview_artifacts "
+                    "WHERE mission_id=? AND tenant_id=?",
+                    (mission["id"], mission["tenant_id"]),
+                ).fetchone()
+            if not status_row or str(status_row[0]) != "deployed":
+                raise ValueError("Preview artifact is missing or not built.")
+            already_deployed = True
+    live_html = _hosted_live_html(str(row[0]))
+    with db(mission["tenant_id"]) as conn:
+        # A renamed mission gets a new slug; drop its stale hosted row so
+        # the mission_id uniqueness cannot reject the upsert below.
+        conn.execute(
+            "DELETE FROM hosted_apps WHERE mission_id=? AND tenant_id=? AND slug<>?",
+            (mission["id"], mission["tenant_id"], slug),
+        )
         conn.execute(
             "INSERT INTO hosted_apps(slug,mission_id,tenant_id,name,html,sha256,status,created_at,deployed_at) "
             "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET html=EXCLUDED.html,"
@@ -929,11 +1023,16 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
         "preview_path": path, "live_path": live, "slug": slug,
         "kind": "hosted_live_app", "production_deployment": True,
         "hosting": "oae-hosted-static", "persistent": True,
+        "already_deployed": already_deployed,
     }
     return {
-        "summary": f"Live app deployed at {live}.",
+        "summary": (
+            f"Live app already deployed at {live}."
+            if already_deployed else f"Live app deployed at {live}."
+        ),
         "preview_path": path, "live_path": live,
         "production_deployment": True,
+        "already_deployed": already_deployed,
     }
 
 
@@ -942,39 +1041,46 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+def _app_spec(mission: dict[str, Any]) -> DomainSpec:
+    """Domain for the hosted template, detected from the prompt only.
+
+    Brief/workflow text never decides the domain (that is how a restaurant
+    app ended up quoting solar). The stored brief domain is only a
+    fallback when the prompt itself carries no domain signal.
+    """
+    prompt = str(mission.get("prompt") or "")
+    spec = detect_domain(prompt)
+    if spec.key == "booking" and not domain_matched(prompt, spec):
+        brief_domain = str((mission.get("brief") or {}).get("domain") or "")
+        if brief_domain in DOMAIN_REGISTRY:
+            return DOMAIN_REGISTRY[brief_domain]
+    return spec
+
+
 def _app_domain(mission: dict[str, Any]) -> str:
-    text = " ".join([
-        str(mission.get("prompt") or ""), str(mission.get("name") or ""),
-        str((mission.get("brief") or {}).get("product_name") or ""),
-        " ".join(str(w) for w in (mission.get("brief") or {}).get("core_workflows") or []),
-    ]).lower()
-    if any(k in text for k in ("bakery", "baker", "bread", "pastry", "cake shop")):
-        return "bakery"
-    if any(k in text for k in ("restaurant", "menu", "kitchen", "diner", "food order")):
-        return "restaurant"
-    if "solar" in text:
-        return "solar"
-    return "booking"
+    return _app_spec(mission).key
 
 
-_CATALOGS: dict[str, dict[str, Any]] = {
-    "restaurant": {
-        "title": "Menu", "queue": "Kitchen queue", "action": "Place order",
-        "items": [("Jollof rice & chicken", 4500), ("Grilled tilapia", 7000),
-                  ("Beef suya plate", 5500), ("Chapman", 2000)],
-        "note": "Orders go straight to the kitchen queue.",
-    },
-    "bakery": {
-        "title": "Today's bakes", "queue": "Pickup queue", "action": "Order for pickup",
-        "items": [("Agege bread loaf", 1500), ("Meat pie", 1200),
-                  ("Chocolate cake slice", 2500), ("Cinnamon roll", 1800)],
-        "note": "Order ahead, pick up fresh from the counter.",
-    },
-}
+def _storage_key(mission: dict[str, Any], spec: DomainSpec) -> str:
+    """Per-app localStorage namespace.
+
+    Hosted apps share one origin, so a shared key let one app's records
+    crash another app's render. Slug + mission id + domain isolates them.
+    """
+    if mission.get("id"):
+        slug = hosted_slug(mission)
+    else:
+        slug = re.sub(r"[^a-z0-9]+", "-", str(mission.get("name") or "app").lower()).strip("-")
+        slug = slug[:40] or "app"
+    return f"oae.app.{slug}.{spec.key}.v1"
 
 
-# Solar pricing in naira, consistent with the restaurant/bakery catalogs
-# above (Nigerian businesses, +234 contact placeholders). Single source for
+_LEGACY_STORAGE_KEYS = ("oae.app.orders.v1", "oae.app.bookings.v1")
+_REVENUE_LABELS = {"church": "Giving", "school": "Fees", "solar": "Pipeline",
+                   "real_estate": "Pipeline", "booking": "Pipeline"}
+
+# Solar pricing in naira, consistent with the domain catalogues above
+# (Nigerian businesses, +234 contact placeholders). Single source for
 # both the server-rendered initial quote and the in-page calculator script,
 # so the first paint / no-JS view never shows a broken-looking ₦0 quote
 # while the sliders already carry sensible defaults.
@@ -992,62 +1098,98 @@ _SOLAR_DEFAULT_QUOTE_NGN = (
 _SOLAR_DEFAULT_SAVING_NGN = _SOLAR_DEFAULT_PANELS * _SOLAR_SAVING_PER_PANEL_NGN
 
 
-def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
-    """Domain-specific working app: restaurant/bakery/solar/booking.
+def _price_ngn(price: int) -> str:
+    return f"₦{price:,}" if price else "Free"
 
-    The template must match the prompt's domain — a restaurant app shows a
-    menu, ordering and kitchen queue, never a solar quote. Solar quoting
-    appears only for solar prompts. Brief content is escaped; one fixed
-    script per domain, persisted in localStorage.
-    """
-    brief = mission["brief"] or {}
-    generation = build.get("generation") or {}
-    esc = html.escape
-    name = esc(str(brief.get("product_name") or mission["name"]))
-    workflows = brief.get("core_workflows") or []
-    workflow_items = "".join(f"<li>{esc(str(w))}</li>" for w in workflows[:6])
-    domain = _app_domain(mission)
-    if domain in _CATALOGS:
-        cat = _CATALOGS[domain]
-        items_html = "".join(
-            f'<div class="row"><div><b>{esc(n)}</b><br><span class="muted">₦{p:,}</span></div>'
-            f'<button class="ghost" data-add="{esc(n)}" data-price="{p}">Add</button></div>'
-            for n, p in cat["items"])
-        body = f"""
-<div class="grid">
-<section class="card"><h2>{cat['title']}</h2>{items_html}
-<p class="muted">{cat['note']}</p></section>
-<section class="card"><h2>Your order</h2><div id="cart"><p class="muted">Nothing yet — add from the {cat['title'].lower()}.</p></div>
-<div class="quote" id="total">₦0</div>
-<form id="orderForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
-<label>Phone</label><input id="custPhone" required placeholder="+234 ...">
-<button type="submit">{cat['action']}</button><p class="muted" id="msg" role="status"></p></form></section>
-<section class="card"><h2>{cat['queue']}</h2>
-<div class="stats"><div><b id="statOrders">0</b><span>Orders</span></div>
-<div><b id="statSales">₦0</b><span>Sales</span></div>
-<div><b id="statQueue">0</b><span>In queue</span></div></div>
-<div id="queue" style="margin-top:1rem"><p class="muted">No orders yet.</p></div></section>
-</div>"""
-        script = """
-const $=id=>document.getElementById(id);const KEY="oae.app.orders.v1";
-const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||[]}catch{return[]}};
-const save=o=>localStorage.setItem(KEY,JSON.stringify(o));let cart=[];
-const money=n=>"₦"+n.toLocaleString();
+
+# Shared JS prelude: namespaced key + schema guard. Records written by
+# another app (or an older build) are filtered out instead of crashing
+# the render on a missing field.
+_JS_PRELUDE = """
+const $=id=>document.getElementById(id);const KEY=__KEY__;
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money=n=>+n>0?"₦"+Number(n).toLocaleString():"Free";
+const load=()=>{try{const v=JSON.parse(localStorage.getItem(KEY));
+ return Array.isArray(v)?v.filter(valid):[]}catch{return[]}};
+const save=o=>{try{localStorage.setItem(KEY,JSON.stringify(o))}catch{}};
+"""
+
+_ORDER_SCRIPT = """
+const valid=r=>r&&typeof r==="object"&&typeof r.name==="string"&&r.name.trim()!==""
+ &&Array.isArray(r.items)&&r.items.every(x=>typeof x==="string")&&Number.isFinite(+r.total);
+__PRELUDE__
+let cart=[];
 function renderCart(){const t=cart.reduce((s,x)=>s+x.price,0);
- $("cart").innerHTML=cart.length?cart.map(x=>'<div class="row"><span>'+x.name+'</span><b>'+money(x.price)+'</b></div>').join(""):'<p class="muted">Nothing yet.</p>';
+ $("cart").innerHTML=cart.length?cart.map(x=>'<div class="row"><span>'+esc(x.name)+'</span><b>'+money(x.price)+'</b></div>').join(""):'<p class="muted">Nothing yet.</p>';
  $("total").textContent=money(t);return t;}
 document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{cart.push({name:b.dataset.add,price:+b.dataset.price});renderCart();});
-function render(){const o=load();$("statOrders").textContent=o.length;
- $("statSales").textContent=money(o.reduce((s,x)=>s+x.total,0));
+function render(){const o=load();$("statRecords").textContent=o.length;
+ $("statRevenue").textContent=money(o.reduce((s,x)=>s+(+x.total||0),0));
  $("statQueue").textContent=o.filter(x=>!x.done).length;
- $("queue").innerHTML=o.length?o.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.items.join(", ")+" · "+money(x.total)+(x.done?" · done ✓":" · in queue")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":"Complete")+"</button></div>").join(""):'<p class="muted">No orders yet.</p>';
- document.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const a=load();a[+b.dataset.done].done=true;save(a);render();});}
+ $("queue").innerHTML=o.length?o.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.items.join(", "))+" · "+money(x.total)+(x.done?" · done ✓":" · in queue")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done ✓":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">No orders yet.</p>';
+ document.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const a=load();if(a[+b.dataset.done]){a[+b.dataset.done].done=true;save(a);render();}});}
 $("orderForm").addEventListener("submit",e=>{e.preventDefault();if(!cart.length){$("msg").textContent="Add something first.";return;}
  const o=load();o.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),items:cart.map(x=>x.name),total:renderCart(),done:false});
  save(o);cart=[];renderCart();render();$("msg").textContent="Order placed ✓ It is in the queue.";e.target.reset();});
 renderCart();render();
 """
-    elif domain == "solar":
+
+_BOOKING_SCRIPT = """
+const valid=r=>r&&typeof r==="object"&&typeof r.name==="string"&&r.name.trim()!==""
+ &&typeof r.item==="string"&&Number.isFinite(+r.price)&&typeof r.date==="string";
+__PRELUDE__
+document.querySelectorAll("[data-select]").forEach(b=>b.onclick=()=>{
+ $("itemSelect").value=b.dataset.select;
+ $("msg").textContent="Selected "+b.dataset.select+" — add your details to confirm.";});
+function render(){const b=load();$("statRecords").textContent=b.length;
+ $("statRevenue").textContent=money(b.reduce((s,x)=>s+(+x.price||0),0));
+ $("statQueue").textContent=b.filter(x=>!x.done).length;
+ $("queue").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.item)+" · "+esc(x.date)+" · "+money(x.price)+(x.done?" · done ✓":" · pending")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done ✓":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">Nothing here yet.</p>';
+ document.querySelectorAll("[data-done]").forEach(btn=>btn.onclick=()=>{const a=load();if(a[+btn.dataset.done]){a[+btn.dataset.done].done=true;save(a);render();}});}
+$("bookingForm").addEventListener("submit",e=>{e.preventDefault();
+ const opt=$("itemSelect").selectedOptions[0];const b=load();
+ b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),
+  item:opt.value,price:+opt.dataset.price||0,date:$("custDate").value,done:false});
+ save(b);render();$("msg").textContent="Confirmed ✓ "+opt.value+" on "+$("custDate").value+". We will be in touch.";e.target.reset();});
+render();
+"""
+
+_SOLAR_SCRIPT = """
+const valid=r=>r&&typeof r==="object"&&typeof r.name==="string"&&r.name.trim()!==""
+ &&Number.isFinite(+r.price)&&typeof r.date==="string";
+__PRELUDE__
+function quote(){const size=+$("size").value,panels=+$("panels").value,batt=+$("battery").value;
+ $("sizeOut").textContent=size;$("panelsOut").textContent=panels;
+ const total=Math.round(panels*__PANEL_NGN__+size*__SIZE_NGN__+batt);$("quote").textContent=money(total);
+ $("savings").textContent="Estimated saving ≈ "+money(Math.round(panels*__SAVING_NGN__))+"/year";return total;}
+["size","panels","battery"].forEach(id=>$(id).addEventListener("input",quote));
+function render(){const b=load();$("statBookings").textContent=b.length;
+ $("statRevenue").textContent=money(b.reduce((s,x)=>s+(+x.price||0),0));
+ $("statReminders").textContent=b.filter(x=>!x.done).length;
+ $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.date)+" · "+money(x.price)+(x.done?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.done?"Done ✓":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
+ document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{const a=load();if(a[+btn.dataset.remind]){a[+btn.dataset.remind].done=true;save(a);render();}});}
+$("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load();
+ b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),item:"Solar installation",price:quote(),date:$("custDate").value,done:false});
+ save(b);render();$("msg").textContent="Booked ✓ We will remind you before "+$("custDate").value+".";e.target.reset();});
+quote();render();
+"""
+
+
+def _domain_body_and_script(
+    mission: dict[str, Any], spec: DomainSpec
+) -> tuple[str, str]:
+    esc = html.escape
+    esc_text = lambda value: html.escape(str(value), quote=False)  # noqa: E731
+    key = json.dumps(_storage_key(mission, spec))
+    prelude = _JS_PRELUDE.replace("__KEY__", key)
+    revenue_label = _REVENUE_LABELS.get(spec.key, "Revenue")
+    admin_card = f"""
+<section class="card"><h2>{esc_text(spec.queue_title)}</h2>
+<div class="stats"><div><b id="statRecords">0</b><span>{esc_text(spec.record_label)}</span></div>
+<div><b id="statRevenue">₦0</b><span>{revenue_label}</span></div>
+<div><b id="statQueue">0</b><span>Pending</span></div></div>
+<div id="queue" style="margin-top:1rem"><p class="muted">Nothing here yet.</p></div></section>"""
+    if spec.mode == "solar":
         body = f"""
 <div class="grid">
 <section class="card"><h2>Instant quote calculator</h2>
@@ -1070,56 +1212,97 @@ renderCart();render();
 <div><b id="statReminders">0</b><span>Reminders</span></div></div>
 <div id="customers" style="margin-top:1rem"><p class="muted">No bookings yet.</p></div></section>
 </div>"""
-        script = """
-const $=id=>document.getElementById(id);const KEY="oae.app.bookings.v1";
-const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||[]}catch{return[]}};
-const save=b=>localStorage.setItem(KEY,JSON.stringify(b));
-const money=n=>"₦"+n.toLocaleString();
-function quote(){const size=+$("size").value,panels=+$("panels").value,batt=+$("battery").value;
- $("sizeOut").textContent=size;$("panelsOut").textContent=panels;
- const total=Math.round(panels*__PANEL_NGN__+size*__SIZE_NGN__+batt);$("quote").textContent=money(total);
- $("savings").textContent="Estimated saving ≈ "+money(Math.round(panels*__SAVING_NGN__))+"/year";return total;}
-["size","panels","battery"].forEach(id=>$(id).addEventListener("input",quote));
-function render(){const b=load();$("statBookings").textContent=b.length;
- $("statRevenue").textContent=money(b.reduce((s,x)=>s+(x.quote||0),0));
- $("statReminders").textContent=b.filter(x=>!x.reminded).length;
- $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.date+" · "+money(x.quote||0)+(x.reminded?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.reminded?"Done":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
- document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{const a=load();a[+btn.dataset.remind].reminded=true;save(a);render();});}
-$("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load();
- b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),date:$("custDate").value,quote:quote(),reminded:false});
- save(b);render();$("msg").textContent="Booked ✓ We will remind you before "+$("custDate").value+".";e.target.reset();});
-quote();render();
-""".replace("__PANEL_NGN__", str(_SOLAR_PANEL_NGN)).replace(
-            "__SIZE_NGN__", str(_SOLAR_SIZE_NGN_PER_M2)
-        ).replace("__SAVING_NGN__", str(_SOLAR_SAVING_PER_PANEL_NGN))
-    else:
-        body = """
+        script = (
+            _SOLAR_SCRIPT.replace("__PRELUDE__", prelude)
+            .replace("__PANEL_NGN__", str(_SOLAR_PANEL_NGN))
+            .replace("__SIZE_NGN__", str(_SOLAR_SIZE_NGN_PER_M2))
+            .replace("__SAVING_NGN__", str(_SOLAR_SAVING_PER_PANEL_NGN))
+        )
+        return body, script
+    if spec.mode == "order":
+        items_html = "".join(
+            f'<div class="row"><div><b>{esc_text(name)}</b><br>'
+            f'<span class="muted">{esc_text(detail)} · {_price_ngn(price)}</span></div>'
+            f'<button class="ghost" data-add="{esc(name)}" data-price="{price}">Add</button></div>'
+            for name, price, detail in spec.items
+        )
+        body = f"""
 <div class="grid">
-<section class="card"><h2>Book a service</h2>
+<section class="card"><h2>{esc_text(spec.catalog_title)}</h2>{items_html}
+<p class="muted">{esc_text(spec.note)}</p></section>
+<section class="card"><h2>Your order</h2><div id="cart"><p class="muted">Nothing yet — add from the catalogue.</p></div>
+<div class="quote" id="total">₦0</div>
+<form id="orderForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
+<label>Phone</label><input id="custPhone" required placeholder="+234 ...">
+<button type="submit">{esc_text(spec.action)}</button><p class="muted" id="msg" role="status"></p></form></section>
+{admin_card}
+</div>"""
+        script = _ORDER_SCRIPT.replace("__PRELUDE__", prelude).replace(
+            "__DONE_LABEL__", json.dumps(spec.done_label)
+        )
+        return body, script
+    # Booking mode: catalogue with prices, a booking form, an admin desk.
+    items_html = "".join(
+        f'<div class="row"><div><b>{esc_text(name)}</b><br>'
+        f'<span class="muted">{esc_text(detail)} · {_price_ngn(price)}</span></div>'
+        f'<button class="ghost" data-select="{esc(name)}">Select</button></div>'
+        for name, price, detail in spec.items
+    )
+    options_html = "".join(
+        f'<option value="{esc(name)}" data-price="{price}">'
+        f"{esc_text(name)} — {_price_ngn(price)}</option>"
+        for name, price, detail in spec.items
+    )
+    body = f"""
+<div class="grid">
+<section class="card"><h2>{esc_text(spec.catalog_title)}</h2>{items_html}
+<p class="muted">{esc_text(spec.note)}</p></section>
+<section class="card"><h2>{esc_text(spec.action)}</h2>
 <form id="bookingForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
 <label>Phone</label><input id="custPhone" required placeholder="+234 ...">
-<label>Service needed</label><input id="service" required placeholder="What do you need?">
-<label>Preferred date</label><input id="custDate" type="date" required>
-<button type="submit">Book now</button><p class="muted" id="msg" role="status"></p></form></section>
-<section class="card"><h2>Admin dashboard</h2>
-<div class="stats"><div><b id="statBookings">0</b><span>Bookings</span></div>
-<div><b id="statUpcoming">0</b><span>Upcoming</span></div>
-<div><b id="statReminders">0</b><span>Reminders</span></div></div>
-<div id="customers" style="margin-top:1rem"><p class="muted">No bookings yet.</p></div></section>
+<label>{esc_text(spec.catalog_title)}</label><select id="itemSelect">{options_html}</select>
+<label>{esc_text(spec.date_label)}</label><input id="custDate" type="date" required>
+<button type="submit">{esc_text(spec.action)}</button><p class="muted" id="msg" role="status"></p></form></section>
+{admin_card}
 </div>"""
-        script = """
-const $=id=>document.getElementById(id);const KEY="oae.app.bookings.v1";
-const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||[]}catch{return[]}};
-const save=b=>localStorage.setItem(KEY,JSON.stringify(b));
-function render(){const b=load();$("statBookings").textContent=b.length;
- $("statUpcoming").textContent=b.length;$("statReminders").textContent=b.filter(x=>!x.reminded).length;
- $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+x.name.replace(/[<>&"]/g,"")+'</b><br><span class="muted">'+x.service.replace(/[<>&"]/g,"")+" · "+x.date+(x.reminded?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.reminded?"Done":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
- document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{const a=load();a[+btn.dataset.remind].reminded=true;save(a);render();});}
-$("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load();
- b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),service:$("service").value.trim(),date:$("custDate").value,reminded:false});
- save(b);render();$("msg").textContent="Booked ✓ See you on "+$("custDate").value+".";e.target.reset();});
-render();
-"""
+    script = _BOOKING_SCRIPT.replace("__PRELUDE__", prelude).replace(
+        "__DONE_LABEL__", json.dumps(spec.done_label)
+    )
+    return body, script
+
+
+def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
+    """Domain-specific working app from the domain registry.
+
+    The template must match the prompt's domain -- a clinic app shows
+    clinic services and appointments, never a generic booking form or
+    another domain's catalogue. The subtitle is generated copy from the
+    registry, never the user's raw prompt (which is private). One fixed
+    script, localStorage namespaced per app with a schema guard.
+    """
+    brief = mission.get("brief") or {}
+    generation = build.get("generation") or {}
+    esc = html.escape
+    spec = _app_spec(mission)
+    explicit_name = extract_explicit_name(str(mission.get("prompt") or ""))
+    mission_name = str(mission.get("name") or "").strip()
+    brief_name = str(brief.get("product_name") or "").strip()
+    generic = {"", "new product", "new oae product", "product"}
+    if explicit_name and mission_name.lower() in generic | {
+        spec.default_name.lower(), brief_name.lower()
+    }:
+        name = explicit_name
+    elif mission_name.lower() not in generic:
+        name = mission_name
+    elif brief_name.lower() not in generic:
+        name = brief_name
+    else:
+        name = spec.default_name
+    name = html.escape(name, quote=False)
+    workflow_items = "".join(
+        f"<li>{html.escape(w, quote=False)}</li>" for w in spec.workflows[:6]
+    )
+    body, script = _domain_body_and_script(mission, spec)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1152,14 +1335,15 @@ ul{{padding-left:1.1rem;line-height:1.7}} .row{{display:flex;justify-content:spa
 <main>
 <p class="kicker">GENERATED BY OAE · WORKING PREVIEW</p>
 <h1>{name}</h1>
-<p class="sub">{esc(str(brief.get('problem') or mission['prompt']))}</p>
+<p class="sub">{html.escape(spec.tagline, quote=False)}</p>
 {body}
-<section class="card"><h2>What OAE built from your prompt</h2><ul>{workflow_items}</ul>
+<section class="card"><h2>What OAE built for you</h2><ul>{workflow_items}</ul>
 <p class="muted">Build evidence: generated files {esc(str(build.get('file_count')))} ·
 readiness {esc(str(generation.get('readiness_score')))} · status {esc(str(generation.get('status')))} ·
 manifest <code>{esc(str(build.get('manifest_sha256')))}</code></p></section>
 </main>
 <script>{script}</script></body></html>"""
+
 
 
 # --------------------------------------------------------------------------
@@ -1178,7 +1362,12 @@ def create_prompt_mission(
     from oae.api.llm_brain import brain_brief
 
     brief, brain_mode = brain_brief(principal.tenant_id, data.prompt)
-    brief = {**brief, "brain_mode": brain_mode}
+    spec = detect_domain(data.prompt)
+    brief = {**brief, "brain_mode": brain_mode, "domain": spec.key,
+             "tagline": spec.tagline}
+    explicit_name = extract_explicit_name(data.prompt)
+    if explicit_name:
+        brief["product_name"] = explicit_name
     name = data.name or _derive_name(data.prompt, brief)
     plan = build_engineering_plan(
         objective=data.prompt, greenfield=True, security_required=True
