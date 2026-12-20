@@ -281,3 +281,59 @@
   .oae-advanced-toggle{min-height:44px}
 }
 @media(prefers-reduced-motion:reduce){.oae-tab{transition:none}}
+
+/* Premium loaders (premium_css_loaders skill) — OAE family, named:
+   Skeleton shimmer rows/cards/bubbles for content waits, Orbit dots
+   beside clear AI status text, Button loading state for short actions.
+   Deep Forest surfaces, one gold accent, paper text. Geometry matches
+   the real rows/cards/bubbles so nothing jumps when content lands.
+   No fake progress percent anywhere in this family. */
+.oae-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.oae-skeleton{display:grid;gap:10px;width:100%}
+.oae-skel-row{display:flex;align-items:center;gap:10px;min-height:48px;padding:8px 10px;border:1px solid rgba(154,232,190,.1);border-radius:10px;background:#0a1a10}
+.oae-skel-avatar{flex:0 0 30px;width:30px;height:30px;border-radius:50%;background:#14301e}
+.oae-skel-lines{display:grid;gap:7px;flex:1 1 auto;min-width:0}
+.oae-skel-line{display:block;height:10px;border-radius:999px;background:#14301e;position:relative;overflow:hidden}
+.oae-skel-line::after,.oae-skel-avatar::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 20%,rgba(232,196,118,.16) 50%,transparent 80%);transform:translateX(-100%);animation:oae-skel-shimmer 1.6s ease-in-out infinite}
+.oae-skel-avatar{position:relative;overflow:hidden}
+@keyframes oae-skel-shimmer{to{transform:translateX(100%)}}
+.oae-skel-cards{grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.oae-skel-card{padding:14px;border:1px solid rgba(154,232,190,.18);border-radius:14px;background:#0a1a10;min-height:118px}
+@media(max-width:700px){.oae-skel-cards{grid-template-columns:1fr}}
+.oae-skel-messages{max-width:900px;margin:auto;gap:14px}
+.oae-skel-bubble{max-width:82%;width:min(520px,82%);padding:14px 16px;border:1px solid rgba(154,232,190,.08);border-radius:18px 18px 18px 4px;background:#08150d}
+.oae-skel-bubble.is-user{justify-self:end;border-radius:18px 18px 4px 18px;background:#0c2416}
+@media(max-width:759px){.oae-skel-bubble{max-width:92%;width:min(520px,92%)}}
+/* Orbit dots: AI thinking only, always beside status words. */
+.oae-orbit-dots{position:relative;display:inline-block;width:22px;height:22px;flex:0 0 22px;vertical-align:-6px;margin-right:8px;animation:oae-orbit-spin 1.8s linear infinite}
+.oae-orbit-dots span{position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px;border-radius:50%;background:var(--oae-gold,#e8c476)}
+.oae-orbit-dots span:nth-child(1){transform:rotate(0deg) translateY(-8px)}
+.oae-orbit-dots span:nth-child(2){transform:rotate(120deg) translateY(-8px);opacity:.65}
+.oae-orbit-dots span:nth-child(3){transform:rotate(240deg) translateY(-8px);opacity:.35}
+@keyframes oae-orbit-spin{to{transform:rotate(360deg)}}
+.oae-thinking-body{display:flex;align-items:center;gap:2px;flex-wrap:wrap}
+.oae-thinking-body .oae-skel-lines{flex:1 1 100%;margin-top:8px}
+/* Button loading state: spinner ring + clear verb, width kept in JS. */
+.oae-btn-loading{cursor:wait}
+.oae-btn-loading::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;vertical-align:-2px;border-radius:50%;border:2px solid rgba(232,196,118,.3);border-top-color:var(--oae-gold,#e8c476);animation:oae-btn-spin .8s linear infinite}
+@keyframes oae-btn-spin{to{transform:rotate(360deg)}}
+/* Honest failure: words + retry, never a forever spinner. */
+.oae-load-failed{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 14px;border:1px solid rgba(255,150,130,.45);border-radius:12px;background:rgba(255,120,90,.06);color:#ffd9cf;font-size:12px;line-height:1.55}
+.oae-load-failed strong{flex:1 1 200px;font-weight:600}
+.oae-load-retry{min-height:44px}
+/* Reduced motion: shimmer, orbit and ring all stop; static skeleton
+   and status words remain. No exceptions for brand moments. */
+@media(prefers-reduced-motion:reduce){
+  .oae-skel-line::after,.oae-skel-avatar::after{animation:none;transform:none;background:none}
+  .oae-orbit-dots{animation:none}
+  .oae-btn-loading::before{animation:none}
+}
+/* Forced colors: system colours + visible borders, status words carry it. */
+@media(forced-colors:active){
+  .oae-skel-row,.oae-skel-card,.oae-skel-bubble{border:1px solid CanvasText;background:Canvas}
+  .oae-skel-line,.oae-skel-avatar{background:CanvasText;forced-color-adjust:none}
+  .oae-skel-line::after,.oae-skel-avatar::after{display:none}
+  .oae-orbit-dots span{background:CanvasText}
+  .oae-btn-loading::before{border-color:CanvasText;border-top-color:Highlight}
+  .oae-load-failed{border:1px solid CanvasText;background:Canvas;color:CanvasText}
+}

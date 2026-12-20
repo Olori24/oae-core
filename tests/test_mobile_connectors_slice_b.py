@@ -249,4 +249,6 @@ def test_build_failure_surfaces_outside_closed_sheet():
     for marker in ("FAILED_STATUSES", "notifyIfFailed", "Preview ⚠",
                    "...FAILED_STATUSES].includes(mission.status)"):
         assert marker in PROMPT_JS, marker
-    assert 'message(`Could not create mission: ${e.message}`); setOpen(true);' in PROMPT_JS
+    # Premium loaders: honest failed words + retry, sheet still opens.
+    assert 'message(`Failed to create mission: ${e.message}`);' in PROMPT_JS
+    assert '"Retry creating mission"' in PROMPT_JS
