@@ -337,3 +337,42 @@
   .oae-btn-loading::before{border-color:CanvasText;border-top-color:Highlight}
   .oae-load-failed{border:1px solid CanvasText;background:Canvas;color:CanvasText}
 }
+
+/* Muse-style clean composer (CEO phone screenshot 20 Dec): Advanced +
+   Mode live behind More tab / + menu, never above the typing area.
+   One rounded pill: + left inside, mic + circular send right,
+   one-line placeholder, no helper clutter. Tab bar unchanged. */
+#oae-command-center:not(.show-advanced) .oae-toolbar,
+#oae-command-center:not(.show-advanced) .oae-advanced-toggle,
+#oae-command-center:not(.show-advanced) .oae-advanced-note,
+#oae-command-center:not(.show-advanced) .oae-repository-add-form{display:none!important}
+.oae-advanced-note{max-width:1000px;margin:0 auto 9px;color:var(--oae-faint,#93b39e);font-size:11px;line-height:1.5}
+.oae-composer{position:relative;align-items:center;gap:2px;border-radius:28px;padding:5px 6px;background:#0a1d12;border-color:rgba(154,232,190,.22)}
+.oae-composer:focus-within{border-color:rgba(232,196,118,.55);box-shadow:0 12px 45px rgba(0,0,0,.22),0 0 0 1px rgba(232,196,118,.25)}
+.oae-composer textarea{min-height:44px;max-height:140px;padding:11px 6px;font-size:16px;line-height:1.35;align-self:center}
+.oae-composer textarea::placeholder{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.oae-composer .oae-icon-button{width:44px;height:44px;flex:0 0 44px;border:0;border-radius:50%;background:transparent;display:grid;place-items:center;color:#c4d8ca}
+.oae-composer .oae-icon-button:hover{background:rgba(154,232,190,.1);color:#f4faf6}
+.oae-composer .oae-icon-button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.oae-composer .oae-mic-recording,.oae-composer .oae-icon-button.recording{color:var(--oae-gold,#e8c476)}
+.oae-send{width:44px;height:44px;min-width:44px;flex:0 0 44px;border-radius:50%;padding:0;display:grid;place-items:center}
+.oae-send svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.oae-plus-menu{position:absolute;left:6px;bottom:calc(100% + 10px);z-index:30;display:grid;min-width:210px;padding:6px;border:1px solid rgba(232,196,118,.28);border-radius:16px;background:#0a1d12;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+.oae-plus-menu[hidden]{display:none}
+.oae-plus-menu button{min-height:48px;border:0;border-radius:11px;background:transparent;color:#e6f3eb;font:600 14px system-ui,sans-serif;text-align:left;padding:0 14px;cursor:pointer}
+.oae-plus-menu button:hover,.oae-plus-menu button:focus-visible{background:rgba(154,232,190,.1)}
+.oae-composer-foot{justify-content:center;margin-top:4px;font-size:10px;text-align:center}
+.oae-composer-foot:has(#oae-attachment-status:empty){display:none}
+.oae-pending-attachments{margin-bottom:6px}
+.oae-pending-attachments:empty{display:none}
+@media(max-width:760px){.oae-composer{gap:0;padding:4px}.oae-composer textarea{padding:11px 4px}}
+@media(prefers-reduced-motion:reduce){.oae-plus-menu{transition:none}}
+@media(forced-colors:active){.oae-composer,.oae-plus-menu{border:1px solid CanvasText}.oae-send{border:1px solid CanvasText}}
+.oae-send.oae-btn-loading svg{display:none}
+.oae-send.oae-btn-loading::before{margin:0;width:16px;height:16px;border-color:rgba(36,26,5,.3);border-top-color:#241a05}
+.oae-composer textarea{box-sizing:border-box;height:44px;font-family:inherit;padding:10px 6px}
+.oae-plus-menu{position:fixed;left:max(14px,calc(50vw - 494px));bottom:104px}
+@media(max-width:760px){
+  .oae-composer-wrap{overflow-x:hidden}
+  .oae-plus-menu{left:12px;bottom:calc(150px + env(safe-area-inset-bottom))}
+}
