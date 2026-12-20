@@ -180,6 +180,30 @@
 
 
   function toolStatus(msg) { const el = $("oae-tools-status"); if (el) el.textContent = msg; }
+  // A 200 from the call endpoint is not proof the tool worked: MCP errors
+  // ride in result.isError, web search can return zero results, a public
+  // GitHub whoami has no account, and HTTP tools carry their own status.
+  function tryItMessage(name, tool, out) {
+    if (out?.status === "awaiting_approval") return `${name} ${tool}: waiting for approval — nothing ran yet.`;
+    const r = out?.result;
+    if (r && typeof r === "object") {
+      if (r.isError) {
+        const detail = (r.content || []).find(part => part?.text)?.text || "tool reported an error";
+        return `${name} ${tool} ✕ ${String(detail).slice(0, 220)}`;
+      }
+      if (Array.isArray(r.results) && !r.results.length)
+        return `${name} ${tool}: search ran but returned no results — not a verified connection yet.`;
+      if ("account" in r && !r.account)
+        return `${name} ${tool}: public connection, no account signed in. ${r.detail || "Connect with sign-in or a token for account access."}`;
+      if (typeof r.status === "number" && r.status >= 400)
+        return `${name} ${tool} ✕ HTTP ${r.status} ${JSON.stringify(r.body ?? "").slice(0, 160)}`;
+      if (typeof r.text === "string" && !r.text.trim())
+        return `${name} ${tool}: page fetched but empty — nothing to show.`;
+    }
+    if (r === null || r === undefined || r === "" || (Array.isArray(r) && !r.length))
+      return `${name} ${tool}: call returned nothing — not verified yet.`;
+    return `${name} ${tool} ✓ ${JSON.stringify(r).slice(0, 220)}`;
+  }
   const TRY_CALLS = {
     github: ["whoami", {}], vercel: ["whoami", {}], web: ["search_web", {query: "Nigeria schools"}],
     http_api: ["request", {method: "GET", path: "/"}], mcp_http: null,
@@ -192,15 +216,15 @@
       el.innerHTML = "";
       r.connections.forEach(c => {
         const row = document.createElement("div");
-        row.textContent = `${c.status === "connected" ? "●" : "○"} ${c.name} (${c.kind})${c.account_label ? " · " + c.account_label : ""} · ${c.status} · ${(c.tools||[]).length} tools `;
-        const mk = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label; b.onclick = async () => { b.disabled = true; toolStatus(`${label} ${c.name}…`); try { await fn(); } catch (err) { toolStatus(`${c.name}: ${err.message}`); } b.disabled = false; }; row.appendChild(b); };
+        row.textContent = `${c.status === "connected" ? "●" : "○"} ${c.name} (${c.kind})${c.account_label ? " · " + c.account_label : ""} · ${c.status} · ${(c.tools||[]).length} tools${c.last_error ? " · last error: " + c.last_error : ""} `;
+        const mk = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label; b.onclick = async () => { b.disabled = true; toolStatus(`${label} ${c.name}…`); try { await fn(); } catch (err) { toolStatus(`${c.name} ${label} ✕ ${err.message}`); loadConnectedTools(); loadToolCatalog(); } b.disabled = false; }; row.appendChild(b); };
         if (c.status === "disconnected") {
-          mk("Reconnect", async () => { const token = $("oae-tool-token")?.value || ""; await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(token ? {credential: token} : {})}); if (token) $("oae-tool-token").value = ""; toolStatus(`${c.name} reconnected ✓`); loadConnectedTools(); });
+          mk("Reconnect", async () => { const token = $("oae-tool-token")?.value || ""; await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(token ? {credential: token} : {})}); if (token) $("oae-tool-token").value = ""; toolStatus(`${c.name} reconnected ✓`); loadConnectedTools(); loadToolCatalog(); });
         } else {
           mk("Test", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test ✓ ${t.status} · ${(t.tools||[]).length} tools`); loadConnectedTools(); });
           const trial = TRY_CALLS[c.kind] || ((c.tools||[]).find(t => t.read_only) ? [c.tools.find(t => t.read_only).name, {}] : null);
-          if (trial) mk("Try it", async () => { const out = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/tools/${encodeURIComponent(trial[0])}/call`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({arguments: trial[1]})}); toolStatus(`${c.name} ${trial[0]} ✓ ${JSON.stringify(out.result).slice(0, 220)}`); });
-          mk("Disconnect", async () => { await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/disconnect`, {method: "POST"}); toolStatus(`${c.name} disconnected.`); loadConnectedTools(); });
+          if (trial) mk("Try it", async () => { const out = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/tools/${encodeURIComponent(trial[0])}/call`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({arguments: trial[1]})}); toolStatus(tryItMessage(c.name, trial[0], out)); });
+          mk("Disconnect", async () => { await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/disconnect`, {method: "POST"}); toolStatus(`${c.name} disconnected.`); loadConnectedTools(); loadToolCatalog(); });
         }
         el.appendChild(row);
       });
@@ -210,8 +234,13 @@
   async function loadToolCatalog() {
     const el = $("oae-tool-catalog"); if (!el) return;
     try {
-      const r = await api("/v1/tool-connections/catalog");
+      const [r, existing] = await Promise.all([
+        api("/v1/tool-connections/catalog"),
+        api("/v1/tool-connections").catch(() => ({connections: []})),
+      ]);
       const catalog = r.catalog || [];
+      const existingByKind = {};
+      (existing.connections || []).forEach(c => { if (!existingByKind[c.kind]) existingByKind[c.kind] = c; });
       if (!catalog.length) { el.textContent = "Connector catalog unavailable."; return; }
       el.innerHTML = "";
       catalog.forEach(c => {
@@ -246,17 +275,35 @@
         const pick = document.createElement("button");
         pick.type = "button"; pick.className = "oae-continuity-button";
         const instant = ["github", "web"].includes(c.kind);
-        pick.textContent = oauth?.available ? "Use token instead" : (instant ? "Connect now" : "Connect");
+        const already = existingByKind[c.kind];
+        if (already && already.status === "connected") {
+          const line = document.createElement("small");
+          line.textContent = `● Connected${already.account_label ? " as " + already.account_label : ""} — Test / Try it below.`;
+          card.appendChild(line);
+        }
+        pick.textContent = oauth?.available ? "Use token instead"
+          : (instant && already?.status === "connected" ? "Connected ✓"
+             : instant && already ? "Reconnect" : (instant ? "Connect now" : "Connect"));
+        if (instant && !oauth?.available && already?.status === "connected") pick.disabled = true;
         pick.onclick = async () => {
           if (instant && !oauth?.available) {
             pick.disabled = true; toolStatus(`Connecting ${c.name}…`);
             try {
-              const created = await api("/v1/tool-connections", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({kind: c.kind, name: c.name})});
-              const t = await api(`/v1/tool-connections/${created.id}/test`, {method: "POST"});
+              // Reuse the existing row (reconnect if disconnected) instead
+              // of minting a duplicate on every tap.
+              let conn = already;
+              if (conn && conn.status === "disconnected") {
+                conn = await api(`/v1/tool-connections/${encodeURIComponent(conn.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: "{}"});
+              } else if (!conn) {
+                conn = await api("/v1/tool-connections", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({kind: c.kind, name: c.name})});
+              }
+              const t = await api(`/v1/tool-connections/${encodeURIComponent(conn.id)}/test`, {method: "POST"});
               toolStatus(`${c.name} connected ✓ ${(t.tools||[]).length} tools ready — tap Try it below.`);
-              loadConnectedTools();
-            } catch (err) { toolStatus(`${c.name}: ${err.message}`); }
-            pick.disabled = false; return;
+            } catch (err) { toolStatus(`${c.name} ✕ ${err.message}`); }
+            // Refresh both lists either way: a failed test must not leave
+            // a stale "connected" row/card behind.
+            loadConnectedTools(); loadToolCatalog();
+            return;
           }
           const kind = $("oae-tool-kind");
           if (kind) { kind.value = c.kind; kind.dispatchEvent(new Event("change")); }
@@ -270,6 +317,25 @@
         el.appendChild(card);
       });
     } catch (err) { el.textContent = `Connector catalog unavailable: ${err.message}`; }
+  }
+
+  // OAuth callback lands back on /?connected=<kind>; without this the
+  // success was invisible (tools live behind Advanced) and the param
+  // lingered in the URL. Open Advanced, say what connected, clean up.
+  function handleOAuthReturn() {
+    let params;
+    try { params = new URLSearchParams(location.search); } catch { return; }
+    const connected = params.get("connected");
+    if (!connected) return;
+    const label = {github: "GitHub", vercel: "Vercel"}[connected] || connected;
+    const shell = $("oae-command-center");
+    if (shell && !shell.classList.contains("show-advanced")) $("oae-advanced-toggle")?.click();
+    toolStatus(`${label} connected ✓ — tap Test or Try it below to verify it responds.`);
+    toast(`${label} connected ✓`);
+    loadConnectedTools(); loadToolCatalog();
+    params.delete("connected");
+    const query = params.toString();
+    try { history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash); } catch {}
   }
 
   function bind() {
@@ -303,6 +369,7 @@
     loadConnectedClients();
     loadConnectedTools();
     loadToolCatalog();
+    handleOAuthReturn();
     $("oae-brain-form").addEventListener("submit", async e => {
       e.preventDefault();
       const apiKey = $("oae-brain-key").value.trim();
@@ -328,10 +395,13 @@
         if ($("oae-tool-token").value) body.credential = $("oae-tool-token").value;
         const created = await api("/v1/tool-connections", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body) });
         $("oae-tool-token").value = "";
-        el.textContent = `Connected ${created.name}. Testing…`;
-        try { await api(`/v1/tool-connections/${created.id}/test`, { method: "POST" }); } catch (err) { el.textContent = `Connected, but test failed: ${err.message}`; return; }
-        loadConnectedTools();
-      } catch (err) { el.textContent = err.message; }
+        toolStatus(`Connected ${created.name}. Testing…`);
+        try {
+          const t = await api(`/v1/tool-connections/${created.id}/test`, { method: "POST" });
+          toolStatus(`${created.name} connected ✓ ${(t.tools||[]).length} tools ready — tap Try it below.`);
+        } catch (err) { toolStatus(`${created.name}: connected, but test ✕ ${err.message}`); }
+        loadConnectedTools(); loadToolCatalog();
+      } catch (err) { toolStatus(`Connect ✕ ${err.message}`); loadConnectedTools(); }
     });
     $("oae-repository-add-toggle").onclick = () => {
       const form = $("oae-repository-add-form");
@@ -617,6 +687,14 @@
     if (c.repository_id) $("oae-repository").value=c.repository_id;
   }
 
+  function scrollChatToEnd() {
+    // .oae-chat-stage scrolls; #oae-messages is just content inside it.
+    // Scrolling the messages div was a no-op, so new replies landed
+    // off-screen on mobile.
+    const stage = document.querySelector(".oae-chat-stage");
+    if (stage) requestAnimationFrame(() => { stage.scrollTop = stage.scrollHeight; });
+  }
+
   function render() {
     if (!state.conversation) return;
     const messages=state.conversation.messages || [];
@@ -626,7 +704,7 @@
       const card=meta ? `<div class="oae-objective-card"><span>${esc(String(meta.intent || "engineering_task").toUpperCase())}</span><strong>${esc(String(meta.mode || m.mode || "ask").toUpperCase())}</strong></div>` : "";
       return `<article class="oae-message ${m.role==="user"?"user":"assistant"}"><div class="oae-message-role">${m.role==="user"?"YOU":"OAE"}</div><div class="oae-message-body">${esc(m.content).replace(/\n/g,"<br>")}${card}</div></article>`;
     }).join("");
-    $("oae-messages").scrollTop=$("oae-messages").scrollHeight;
+    scrollChatToEnd();
     renderContext();
   }
 
@@ -763,7 +841,11 @@
     r.onstart=()=>{ state.recognition=r; $("oae-mic").classList.add("recording"); $("oae-attachment-status").textContent="Listening…"; };
     r.onresult=e=>{ $("oae-input").value=[...e.results].map(x=>x[0].transcript).join(""); };
     r.onend=()=>{ state.recognition=null; $("oae-mic").classList.remove("recording"); $("oae-attachment-status").textContent="Voice captured"; };
-    r.onerror=()=>{ state.recognition=null; $("oae-mic").classList.remove("recording"); };
+    r.onerror=e=>{ state.recognition=null; $("oae-mic").classList.remove("recording");
+      const msg = e?.error === "not-allowed" || e?.error === "service-not-allowed"
+        ? "Microphone permission denied — allow mic access for this site, then tap ● again."
+        : `Voice input failed (${e?.error || "unknown"}). You can type instead.`;
+      $("oae-attachment-status").textContent = msg; toast(msg); };
     r.start();
   }
 
@@ -864,7 +946,7 @@
   function appendLive(text, meta={}) {
     const el=document.createElement("article"); el.className="oae-message assistant";
     el.innerHTML=`<div class="oae-message-role">OAE</div><div class="oae-message-body">${esc(text)}${meta.job_id ? `<div class="oae-run-card"><span>MISSION QUEUED</span><code>${esc(meta.job_id)}</code></div>` : ""}${meta.authorization_id ? `<div class="oae-run-card"><span>APPROVAL</span><code>${esc(meta.authorization_id)}</code><small>${esc(meta.status||"pending")}</small>${meta.action||""}</div>` : ""}${meta.run_id ? `<div class="oae-run-card"><span>ENGINEERING RUN</span><code>${esc(meta.run_id)}</code><small>${esc(meta.status||"running")}</small></div>` : ""}${meta.html||""}</div>`;
-    $("oae-messages").appendChild(el); $("oae-messages").scrollTop=$("oae-messages").scrollHeight;
+    $("oae-messages").appendChild(el); scrollChatToEnd();
   }
 
   function toast(message) {

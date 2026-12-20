@@ -6,7 +6,7 @@
   // conversation screen stays free and calm.
   const KEY = "oae.api_key";
   const MISSION_KEY = "oae.active_prompt_mission";
-  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false };
+  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "" };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const key = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
@@ -143,6 +143,32 @@
 
   function message(text) { const el = $("oae-pm-message"); if (el) el.textContent = text || ""; }
 
+  const FAILED_STATUSES = ["failed", "verification_failed", "rejected", "blocked"];
+  // A build that fails while the sheet is closed used to fail silently:
+  // the message lived inside the hidden panel and the toggle dot only
+  // lit for awaiting-approval/preview-ready. Surface it on the toggle
+  // and via the app toast, once per mission+status.
+  function notifyIfFailed(mission) {
+    if (!mission || !FAILED_STATUSES.includes(mission.status)) return;
+    const key = `${mission.id}:${mission.status}`;
+    if (state.notifiedKey === key) return;
+    state.notifiedKey = key;
+    const label = mission.status.replace(/_/g, " ");
+    const toggle = $("oae-pm-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-label", `Preview — build ${label}. Open to see what happened and retry.`);
+      toggle.firstChild.textContent = `Preview ⚠ ${label} `;
+    }
+    if (!state.open) {
+      const t = $("toast");
+      if (t) {
+        t.hidden = false;
+        t.textContent = `Build ${label} — tap Preview ⚠ to see what happened and retry.`;
+        setTimeout(() => { t.hidden = true; }, 6000);
+      }
+    }
+  }
+
   async function createMission(rawPrompt) {
     const prompt = String(rawPrompt || "").trim();
     if (prompt.length < 10) { message("Describe the product in at least 10 characters in the chat."); setOpen(true); return; }
@@ -160,7 +186,7 @@
       render();
       setOpen(true);
       poll();
-    } catch (e) { message(`Could not create mission: ${e.message}`); }
+    } catch (e) { message(`Could not create mission: ${e.message}`); setOpen(true); }
     finally { setBusy(false); }
   }
 
@@ -174,7 +200,7 @@
       });
       render();
       poll();
-    } catch (e) { message(`${action === "approve" ? "Approval" : "Rejection"} failed: ${e.message}`); }
+    } catch (e) { message(`${action === "approve" ? "Approval" : "Rejection"} failed: ${e.message}`); if (!state.open) setOpen(true); }
     finally { setBusy(false); render(); }
   }
 
@@ -185,7 +211,7 @@
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/retry`, { method: "POST" });
       render();
       poll();
-    } catch (e) { message(`Retry failed: ${e.message}`); }
+    } catch (e) { message(`Retry failed: ${e.message}`); if (!state.open) setOpen(true); }
     finally { setBusy(false); render(); }
   }
 
@@ -227,7 +253,15 @@
     $("oae-pm-empty").hidden = true;
     $("oae-pm-body").hidden = false;
     const dot = $("oae-pm-toggle-dot");
-    if (dot) dot.hidden = !["awaiting_approval", "preview_ready"].includes(mission.status) && !(mission.watchdog || {}).stale;
+    if (dot) dot.hidden = !["awaiting_approval", "preview_ready", ...FAILED_STATUSES].includes(mission.status) && !(mission.watchdog || {}).stale;
+    notifyIfFailed(mission);
+    if (!FAILED_STATUSES.includes(mission.status)) {
+      const toggle = $("oae-pm-toggle");
+      if (toggle && toggle.firstChild?.textContent !== "Preview ") {
+        toggle.firstChild.textContent = "Preview ";
+        toggle.removeAttribute("aria-label");
+      }
+    }
     const badge = $("oae-pm-status");
     badge.hidden = false;
     badge.textContent = mission.status.replace(/_/g, " ").toUpperCase();

@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import ipaddress
 import json
 import os
@@ -506,7 +507,17 @@ def _mcp_rpc(connection: dict, credential: str | None, method: str, params: dict
         raise HTTPException(502, "MCP server returned an unreadable response.")
     if message.get("error"):
         raise HTTPException(502, f"MCP tool error: {str(message['error'])[:300]}")
-    return message.get("result") or {}
+    result = message.get("result") or {}
+    if isinstance(result, dict) and result.get("isError"):
+        # MCP tool-level failure rides inside a 200 result; surfacing it as
+        # success made "Try it" claim ✓ for a failed call.
+        detail = ""
+        for part in result.get("content") or []:
+            if isinstance(part, dict) and part.get("text"):
+                detail = str(part["text"])[:300]
+                break
+        raise HTTPException(502, f"MCP tool reported an error{': ' + detail if detail else '.'}")
+    return result
 
 
 def _mcp_session(connection: dict, credential: str | None) -> dict:
@@ -705,6 +716,8 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
         if tool_name in ("fetch_url", "fetch"):
             response = _http_request("GET", str(arguments.get("url") or ""),
                                      headers={"User-Agent": "oae-core"})
+            if response.status_code >= 400:
+                raise HTTPException(502, f"Web fetch returned HTTP {response.status_code}.")
             text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", response.text, flags=re.S | re.I)
             text = re.sub(r"<[^>]+>", " ", text)
             return {"status": response.status_code,
@@ -713,6 +726,8 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
             query = quote(str(arguments.get("query") or "")[:300])
             response = _http_request("GET", f"https://html.duckduckgo.com/html/?q={query}",
                                      headers={"User-Agent": "oae-core"})
+            if response.status_code >= 400:
+                raise HTTPException(502, f"Web search returned HTTP {response.status_code}.")
             results = [
                 {"title": re.sub(r"<[^>]+>", "", title).strip(), "url": url}
                 for url, title in re.findall(r'class="result__a" href="([^"]+)"[^>]*>(.*?)</a>', response.text)[:10]
@@ -771,6 +786,33 @@ def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depen
     account_info: dict[str, Any] = {}
     if body.kind in ("github", "vercel"):
         account_info = validate_builtin(body.kind, body.credential)
+    # Re-tapping "Connect now" (or resubmitting the form) used to mint a
+    # duplicate row every time. Same kind+name+base_url is the same
+    # connection: refresh it (reconnecting if disconnected, replacing the
+    # credential only when a new one was supplied) instead of duplicating.
+    with db(principal.tenant_id) as conn:
+        existing = conn.execute(
+            f"SELECT {_COLS} FROM tool_connections WHERE tenant_id=? AND kind=? AND name=? "
+            "AND COALESCE(base_url,'')=COALESCE(?,'') ORDER BY created_at DESC",
+            (principal.tenant_id, body.kind, body.name, base_url),
+        ).fetchone()
+    if existing:
+        existing_id = str(existing[0])
+        encrypted_new = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
+        with db(principal.tenant_id) as conn:
+            conn.execute(
+                "UPDATE tool_connections SET status=?,credential_encrypted=COALESCE(?,credential_encrypted),"
+                "auth_method=?,"
+                "account_label=COALESCE(?,account_label),last_error=NULL,updated_at=? "
+                "WHERE tenant_id=? AND id=?",
+                ("connected" if body.kind != "mcp_http" else str(existing[6]) if str(existing[6]) != "disconnected" else "untested",
+                 encrypted_new, "token" if encrypted_new else str(existing[11] or "token"),
+                 account_info.get("account_label"),
+                 _now(), principal.tenant_id, existing_id),
+            )
+        _audit(principal.tenant_id, existing_id, "connection_reconnected", principal.principal_id,
+               {"kind": body.kind, "name": body.name, "deduplicated": True})
+        return _public(_get_connection(principal.tenant_id, existing_id))
     connection_id = str(uuid4())
     encrypted = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
     tools = [dict(tool) for tool in BUILTIN_TOOLS[body.kind]]
@@ -928,11 +970,53 @@ def approve_call(approval_id: str, body: ApprovalDecision,
     if self_approved and principal.role != "owner":
         raise HTTPException(403, "Self-approval is not allowed; another approver must decide.")
     connection = _get_connection(principal.tenant_id, str(row[1]))
-    result = _run_call(principal, connection, str(row[2]), _json(row[3], {}))
+    if connection["status"] == "disconnected":
+        raise HTTPException(409, "This connector is disconnected. Reconnect it before approving tool calls.")
+    # Atomically claim the approval before executing: two approvers racing
+    # (or a double-tap) must not execute the write twice, and a disconnect
+    # that landed first (cancelling pending approvals) must win. The
+    # EXISTS guard also refuses the claim if the connection was
+    # disconnected after the check above.
+    with db(principal.tenant_id) as conn:
+        claimed = conn.execute(
+            "UPDATE tool_call_approvals SET status='executing',decided_by=?,self_approved=? "
+            "WHERE tenant_id=? AND id=? AND status='pending' AND EXISTS ("
+            "SELECT 1 FROM tool_connections WHERE tool_connections.tenant_id=tool_call_approvals.tenant_id "
+            "AND tool_connections.id=tool_call_approvals.connection_id "
+            "AND tool_connections.status!='disconnected')",
+            (principal.principal_id, 1 if self_approved else 0,
+             principal.tenant_id, approval_id),
+        ).rowcount
+    if claimed != 1:
+        raise HTTPException(409, "Approval is no longer pending, or its connector was disconnected.")
+    # Re-read after claiming: a disconnect between the first check and the
+    # claim clears the credential, and executing on the stale snapshot
+    # would run a write the user just revoked.
+    connection = _get_connection(principal.tenant_id, str(row[1]))
+    if connection["status"] == "disconnected":
+        with db(principal.tenant_id) as conn:
+            conn.execute(
+                "UPDATE tool_call_approvals SET status='cancelled',decided_at=? "
+                "WHERE tenant_id=? AND id=? AND status='executing'",
+                (_now(), principal.tenant_id, approval_id),
+            )
+        raise HTTPException(409, "This connector was disconnected before the approved call ran.")
+    try:
+        result = _run_call(principal, connection, str(row[2]), _json(row[3], {}))
+    except Exception:
+        # Execution failed: release the claim so an approver can retry,
+        # unless a disconnect cancelled it in the meantime.
+        with db(principal.tenant_id) as conn:
+            conn.execute(
+                "UPDATE tool_call_approvals SET status='pending',decided_by=NULL,self_approved=0 "
+                "WHERE tenant_id=? AND id=? AND status='executing'",
+                (principal.tenant_id, approval_id),
+            )
+        raise
     with db(principal.tenant_id) as conn:
         conn.execute(
             "UPDATE tool_call_approvals SET status='approved',decided_by=?,self_approved=?,result=?,decided_at=? "
-            "WHERE tenant_id=? AND id=?",
+            "WHERE tenant_id=? AND id=? AND status='executing'",
             (principal.principal_id, 1 if self_approved else 0,
              json.dumps(result, default=str)[:100000], _now(), principal.tenant_id, approval_id),
         )
@@ -950,10 +1034,13 @@ def reject_call(approval_id: str, body: ApprovalDecision,
     if str(row[4]) != "pending":
         raise HTTPException(409, "Approval is not pending.")
     with db(principal.tenant_id) as conn:
-        conn.execute(
-            "UPDATE tool_call_approvals SET status='rejected',decided_by=?,decided_at=? WHERE tenant_id=? AND id=?",
+        rejected = conn.execute(
+            "UPDATE tool_call_approvals SET status='rejected',decided_by=?,decided_at=? "
+            "WHERE tenant_id=? AND id=? AND status='pending'",
             (principal.principal_id, _now(), principal.tenant_id, approval_id),
-        )
+        ).rowcount
+    if rejected != 1:
+        raise HTTPException(409, "Approval is not pending.")
     _audit(principal.tenant_id, str(row[1]), "tool_call_rejected", principal.principal_id,
            {"tool": str(row[2]), "approval_id": approval_id})
     return {"status": "rejected", "tool": str(row[2])}
@@ -1008,9 +1095,15 @@ def oauth_start(kind: str, body: OAuthStart, request: Request,
             "scopes": config["scope_labels"]}
 
 @router.get("/v1/tool-connections/oauth/{kind}/callback")
-def oauth_callback(kind: str, request: Request, code: str = "", state: str = "", error: str = ""):
+def oauth_callback(kind: str, request: Request, code: str = "", state: str = "", error: str = "",
+                   error_description: str = ""):
     if error:
-        return HTMLResponse(f"<h1>Connection cancelled</h1><p>{error}</p><p><a href='/'>Back to OAE</a></p>", status_code=400)
+        # error/error_description are attacker-controlled query params;
+        # reflecting them unescaped was HTML injection on our own origin.
+        detail = html.escape(error_description or error)
+        return HTMLResponse(
+            f"<h1>Connection cancelled</h1><p>{detail}</p><p><a href='/'>Back to OAE</a></p>",
+            status_code=400)
     payload = _verify_state(state)
     if payload.get("kind") != kind or not code:
         raise HTTPException(400, "Invalid OAuth callback.")
@@ -1035,17 +1128,35 @@ def oauth_callback(kind: str, request: Request, code: str = "", state: str = "",
     info = validate_builtin(kind, token)
     tenant_id = str(payload["tenant_id"])
     _ensure_tables()
-    connection_id = str(uuid4())
     base_url = "https://api.github.com" if kind == "github" else "https://api.vercel.com"
+    # Reconnecting the same account via OAuth refreshes its row instead of
+    # stacking duplicates.
     with db(tenant_id) as conn:
-        conn.execute(
-            "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (connection_id, tenant_id, kind, str(payload.get("name") or kind.title()), base_url,
-             encrypt_credential(tenant_id, token), "connected",
-             json.dumps([dict(t) for t in BUILTIN_TOOLS[kind]]), str(payload["principal_id"]),
-             _now(), _now(), "oauth", info.get("account_label"),
-             json.dumps(info.get("scopes") or OAUTH_PROVIDERS[kind]["scopes"]), _now()))
+        existing = conn.execute(
+            "SELECT id FROM tool_connections WHERE tenant_id=? AND kind=? AND auth_method='oauth' "
+            "AND COALESCE(account_label,'')=COALESCE(?,'') ORDER BY created_at DESC",
+            (tenant_id, kind, info.get("account_label")),
+        ).fetchone()
+    if existing:
+        connection_id = str(existing[0])
+        with db(tenant_id) as conn:
+            conn.execute(
+                "UPDATE tool_connections SET credential_encrypted=?,status='connected',"
+                "scopes=?,last_tested_at=?,last_error=NULL,updated_at=? WHERE tenant_id=? AND id=?",
+                (encrypt_credential(tenant_id, token),
+                 json.dumps(info.get("scopes") or OAUTH_PROVIDERS[kind]["scopes"]),
+                 _now(), _now(), tenant_id, connection_id))
+    else:
+        connection_id = str(uuid4())
+        with db(tenant_id) as conn:
+            conn.execute(
+                "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (connection_id, tenant_id, kind, str(payload.get("name") or kind.title()), base_url,
+                 encrypt_credential(tenant_id, token), "connected",
+                 json.dumps([dict(t) for t in BUILTIN_TOOLS[kind]]), str(payload["principal_id"]),
+                 _now(), _now(), "oauth", info.get("account_label"),
+                 json.dumps(info.get("scopes") or OAUTH_PROVIDERS[kind]["scopes"]), _now()))
     _audit(tenant_id, connection_id, "connection_created_oauth", str(payload["principal_id"]),
            {"kind": kind, "account_label": info.get("account_label")})
     return RedirectResponse(url=f"/?connected={kind}", status_code=303)
@@ -1057,6 +1168,11 @@ def disconnect_connection(connection_id: str, principal: TenantPrincipal = Depen
     with db(principal.tenant_id) as conn:
         conn.execute("UPDATE tool_connections SET status='disconnected',credential_encrypted=NULL,updated_at=? "
                      "WHERE tenant_id=? AND id=?", (_now(), principal.tenant_id, connection_id))
+        # Pending write approvals die with the disconnect; reconnecting
+        # later must not resurrect a stale approved-in-advance write.
+        conn.execute("UPDATE tool_call_approvals SET status='cancelled',decided_at=? "
+                     "WHERE tenant_id=? AND connection_id=? AND status='pending'",
+                     (_now(), principal.tenant_id, connection_id))
     _audit(principal.tenant_id, connection_id, "connection_disconnected", principal.principal_id, {})
     return _public(_get_connection(principal.tenant_id, connection_id))
 
