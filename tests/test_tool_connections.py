@@ -230,3 +230,21 @@ def test_web_tool_aliases(tmp_path, monkeypatch):
     for alias, args in (("fetch", {"url": "https://example.com"}), ("search", {"query": "x"})):
         r = client.post(f"/v1/tool-connections/{cid}/tools/{alias}/call", headers=headers, json={"arguments": args})
         assert r.status_code == 200, r.text
+
+
+def test_credential_decrypts_across_secret_slots(monkeypatch):
+    """API encrypts with pepper; worker only has SECRET_KEY slot (parity gap)."""
+    monkeypatch.setattr(tc.settings, "api_key_pepper", "pepper-value")
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    stored = tc.encrypt_credential("tenant-1", "sk-test-value")
+    # Worker: pepper missing, same value present as SECRET_KEY.
+    monkeypatch.setattr(tc.settings, "api_key_pepper", "")
+    monkeypatch.setenv("SECRET_KEY", "pepper-value")
+    assert tc.decrypt_credential("tenant-1", stored) == "sk-test-value"
+    # Truly different secret: plain reconnect guidance, no raw integrity jargon.
+    monkeypatch.setenv("SECRET_KEY", "other-value")
+    try:
+        tc.decrypt_credential("tenant-1", stored)
+        raise AssertionError("expected HTTPException")
+    except Exception as exc:
+        assert "Reconnect" in str(getattr(exc, "detail", exc))

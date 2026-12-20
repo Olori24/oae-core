@@ -695,7 +695,11 @@ def execute_stage(tenant_id: str, mission_id: str, stage: str) -> dict[str, Any]
     except Exception as exc:
         record["status"] = "failed"
         record["completed_at"] = _now()
-        record["detail"] = f"{type(exc).__name__}: {exc}"[:500]
+        detail = getattr(exc, "detail", None)
+        record["detail"] = (
+            str(detail) if isinstance(detail, str) and detail
+            else "Something went wrong on our side. Tap Retry — your plan and app are saved."
+        )[:500]
         mission["status"] = "failed"
         _save_mission(mission)
         _emit(
@@ -979,10 +983,15 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
     verified = all(check["passed"] for check in checks)
     from oae.api.llm_brain import brain_critique, max_iterations
 
-    critique = brain_critique(
-        mission["tenant_id"], mission["brief"],
-        {"verified": verified, "checks": checks}, mission_id=mission["id"],
-    )
+    try:
+        critique = brain_critique(
+            mission["tenant_id"], mission["brief"],
+            {"verified": verified, "checks": checks}, mission_id=mission["id"],
+        )
+    except Exception:  # critique is advisory; never fail verification for it
+        critique = {"brain_mode": "heuristic",
+                    "verdict": "pass" if verified else "needs_iteration",
+                    "issues": [], "improvements": []}
     iterations = int(mission["evidence"].get("brain_iterations") or 0)
     if not verified and iterations < min(1, max_iterations()):
         # Iterate once: fold critique improvements into the brief, re-render

@@ -221,13 +221,30 @@ def _now() -> str:
 # Key = SHA256(server secret || tenant); nonce random per credential.
 # --------------------------------------------------------------------------
 
-def _secret() -> bytes:
-    secret = settings.api_key_pepper or os.getenv("SECRET_KEY", "").strip()
-    if not secret:
+def _secrets() -> list[bytes]:
+    """All configured server secrets, primary first.
+
+    The API project and background worker are separate deployments; if one
+    has API_KEY_PEPPER set and the other only SECRET_KEY (or values were
+    pasted in swapped slots), a credential encrypted by one must still
+    decrypt on the other. Trying every configured secret heals that parity
+    gap without invalidating existing credentials.
+    """
+    values = [settings.api_key_pepper, os.getenv("SECRET_KEY", "").strip(),
+              os.getenv("API_KEY_PEPPER", "").strip()]
+    out: list[bytes] = []
+    for value in values:
+        if value and value.encode() not in out:
+            out.append(value.encode())
+    if not out:
         if settings.app_env == "production":
             raise HTTPException(503, "Credential encryption requires API_KEY_PEPPER or SECRET_KEY in production.")
-        secret = "oae-dev-tool-credential-secret"
-    return secret.encode()
+        out.append(b"oae-dev-tool-credential-secret")
+    return out
+
+
+def _secret() -> bytes:
+    return _secrets()[0]
 
 
 def encrypt_credential(tenant_id: str, plaintext: str) -> str:
@@ -248,15 +265,20 @@ def decrypt_credential(tenant_id: str, stored: str) -> str:
         raise HTTPException(503, "Stored credential format is not recognised.")
     raw = base64.urlsafe_b64decode(stored[3:].encode())
     nonce, tag, cipher = raw[:16], raw[16:48], raw[48:]
-    key = hashlib.sha256(_secret() + b"|tool-cred|" + tenant_id.encode()).digest()
-    expected = hmac.new(key, b"tag|" + nonce + cipher, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, expected):
-        raise HTTPException(503, "Stored credential failed integrity check.")
-    stream = b"".join(
-        hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
-        for i in range((len(cipher) // 32) + 1)
-    )[: len(cipher)]
-    return bytes(a ^ b for a, b in zip(cipher, stream)).decode()
+    for secret in _secrets():
+        key = hashlib.sha256(secret + b"|tool-cred|" + tenant_id.encode()).digest()
+        expected = hmac.new(key, b"tag|" + nonce + cipher, hashlib.sha256).digest()
+        if hmac.compare_digest(tag, expected):
+            stream = b"".join(
+                hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
+                for i in range((len(cipher) // 32) + 1)
+            )[: len(cipher)]
+            return bytes(a ^ b for a, b in zip(cipher, stream)).decode()
+    raise HTTPException(
+        503,
+        "A saved connection key could not be read on this server. "
+        "Reconnect it once (Tools → Connect) and it will work again.",
+    )
 
 
 # --------------------------------------------------------------------------
