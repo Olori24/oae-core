@@ -6,19 +6,31 @@ injectable so tests use a fake provider; no key is ever logged or returned.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import socket
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib import request
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 
 MAX_RESPONSE_BYTES = 1024 * 1024
 Transport = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
 
 
 class LLMUnavailable(RuntimeError):
-    """Raised when no model is configured or the provider fails."""
+    """Raised when no model is configured or the provider fails.
+
+    ``status_code`` carries the provider HTTP status when one was received
+    (e.g. 401/403 for a rejected API key) so callers can tell a definitively
+    bad credential from a transient network/provider failure.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -47,17 +59,64 @@ def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _validate_provider_url(url: str) -> None:
+    """SSRF guard for provider calls (BYOK base_url is tenant-controlled).
+
+    https only, except explicit loopback for local dev models; the host
+    must not resolve to a private/loopback/link-local/reserved address.
+    Redirects are refused separately in _http_transport, so a public URL
+    cannot bounce the request (with the API-key header) to an internal
+    target. DNS-rebinding TOCTOU remains a known residual, same as
+    tool_connections.validate_public_url.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.username or parsed.password:
+        raise LLMUnavailable("The configured LLM provider URL is invalid.")
+    if host in _LOOPBACK_HOSTS:
+        if parsed.scheme not in ("http", "https"):
+            raise LLMUnavailable("The configured LLM provider URL is invalid.")
+        return
+    if parsed.scheme != "https":
+        raise LLMUnavailable("The configured LLM provider URL must use https.")
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise LLMUnavailable("The configured LLM provider is unavailable.") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise LLMUnavailable("The configured LLM provider URL is not allowed.")
+
+
+class _NoRedirectHandler(request.HTTPRedirectHandler):
+    """Refuse redirects: provider APIs answer POSTs directly, and following
+    a 3xx would re-send the API-key header to an unvalidated target."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
 def _http_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    _validate_provider_url(url)
     req = request.Request(
         url,
         data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
         headers={**headers, "Content-Type": "application/json"},
         method="POST",
     )
+    opener = request.build_opener(_NoRedirectHandler)
     try:
-        with request.urlopen(req, timeout=timeout) as response:  # nosec B310 - https validated by caller config
+        with opener.open(req, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
-    except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+    except HTTPError as exc:
+        raise LLMUnavailable(
+            "The configured LLM provider is unavailable.", status_code=exc.code
+        ) from exc
+    except (URLError, TimeoutError, ValueError) as exc:
         raise LLMUnavailable("The configured LLM provider is unavailable.") from exc
     if len(raw) > MAX_RESPONSE_BYTES:
         raise LLMUnavailable("The LLM provider response was too large.")

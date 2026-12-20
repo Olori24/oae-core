@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import uuid4
 
@@ -143,6 +143,117 @@ def _get(conversation_id: str, tenant_id: str) -> dict:
     return result
 
 
+def _parse_created_at(value) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
+def assert_conversation_exists(tenant_id: str, conversation_id: str) -> None:
+    _ensure_tables()
+    with db(tenant_id) as conn:
+        row = conn.execute(
+            "SELECT id FROM conversations WHERE id=? AND tenant_id=?",
+            (conversation_id, tenant_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+
+def persist_assistant_reply(
+    tenant_id: str,
+    content: str,
+    *,
+    brain_mode: str,
+    conversation_id: str | None = None,
+    last_user_content: str | None = None,
+) -> dict | None:
+    """Persist a /v1/ai/respond assistant reply into its conversation.
+
+    With an explicit ``conversation_id`` the reply lands there (tenant
+    checked; unknown id raises 404). Without one — the current frontend
+    does not send it — the conversation is inferred as the tenant's most
+    recent conversation whose latest user message matches
+    ``last_user_content`` and is fresh (the frontend posts the user
+    message, then immediately asks for the reply). Returns
+    {conversation_id, message_id, deduplicated} or None when no
+    conversation matches (standalone API use stays stateless).
+    """
+    _ensure_tables()
+    now = datetime.now(timezone.utc)
+    with db(tenant_id) as conn:
+        if conversation_id:
+            row = conn.execute(
+                "SELECT id FROM conversations WHERE id=? AND tenant_id=?",
+                (conversation_id, tenant_id),
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Conversation not found")
+            target_id = conversation_id
+        elif last_user_content:
+            candidates = conn.execute(
+                "SELECT m.conversation_id,m.created_at FROM conversation_messages m "
+                "WHERE m.tenant_id=? AND m.role='user' AND m.content=? "
+                "ORDER BY m.created_at DESC LIMIT 5",
+                (tenant_id, last_user_content),
+            ).fetchall()
+            target_id = None
+            for candidate_id, created_at in candidates:
+                created = _parse_created_at(created_at)
+                if created is None or now - created > timedelta(minutes=15):
+                    continue
+                latest_user = conn.execute(
+                    "SELECT content FROM conversation_messages "
+                    "WHERE tenant_id=? AND conversation_id=? AND role='user' "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (tenant_id, candidate_id),
+                ).fetchone()
+                if latest_user and str(latest_user[0]) == last_user_content:
+                    target_id = str(candidate_id)
+                    break
+            if target_id is None:
+                return None
+        else:
+            return None
+        # Deduplicate a retried respond call: same reply already stored
+        # after the latest user message in this conversation.
+        latest_user = conn.execute(
+            "SELECT created_at FROM conversation_messages "
+            "WHERE tenant_id=? AND conversation_id=? AND role='user' "
+            "ORDER BY created_at DESC LIMIT 1",
+            (tenant_id, target_id),
+        ).fetchone()
+        if latest_user:
+            existing = conn.execute(
+                "SELECT id FROM conversation_messages "
+                "WHERE tenant_id=? AND conversation_id=? AND role='assistant' "
+                "AND message_type='ai_reply' AND content=? AND created_at>=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, target_id, content, latest_user[0]),
+            ).fetchone()
+            if existing:
+                return {"conversation_id": target_id, "message_id": str(existing[0]),
+                        "deduplicated": True}
+        message_id = str(uuid4())
+        conn.execute(
+            "INSERT INTO conversation_messages(id,tenant_id,conversation_id,role,content,message_type,metadata,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (message_id, tenant_id, target_id, "assistant", content, "ai_reply",
+             json.dumps({"brain_mode": brain_mode, "source": "ai_respond"}), _now()),
+        )
+        conn.execute(
+            "UPDATE conversations SET updated_at=? WHERE id=? AND tenant_id=?",
+            (_now(), target_id, tenant_id),
+        )
+    return {"conversation_id": target_id, "message_id": message_id, "deduplicated": False}
+
+
 def _objective(content: str, mode: str, conversation: dict) -> dict:
     text = content.strip()
     lower = text.lower()
@@ -254,14 +365,10 @@ def add_message(
             "UPDATE conversations SET mode=?,title=?,updated_at=? WHERE id=? AND tenant_id=?",
             (mode, title, now, conversation_id, principal.tenant_id),
         )
-        conn.execute(
-            "INSERT INTO conversation_messages(id,tenant_id,conversation_id,role,content,message_type,metadata,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (str(uuid4()), principal.tenant_id, conversation_id, "assistant",
-             f"I understand this as a {objective['intent'].replace('_', ' ')} objective. "
-             f"Mode: {mode.upper()}. Consequential changes remain behind OAE’s governance gates.",
-             "engineering_ack", json.dumps(objective), _now()),
-        )
+        # No canned assistant ack is persisted here. The real assistant reply
+        # is persisted server-side by POST /v1/ai/respond (see
+        # persist_assistant_reply), so history shows the actual answer
+        # instead of a generic acknowledgement.
     return _get(conversation_id, principal.tenant_id)
 
 

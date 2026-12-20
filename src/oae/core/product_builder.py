@@ -471,6 +471,16 @@ def extract_explicit_name(prompt: str) -> str | None:
         return None
     return name.title() if name.islower() else name[:60]
 
+# Word-boundary match: substring checks flagged "company"/"paper" (pay) and
+# "coffee"/"feel" (fee) as payment products.
+_PAYMENTS_RE = re.compile(
+    r"\b(pay|pays|paid|paying|payment|payments|fee|fees|checkout|billing|"
+    r"invoice|invoices|subscription|subscriptions)\b"
+)
+
+
+def _mentions_payments(lower: str) -> bool:
+    return bool(_PAYMENTS_RE.search(lower))
 
 def _fallback(text: str, language: str = "en") -> ProductBrief:
     lower = text.lower()
@@ -514,7 +524,7 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
             workflows = clause_workflows + [w for w in workflows if w not in clause_workflows]
             workflows = workflows[:8]
             screens = [c[:1].upper() + c[1:] for c in clauses[:6]]
-    wants_payments = bool(re.search(r"\b(pay|payment|payments|fee|fees|checkout)\b", lower))
+    wants_payments = _mentions_payments(lower)
     if wants_payments and "Payments and transaction tracking" not in workflows:
         workflows.append("Payments and transaction tracking")
     if not detailed:
@@ -622,7 +632,7 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
         entities=list(dict.fromkeys(entities)),
         auth=auth,
         integrations=[],
-        payments=bool((matched and spec.payments) or wants_payments),
+        payments=bool((matched and spec.payments) or _mentions_payments(lower)),
         notifications=bool((matched and spec.notifications) or re.search(
             r"\b(notification|notifications|alert|alerts|sms|reminder|reminders)\b", lower)),
         domain=spec.key,

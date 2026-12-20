@@ -23,7 +23,10 @@ def _client(tmp_path, monkeypatch):
     brain._ENSURED.clear()
     for name in ("OAE_LLM_PROVIDER", "OAE_LLM_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", None)
+    # BYOK saves now probe the provider; default to a fake transport that
+    # answers "ok" so saves verify without network. Tests that need
+    # specific replies replace TRANSPORT_OVERRIDE after saving.
+    monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", _fake_transport([]))
     # No DNS in CI sandboxes; URL validation itself is covered by tool tests.
     monkeypatch.setattr(brain, "validate_public_url", lambda url: url)
     return TestClient(app)
@@ -74,9 +77,11 @@ def test_byok_encrypted_and_brief_inference(tmp_path, monkeypatch):
     assert put.status_code == 200, put.text
     assert "sk-test-byok-secret" not in put.text
     assert put.json()["has_api_key"] is True
+    assert put.json()["verified"] is True
     status = client.get("/v1/brain/status", headers=headers).json()
     assert status == {"brain_mode": "llm", "provider": "openai", "model": "fake-model",
-                      "source": "byok", "detail": "Model-backed brain configured."}
+                      "source": "byok", "verified": True, "last_call_status": "completed",
+                      "detail": "Model-backed brain configured; the last model call succeeded."}
 
     transport = _fake_transport([json.dumps(BRIEF)])
     monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", transport)
@@ -124,7 +129,8 @@ def test_cost_cap_and_chat_and_tool_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(brain, "TRANSPORT_OVERRIDE", _fake_transport(["Hello from brain"]))
     chat = client.post("/v1/ai/respond", headers=headers,
                        json={"messages": [{"role": "user", "content": "Hi"}]})
-    assert chat.json() == {"response": "Hello from brain", "model_backed": True, "brain_mode": "llm"}
+    assert chat.json() == {"response": "Hello from brain", "model_backed": True, "brain_mode": "llm",
+                           "persisted": False, "conversation_id": None, "message_id": None}
 
     plan_json = json.dumps({"proposals": [
         {"connection_id": "c1", "tool": "send", "arguments": {}, "reason": "notify"},

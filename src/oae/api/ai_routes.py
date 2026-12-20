@@ -2,16 +2,35 @@
 
 This endpoint only reasons and returns text. Repository mutation remains in the
 governed engineering pipeline and requires the existing authorization gates.
+The assistant reply is persisted server-side into its conversation so chat
+history survives reloads (previously it was rendered ephemerally by the
+frontend while only a canned ack was stored).
 """
 from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from oae.api.auth import TenantPrincipal, require_principal, require_requester_principal
+from oae.api.config import settings
+from oae.api.conversation_routes import assert_conversation_exists, persist_assistant_reply
 from oae.api.llm_brain import brain_chat, brain_status, brain_tool_plan
+from oae.api.rate_limits import RateLimitExceeded, rate_limiter
+
+
+def _enforce_ai_rate(scope: str, tenant_id: str) -> None:
+    """AI routes burn model budget; cap per tenant (strict 60/min ceiling)."""
+    limit = settings.api_control_rate_limit_per_minute
+    if limit > 0:
+        limit = min(limit, 60)
+    try:
+        rate_limiter.enforce(scope=scope, subject=tenant_id, limit=limit)
+    except RateLimitExceeded as exc:
+        raise HTTPException(
+            status_code=429, detail=str(exc), headers={"Retry-After": "60"}
+        ) from exc
 
 router = APIRouter(prefix="/v1/ai", tags=["ai"])
 
@@ -29,6 +48,9 @@ class AIRespondRequest(BaseModel):
     system: str | None = Field(default=None, max_length=12000)
     model: str | None = Field(default=None, max_length=120)
     language: Literal["en", "it", "de", "fr", "es", "pt", "ar", "yo", "ha", "ig"] = "en"
+    # Optional: when omitted, the conversation is inferred from the latest
+    # user message (the current frontend does not send an id yet).
+    conversation_id: str | None = Field(default=None, max_length=120)
 
 
 @router.get("/status")
@@ -44,13 +66,42 @@ def ai_respond(
     principal: TenantPrincipal = Depends(require_principal),
 ):
     require_requester_principal(principal)
+    _enforce_ai_rate("ai-respond", principal.tenant_id)
+    messages = [message.model_dump() for message in data.messages]
+    last_user = next(
+        (m["content"] for m in reversed(messages) if m.get("role") == "user"), None
+    )
+    if data.conversation_id:
+        # Fail before spending model tokens on a reply we cannot store.
+        assert_conversation_exists(principal.tenant_id, data.conversation_id)
     response, brain_mode = brain_chat(
         principal.tenant_id,
-        [message.model_dump() for message in data.messages],
+        messages,
         system=data.system,
         language=data.language,
     )
-    return {"response": response, "model_backed": brain_mode == "llm", "brain_mode": brain_mode}
+    persisted = None
+    try:
+        persisted = persist_assistant_reply(
+            principal.tenant_id,
+            response,
+            brain_mode=brain_mode,
+            conversation_id=data.conversation_id,
+            last_user_content=last_user,
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        # Persistence must never lose the reply itself; report honestly.
+        persisted = None
+    return {
+        "response": response,
+        "model_backed": brain_mode == "llm",
+        "brain_mode": brain_mode,
+        "persisted": persisted is not None,
+        "conversation_id": persisted["conversation_id"] if persisted else None,
+        "message_id": persisted["message_id"] if persisted else None,
+    }
 
 
 class AIToolPlanRequest(BaseModel):
@@ -63,4 +114,5 @@ class AIToolPlanRequest(BaseModel):
 def ai_tool_plan(data: AIToolPlanRequest, principal: TenantPrincipal = Depends(require_principal)):
     """Propose connected-tool calls; proposals only, writes still need approval."""
     require_requester_principal(principal)
+    _enforce_ai_rate("ai-tool-plan", principal.tenant_id)
     return brain_tool_plan(principal.tenant_id, data.prompt, data.tools)
