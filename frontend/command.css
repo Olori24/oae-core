@@ -130,10 +130,6 @@
 .oae-context-line{color:var(--oae-muted);font-size:12px}
 .oae-empty-state h1{font-family:Georgia,"Iowan Old Style",serif;font-weight:600;letter-spacing:-.02em;text-wrap:balance}
 .oae-empty-state>p:not(.oae-kicker){color:var(--oae-muted);font-size:14px}
-.oae-mode-strip{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:22px}
-.oae-mode-strip div{display:flex;flex-direction:column;gap:2px;min-width:150px;padding:13px 16px;border:1px solid rgba(154,232,190,.14);border-radius:12px;background:#0a1a10;text-align:left}
-.oae-mode-strip strong{color:var(--oae-paper);font-size:13px}
-.oae-mode-strip span{color:var(--oae-muted);font-size:11px;line-height:1.5}
 .oae-examples button{min-height:40px;padding:10px 14px;color:#c4d8ca;font-size:12px}
 .oae-message-role{color:var(--oae-faint)}
 .oae-message-body{font-size:14px;line-height:1.7}
@@ -147,14 +143,11 @@
 .oae-composer-foot span:last-child{color:var(--oae-muted)}
 .oae-continuity-bar p{font-size:12px}
 @media(max-width:760px){
-  .oae-mode-strip{width:100%}
-  .oae-mode-strip div{flex:1 1 30%;min-width:0;padding:11px 12px}
   .oae-examples button{min-height:44px}
   .oae-session-actions button{width:34px;height:36px}
   .oae-signout{min-height:44px}
 }
 @media(max-width:520px){
-  .oae-mode-strip div{flex-basis:100%}
   .oae-composer textarea{font-size:16px}
 }
 
@@ -185,9 +178,6 @@
   .oae-empty-state{min-height:0;padding:12px 0 4px}
   .oae-hero-mark{width:52px;height:52px;border-radius:15px;font-size:20px}
   .oae-empty-state h1{font-size:clamp(26px,8vw,32px)}
-  .oae-mode-strip{gap:8px;margin-top:18px}
-  .oae-mode-strip div{flex:1 1 100%;flex-direction:row;align-items:baseline;gap:10px;padding:11px 14px}
-  .oae-mode-strip strong{flex:0 0 58px}
   .oae-examples{margin-top:14px}
   .oae-message-body{padding:13px 14px;overflow-wrap:anywhere}
   .oae-composer-wrap{padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
@@ -270,7 +260,7 @@
      phones (Send clipped). Pin them to the wrap width. */
   .oae-composer,.oae-toolbar,.oae-composer-foot,.oae-pending-attachments{width:100%}
   .oae-tabbar{display:flex;gap:2px;margin:4px 10px calc(10px + env(safe-area-inset-bottom));padding:5px;border:1px solid rgba(232,196,118,.22);border-radius:999px;background:#0a1d12;box-shadow:0 14px 34px rgba(0,0,0,.42)}
-  .oae-tab{flex:1 1 0;min-width:44px;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;border-radius:999px;background:transparent;color:#b7cabd;font:600 11px/1.15 system-ui,sans-serif;cursor:pointer;transition:background .15s ease,color .15s ease}
+  .oae-tab{flex:1 1 0;min-width:44px;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;border-radius:999px;background:transparent;color:#b7cabd;font:600 11px/1.15 system-ui,sans-serif;cursor:pointer;transition:transform .12s ease-out,opacity .15s ease}
   .oae-tab svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
   .oae-tab:active{background:rgba(154,232,190,.1)}
   /* Active reads without colour alone: filled pill, inset ring,
@@ -428,7 +418,7 @@
   .oae-brain-banner button{padding:.5rem .8rem;white-space:nowrap}
 }
 /* Press feedback: transform only, 120ms, no layout shift. */
-.oae-tab,.oae-send,.oae-composer .oae-icon-button,.oae-brain-banner button,.oae-plus-menu button{transition:transform .12s ease-out,background .15s ease,color .15s ease}
+.oae-tab,.oae-send,.oae-composer .oae-icon-button,.oae-brain-banner button,.oae-plus-menu button{transition:transform .12s ease-out,opacity .15s ease}
 .oae-tab:active,.oae-send:active,.oae-composer .oae-icon-button:active,.oae-brain-banner button:active,.oae-plus-menu button:active{transform:scale(.97)}
 /* Plus menu grows from the + button side, not from nowhere. */
 .oae-plus-menu{transform-origin:bottom left;animation:oae-plus-morph .18s ease-out}
@@ -441,3 +431,7 @@
 @media(forced-colors:active){
   .oae-brain-banner,.oae-brain-banner button{border:1px solid CanvasText;background:Canvas;color:CanvasText}
 }
+
+.oae-menu-toggle svg,.oae-drawer-close svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+
+.oae-session-actions svg,.oae-attachment-chip svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}

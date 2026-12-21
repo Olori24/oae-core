@@ -122,7 +122,7 @@ def test_oauth_callback_error_is_escaped(tmp_path):
 def test_connected_param_gives_frontend_feedback():
     assert 'params.get("connected")' in COMMAND_JS
     assert "handleOAuthReturn()" in COMMAND_JS
-    assert "connected ✓" in COMMAND_JS
+    assert "connected" in COMMAND_JS
     assert "history.replaceState" in COMMAND_JS
 
 
@@ -219,7 +219,7 @@ def test_repeat_connect_now_does_not_duplicate(tmp_path, monkeypatch):
     assert len(connections) == 1
     # Catalog card reflects the existing connection instead of re-offering.
     assert "existingByKind" in COMMAND_JS
-    assert '"Connected ✓"' in COMMAND_JS
+    assert '"Connected"' in COMMAND_JS
 
 
 # -- test failure stale UI ----------------------------------------------------
@@ -249,7 +249,7 @@ def test_failed_test_records_error_and_frontend_refreshes(tmp_path, monkeypatch)
 # -- build failure in closed sheet --------------------------------------------
 
 def test_build_failure_surfaces_outside_closed_sheet():
-    for marker in ("FAILED_STATUSES", "notifyIfFailed", "Preview ⚠",
+    for marker in ("FAILED_STATUSES", "notifyIfFailed", "Preview —",
                    "...FAILED_STATUSES].includes(mission.status)"):
         assert marker in PROMPT_JS, marker
     # Premium loaders: honest failed words + retry, sheet still opens.

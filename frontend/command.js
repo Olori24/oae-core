@@ -111,8 +111,8 @@
     shell.innerHTML = `
       <div id="oae-drawer-backdrop" class="oae-drawer-backdrop" hidden></div>
       <aside class="oae-command-sidebar" id="oae-command-sidebar" aria-label="Conversation history">
-        <div class="oae-command-brand"><span class="oae-orbit">O</span><div><strong>OAE</strong><small>ENGINEERING AGENT</small></div><button id="oae-drawer-close" type="button" class="oae-drawer-close" aria-label="Close menu">✕</button></div>
-        <button id="oae-new-session" class="oae-new-session">＋ New engineering session</button>
+        <div class="oae-command-brand"><span class="oae-orbit">O</span><div><strong>OAE</strong><small>ENGINEERING AGENT</small></div><button id="oae-drawer-close" type="button" class="oae-drawer-close" aria-label="Close menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <button id="oae-new-session" class="oae-new-session">New engineering session</button>
         <div class="oae-session-label">CONVERSATION HISTORY</div>
         <input id="oae-history-search" class="oae-history-search" type="search" placeholder="Search conversations…" aria-label="Search conversations" />
         <div id="oae-session-list" class="oae-session-list" aria-busy="false"></div>
@@ -120,7 +120,7 @@
       </aside>
       <main class="oae-command-main">
         <header class="oae-command-header">
-          <div class="oae-header-left"><button id="oae-menu-toggle" type="button" class="oae-menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="oae-command-sidebar">☰</button><span class="oae-status-dot"></span><span>OAE</span><span class="oae-status-text">Ready</span></div>
+          <div class="oae-header-left"><button id="oae-menu-toggle" type="button" class="oae-menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="oae-command-sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><span class="oae-status-dot"></span><span>OAE</span><span class="oae-status-text">Ready</span></div>
           <div class="oae-context-line" id="oae-context-line">No repository selected</div>
         </header>
         <section class="oae-chat-stage">
@@ -128,11 +128,6 @@
             <div class="oae-hero-mark">O</div>
             <h1>What do you want me to build?</h1>
             <p>Describe the engineering objective. Add a screenshot, document, voice note, or screen recording when words are not enough.</p>
-            <div class="oae-mode-strip" aria-label="How OAE modes work">
-              <div><strong>Ask</strong><span>Read-only investigation</span></div>
-              <div><strong>Plan</strong><span>Reviewable plan first</span></div>
-              <div><strong>Execute</strong><span>Only with your authorization</span></div>
-            </div>
             <div class="oae-examples">
               <button data-example="Fix the authentication bug and verify the repair.">Fix a bug</button>
               <button data-example="Build a landing page for my solar business.">Build a feature</button>
@@ -143,10 +138,10 @@
           <div id="oae-messages" class="oae-messages" aria-live="polite" aria-busy="false"></div>
         </section>
         <section class="oae-composer-wrap">
-          <button id="oae-advanced-toggle" type="button" class="oae-advanced-toggle" aria-expanded="false" title="Close advanced settings">Advanced &amp; mode ✕</button>
+          <button id="oae-advanced-toggle" type="button" class="oae-advanced-toggle" aria-expanded="false" title="Close advanced settings">Advanced &amp; mode</button>
           <div class="oae-toolbar">
             <label class="oae-select"><span>MODE</span><select id="oae-mode"><option value="ask">BUILD · from idea</option><option value="plan">PLAN · prepare changes</option><option value="execute">EXECUTE · authorized changes</option></select></label>
-            <div class="oae-repository-picker"><label class="oae-select"><span>REPOSITORY</span><select id="oae-repository"><option value="">Current / none</option></select></label><button id="oae-repository-add-toggle" type="button" class="oae-continuity-button" aria-expanded="false">＋ Add repo</button></div>
+            <div class="oae-repository-picker"><label class="oae-select"><span>REPOSITORY</span><select id="oae-repository"><option value="">Current / none</option></select></label><button id="oae-repository-add-toggle" type="button" class="oae-continuity-button" aria-expanded="false">Add repo</button></div>
             <label class="oae-input-mini"><span>WORKSPACE</span><input id="oae-workspace" placeholder="ready workspace id" /></label>
           </div>
 
@@ -173,7 +168,7 @@
               <label class="oae-brain-field oae-brain-key-field" for="oae-brain-key"><span>Paste your API key</span><input id="oae-brain-key" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="Paste API key here" aria-describedby="oae-brain-hint" /></label>
               <label class="oae-brain-field"><span>Model</span><input id="oae-brain-model" placeholder="default model" autocomplete="off" autocapitalize="none" spellcheck="false" /></label>
               <button type="submit" class="oae-brain-connect-btn">Connect brain</button>
-              <div class="oae-brain-secondary"><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key ↗</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button" hidden>Disconnect LLM</button></div>
+              <div class="oae-brain-secondary"><a id="oae-brain-getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key</a><button id="oae-brain-disconnect" type="button" class="oae-continuity-button" hidden>Disconnect LLM</button></div>
               <span id="oae-brain-hint">Stored encrypted, never shown again. OAE tests it before saving.</span>
             </form>
           </div>
@@ -322,20 +317,20 @@
     if (r && typeof r === "object") {
       if (r.isError) {
         const detail = (r.content || []).find(part => part?.text)?.text || "tool reported an error";
-        return `${name} ${tool} ✕ ${String(detail).slice(0, 220)}`;
+        return `${name} ${tool} failed: ${String(detail).slice(0, 220)}`;
       }
       if (Array.isArray(r.results) && !r.results.length)
         return `${name} ${tool}: search ran but returned no results — not a verified connection yet.`;
       if ("account" in r && !r.account)
         return `${name} ${tool}: public connection, no account signed in. ${r.detail || "Connect with sign-in or a token for account access."}`;
       if (typeof r.status === "number" && r.status >= 400)
-        return `${name} ${tool} ✕ HTTP ${r.status} ${JSON.stringify(r.body ?? "").slice(0, 160)}`;
+        return `${name} ${tool} failed: HTTP ${r.status} ${JSON.stringify(r.body ?? "").slice(0, 160)}`;
       if (typeof r.text === "string" && !r.text.trim())
         return `${name} ${tool}: page fetched but empty — nothing to show.`;
     }
     if (r === null || r === undefined || r === "" || (Array.isArray(r) && !r.length))
       return `${name} ${tool}: call returned nothing — not verified yet.`;
-    return `${name} ${tool} ✓ ${JSON.stringify(r).slice(0, 220)}`;
+    return `${name} ${tool} worked: ${JSON.stringify(r).slice(0, 220)}`;
   }
   const TRY_CALLS = {
     github: ["whoami", {}], vercel: ["whoami", {}], web: ["search_web", {query: "Nigeria schools"}],
@@ -351,13 +346,13 @@
       el.innerHTML = "";
       r.connections.forEach(c => {
         const row = document.createElement("div");
-        row.textContent = `${c.status === "connected" ? "●" : "○"} ${c.name} (${c.kind})${c.account_label ? " · " + c.account_label : ""} · ${c.status} · ${(c.tools||[]).length} tools${c.last_error ? " · last error: " + c.last_error : ""} `;
+        row.textContent = `${c.status === "connected" ? "Connected" : "Not connected"}: ${c.name} (${c.kind})${c.account_label ? " · " + c.account_label : ""} · ${c.status} · ${(c.tools||[]).length} tools${c.last_error ? " · last error: " + c.last_error : ""} `;
         const BUSY_VERB = { "Test": "Testing…", "Try it": "Trying…", "Disconnect": "Disconnecting…", "Reconnect": "Reconnecting…" };
-        const mk = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label; b.onclick = async () => { setButtonLoading(b, true, BUSY_VERB[label] || "Working…"); toolStatus(`${BUSY_VERB[label] || label} ${c.name} — waiting for it to respond…`); try { await withTimeout(fn()); } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} ${label} timed out — no response yet. Tap ${label} again to retry.` : `${c.name} ${label} ✕ ${err.message}`); loadConnectedTools(); loadToolCatalog(); } setButtonLoading(b, false); }; row.appendChild(b); };
+        const mk = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label; b.onclick = async () => { setButtonLoading(b, true, BUSY_VERB[label] || "Working…"); toolStatus(`${BUSY_VERB[label] || label} ${c.name} — waiting for it to respond…`); try { await withTimeout(fn()); } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} ${label} timed out — no response yet. Tap ${label} again to retry.` : `${c.name} ${label} failed: ${err.message}`); loadConnectedTools(); loadToolCatalog(); } setButtonLoading(b, false); }; row.appendChild(b); };
         if (c.status === "disconnected") {
-          mk("Reconnect", async () => { const token = $("oae-tool-token")?.value || ""; await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(token ? {credential: token} : {})}); if (token) $("oae-tool-token").value = ""; toolStatus(`${c.name} reconnected ✓`); loadConnectedTools(); loadToolCatalog(); });
+          mk("Reconnect", async () => { const token = $("oae-tool-token")?.value || ""; await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(token ? {credential: token} : {})}); if (token) $("oae-tool-token").value = ""; toolStatus(`${c.name} reconnected`); loadConnectedTools(); loadToolCatalog(); });
         } else {
-          mk("Test", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test ✓ ${t.status} · ${(t.tools||[]).length} tools`); loadConnectedTools(); });
+          mk("Test", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test passed: ${t.status} · ${(t.tools||[]).length} tools`); loadConnectedTools(); });
           const trial = TRY_CALLS[c.kind] || ((c.tools||[]).find(t => t.read_only) ? [c.tools.find(t => t.read_only).name, {}] : null);
           if (trial) mk("Try it", async () => { const out = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/tools/${encodeURIComponent(trial[0])}/call`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({arguments: trial[1]})}); toolStatus(tryItMessage(c.name, trial[0], out)); });
           mk("Disconnect", async () => { await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/disconnect`, {method: "POST"}); toolStatus(`${c.name} disconnected.`); loadConnectedTools(); loadToolCatalog(); });
@@ -392,7 +387,7 @@
         card.append(title, meta);
         (oauth?.scopes || []).forEach(scope => {
           const line = document.createElement("small");
-          line.textContent = `✓ ${scope}`; card.appendChild(line);
+          line.textContent = `Scope: ${scope}`; card.appendChild(line);
         });
         if (oauth && !oauth.available && oauth.setup_hint) {
           const hint = document.createElement("small");
@@ -404,12 +399,12 @@
         if (alreadyConn && alreadyConn.status === "connected") {
           const line = document.createElement("small");
           line.className = "oae-connector-state";
-          line.textContent = `● Connected${alreadyConn.account_label ? " as " + alreadyConn.account_label : ""}`;
+          line.textContent = `Connected${alreadyConn.account_label ? " as " + alreadyConn.account_label : ""}`;
           card.appendChild(line);
           const mkBtn = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label;
-            b.onclick = async () => { setButtonLoading(b, true, label + "…"); try { await withTimeout(fn()); } catch (err) { toolStatus(`${c.name} ${label} ✕ ${err.message}`); } setButtonLoading(b, false); loadConnectedTools(); loadToolCatalog(); };
+            b.onclick = async () => { setButtonLoading(b, true, label + "…"); try { await withTimeout(fn()); } catch (err) { toolStatus(`${c.name} ${label} failed: ${err.message}`); } setButtonLoading(b, false); loadConnectedTools(); loadToolCatalog(); };
             actions.appendChild(b); };
-          mkBtn("Test", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(alreadyConn.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test ✓ ${(t.tools||[]).length} tools ready`); });
+          mkBtn("Test", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(alreadyConn.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test passed: ${(t.tools||[]).length} tools ready`); });
           const trial = TRY_CALLS[c.kind];
           if (trial) mkBtn("Try it", async () => { const out = await api(`/v1/tool-connections/${encodeURIComponent(alreadyConn.id)}/tools/${encodeURIComponent(trial[0])}/call`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({arguments: trial[1]})}); toolStatus(tryItMessage(c.name, trial[0], out)); });
           mkBtn("Disconnect", async () => { await api(`/v1/tool-connections/${encodeURIComponent(alreadyConn.id)}/disconnect`, {method: "POST"}); toolStatus(`${c.name} disconnected.`); });
@@ -435,7 +430,7 @@
         const instant = ["github", "web"].includes(c.kind);
         const already = existingByKind[c.kind];
         pick.textContent = oauth?.available ? "Use token instead"
-          : (instant && already?.status === "connected" ? "Connected ✓"
+          : (instant && already?.status === "connected" ? "Connected"
              : instant && already ? "Reconnect" : (instant ? "Connect now" : "Connect"));
         if (instant && !oauth?.available && already?.status === "connected") pick.disabled = true;
         pick.onclick = async () => {
@@ -451,8 +446,8 @@
                 conn = await api("/v1/tool-connections", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({kind: c.kind, name: c.name})});
               }
               const t = await withTimeout(api(`/v1/tool-connections/${encodeURIComponent(conn.id)}/test`, {method: "POST"}));
-              toolStatus(`${c.name} connected ✓ ${(t.tools||[]).length} tools ready — tap Try it below.`);
-            } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} connect timed out — tap Connect again to retry.` : `${c.name} ✕ ${err.message}`); }
+              toolStatus(`${c.name} connected: ${(t.tools||[]).length} tools ready — tap Try it below.`);
+            } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} connect timed out — tap Connect again to retry.` : `${c.name} failed: ${err.message}`); }
             setButtonLoading(pick, false);
             // Refresh both lists either way: a failed test must not leave
             // a stale "connected" row/card behind.
@@ -499,7 +494,7 @@
       return;
     }
     toolStatus(`${label} connected. Checking your account…`);
-    toast(`${label} connected ✓`);
+    toast(`${label} connected`);
     // Verify in THIS workspace and show the account; a connection made in
     // another browser/workspace will not appear here, say so plainly.
     (async () => {
@@ -507,8 +502,8 @@
         const r = await withTimeout(api("/v1/tool-connections"));
         const conn = (r.connections || []).find(c => c.kind === kind && c.status === "connected");
         if (conn) {
-          toolStatus(`${label} connected ✓${conn.account_label ? " as " + conn.account_label : ""}. Tap Test or Try it on the card.`);
-          toast(`${label} connected${conn.account_label ? " as " + conn.account_label : ""} ✓`);
+          toolStatus(`${label} connected${conn.account_label ? " as " + conn.account_label : ""}. Tap Test or Try it on the card.`);
+          toast(`${label} connected${conn.account_label ? " as " + conn.account_label : ""}`);
         } else {
           toolStatus(`${label} sign-in finished, but no ${label} connection is in this workspace yet. Tap Connect on ${label} again in this browser.`);
         }
@@ -654,10 +649,10 @@
         toolStatus(`Connected ${created.name}. Testing…`);
         try {
           const t = await api(`/v1/tool-connections/${created.id}/test`, { method: "POST" });
-          toolStatus(`${created.name} connected ✓ ${(t.tools||[]).length} tools ready — tap Try it below.`);
-        } catch (err) { toolStatus(`${created.name}: connected, but test ✕ ${err.message}`); }
+          toolStatus(`${created.name} connected ${(t.tools||[]).length} tools ready — tap Try it below.`);
+        } catch (err) { toolStatus(`${created.name}: connected, but test failed: ${err.message}`); }
         loadConnectedTools(); loadToolCatalog();
-      } catch (err) { toolStatus(`Connect ✕ ${err.message}`); loadConnectedTools(); }
+      } catch (err) { toolStatus(`Connect failed: ${err.message}`); loadConnectedTools(); }
       finally { setButtonLoading(connectBtn, false); }
     });
     $("oae-repository-add-toggle").onclick = () => {
@@ -890,7 +885,7 @@
       const sessions = await withTimeout(api(`/v1/history/conversations${query ? `?q=${encodeURIComponent(query)}` : ""}`));
       done();
       $("oae-session-list").innerHTML = sessions.length
-        ? sessions.map(s => `<div class="oae-session-row"><button class="oae-session ${state.conversation?.id === s.id ? "is-current" : ""}" data-id="${esc(s.id)}"><strong>${esc(s.title)}</strong><small>${esc(new Date(s.updated_at).toLocaleDateString())}</small></button><div class="oae-session-actions"><button type="button" data-rename="${esc(s.id)}" aria-label="Rename conversation" title="Rename">✎</button><button type="button" data-archive="${esc(s.id)}" aria-label="Archive conversation" title="Archive">↧</button><button type="button" data-delete="${esc(s.id)}" aria-label="Delete conversation" title="Delete">×</button></div></div>`).join("")
+        ? sessions.map(s => `<div class="oae-session-row"><button class="oae-session ${state.conversation?.id === s.id ? "is-current" : ""}" data-id="${esc(s.id)}"><strong>${esc(s.title)}</strong><small>${esc(new Date(s.updated_at).toLocaleDateString())}</small></button><div class="oae-session-actions"><button type="button" data-rename="${esc(s.id)}" aria-label="Rename conversation" title="Rename"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg></button><button type="button" data-archive="${esc(s.id)}" aria-label="Archive conversation" title="Archive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zM6 9v10h12V9M10 13h4"/></svg></button><button type="button" data-delete="${esc(s.id)}" aria-label="Delete conversation" title="Delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M8 7l1 13h6l1-13"/></svg></button></div></div>`).join("")
         : '<div class="oae-session-empty">No matching conversations.</div>';
       document.querySelectorAll(".oae-session[data-id]").forEach(b => b.onclick = async () => { closeDrawer(); await openSession(b.dataset.id); });
       document.querySelectorAll("[data-rename]").forEach(b => b.onclick = async () => {
@@ -1147,6 +1142,7 @@
         appendLive("Execution approval requested. A separate authorized approver must approve this operation before OAE can mutate the workspace.", {
           authorization_id:gate.authorization_id, status:"pending approval"
         });
+        window.dispatchEvent(new CustomEvent("oae:execution-approval", {detail:{waiting:true}}));
         watchAuthorization(gate.authorization_id);
       }
       } catch (modeError) { toast(modeError.message); }
@@ -1178,7 +1174,7 @@
     const wrap=$("oae-pending-attachments");
     if (!wrap) return;
     wrap.innerHTML = state.pendingFiles.length
-      ? state.pendingFiles.map((file,index) => `<span class="oae-attachment-chip"><span>${esc(file.name)}</span><button type="button" data-remove-attachment="${index}" aria-label="Remove ${esc(file.name)}">×</button></span>`).join("")
+      ? state.pendingFiles.map((file,index) => `<span class="oae-attachment-chip"><span>${esc(file.name)}</span><button type="button" data-remove-attachment="${index}" aria-label="Remove ${esc(file.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span>`).join("")
       : "";
     wrap.querySelectorAll("[data-remove-attachment]").forEach(button => {
       button.onclick=()=> {
@@ -1201,7 +1197,7 @@
     r.onend=()=>{ state.recognition=null; $("oae-mic").classList.remove("recording"); $("oae-attachment-status").textContent="Voice captured"; };
     r.onerror=e=>{ state.recognition=null; $("oae-mic").classList.remove("recording");
       const msg = e?.error === "not-allowed" || e?.error === "service-not-allowed"
-        ? "Microphone permission denied — allow mic access for this site, then tap ● again."
+        ? "Microphone permission denied — allow mic access for this site, then tap the microphone again."
         : `Voice input failed (${e?.error || "unknown"}). You can type instead.`;
       $("oae-attachment-status").textContent = msg; toast(msg); };
     r.start();
@@ -1215,6 +1211,7 @@
         const result=await api(`/v1/conversations/${state.conversation.id}/authorization`);
         const auth=result.authorization;
         if (auth?.id===authorizationId && auth.status==="approved") {
+          window.dispatchEvent(new CustomEvent("oae:execution-approval", {detail:{waiting:false}}));
           bubble.remove();
           appendLive("Execution approved. OAE can now start the governed engineering run.", {
             authorization_id:authorizationId, status:"approved",
@@ -1227,6 +1224,7 @@
           return;
         }
         if (auth?.id===authorizationId && ["rejected","revoked"].includes(auth.status)) {
+          window.dispatchEvent(new CustomEvent("oae:execution-approval", {detail:{waiting:false}}));
           setStatusBubble(bubble, `Execution approval ${auth.status}. No mutation was started.`);
           return;
         }

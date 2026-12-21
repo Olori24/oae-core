@@ -40,9 +40,9 @@ def test_landing_palette_and_mobile_rules():
 
 
 def test_workspace_mode_strip_and_contrast_polish():
-    assert 'class="oae-mode-strip"' in COMMAND_JS
-    assert "Only with your authorization" in COMMAND_JS
-    assert ".oae-mode-strip{" in COMMAND_CSS
+    assert 'class="oae-mode-strip"' not in COMMAND_JS  # UNSLOP: three identical cards cut
+    assert "Execute requires an active governed authorization" in COMMAND_JS
+    assert ".oae-mode-strip" not in COMMAND_CSS
     # Raised muted tones for dark-surface contrast; gold primary action.
     assert "--oae-muted:#a7bcb0" in COMMAND_CSS
     assert ".oae-send{background:var(--oae-gold)" in COMMAND_CSS
@@ -86,7 +86,7 @@ def test_mobile_first_workspace_drawer_composer_controls():
     block = _media_block(COMMAND_CSS, 430)
     assert ".oae-context-line{display:none}" in block  # header cannot clip
     assert ".oae-composer textarea{font-size:16px" in block
-    assert ".oae-mode-strip div{flex:1 1 100%" in block
+    assert ".oae-mode-strip" not in block
     assert "env(safe-area-inset-bottom)" in block
     tablet = _media_block(COMMAND_CSS, 760)
     for rule in (".oae-menu-toggle{width:44px;height:44px",
