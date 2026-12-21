@@ -305,7 +305,7 @@ def existing_reply_for_latest_user(tenant_id: str, conversation_id: str | None,
                 "AND conversation_id=? AND role='user' AND content=? "
                 "ORDER BY created_at DESC LIMIT 1",
                 (tenant_id, conversation_id, last_user_content)).fetchone()
-            conv_id = conversation_id
+            conv_id: str | None = conversation_id
         else:
             user = conn.execute(
                 "SELECT id,conversation_id FROM conversation_messages "
