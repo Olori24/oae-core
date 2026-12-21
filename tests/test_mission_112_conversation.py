@@ -215,9 +215,9 @@ def test_postgres_bootstrap_contains_workspace_foundation():
 def test_command_center_objective_rendering_has_safe_defaults():
     client = TestClient(app)
     script = client.get("/assets/command.js").text
-    assert 'String(meta.intent || "engineering_task").toUpperCase()' in script
-    assert 'String(meta.mode || m.mode || "ask").toUpperCase()' in script
-    assert "const meta=m.metadata?.objective;" in script
+    # Internal intent/mode labels stay out of chat (Advanced/API only).
+    assert "oae-objective-card" not in script
+    assert "ENGINEERING_TASK" not in script
 
 
 def test_conversation_json_metadata_helper_accepts_postgres_dicts():
@@ -238,4 +238,4 @@ def test_command_center_uses_model_reasoning_when_available():
     script = client.get("/assets/command.js").text
     assert '"/v1/ai/respond"' in script
     assert "requestModelResponse" in script
-    assert "technical co-founder" in script
+    assert "Infer premium defaults" in script

@@ -15,7 +15,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from oae.api.auth import TenantPrincipal, require_principal, require_requester_principal
 from oae.api.config import settings
-from oae.api.conversation_routes import assert_conversation_exists, persist_assistant_reply
+from oae.api.conversation_routes import (
+    assert_conversation_exists,
+    existing_reply_for_latest_user,
+    persist_assistant_reply,
+)
 from oae.api.llm_brain import brain_chat, brain_status, brain_tool_plan
 from oae.api.rate_limits import RateLimitExceeded, rate_limiter
 
@@ -74,6 +78,17 @@ def ai_respond(
     if data.conversation_id:
         # Fail before spending model tokens on a reply we cannot store.
         assert_conversation_exists(principal.tenant_id, data.conversation_id)
+    existing = existing_reply_for_latest_user(
+        principal.tenant_id, data.conversation_id, last_user)
+    if existing:
+        return {
+            "response": existing["content"],
+            "model_backed": existing["brain_mode"] == "llm",
+            "brain_mode": existing["brain_mode"],
+            "persisted": True, "deduplicated": True,
+            "conversation_id": existing["conversation_id"],
+            "message_id": existing["message_id"],
+        }
     response, brain_mode = brain_chat(
         principal.tenant_id,
         messages,
