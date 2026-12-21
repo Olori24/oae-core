@@ -193,7 +193,7 @@
             <span>Connected clients (Claude / ChatGPT)</span>
             <div id="oae-clients-list" aria-busy="false"></div>
           </div>
-          <div id="oae-brain-banner" class="oae-brain-banner" hidden><span id="oae-brain-banner-text">LLM not connected — replies are rule-based, not a model.</span><button id="oae-brain-connect" type="button">Connect LLM (free key)</button></div>
+          <div id="oae-brain-banner" class="oae-brain-banner" hidden><span id="oae-brain-banner-text">LLM not connected, replies are rule‑based. Add a free key.</span><button id="oae-brain-connect" type="button" aria-label="Connect LLM with a free key">Connect LLM</button></div>
           <div id="oae-pending-attachments" class="oae-pending-attachments" aria-live="polite"></div>
           <form id="oae-composer-form" class="oae-composer">
             <button id="oae-plus" type="button" class="oae-icon-button oae-plus" aria-label="Add attachment or open advanced settings" aria-haspopup="menu" aria-expanded="false" aria-controls="oae-plus-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -627,13 +627,13 @@
         const banner = $("oae-brain-banner"); if (banner) banner.hidden = !!r.verified;
         const disc = $("oae-brain-disconnect"); if (disc) disc.hidden = false;
         if (r.model) $("oae-brain-model").value = r.model;
-        if (!r.verified) $("oae-brain-banner-text").textContent = "LLM key saved but not verified — replies are still rule-based until a model call succeeds.";
+        if (!r.verified) $("oae-brain-banner-text").textContent = "LLM key saved but not verified. Replies are still rule-based until a model call succeeds.";
       } catch (err) { $("oae-brain-status").textContent = `Brain: ${err.message}`; }
       finally { setButtonLoading(brainBtn, false); }
     });
 
     $("oae-brain-disconnect")?.addEventListener("click", async () => {
-      try { await api("/v1/brain/config", {method:"DELETE"}); const d0=$("oae-brain-disconnect"); if(d0) d0.hidden=true; $("oae-brain-status").textContent="Brain: heuristic — LLM disconnected, key deleted."; const b=$("oae-brain-banner"); if(b){b.hidden=false;$("oae-brain-banner-text").textContent="LLM not connected — replies are rule-based, not a model.";} }
+      try { await api("/v1/brain/config", {method:"DELETE"}); const d0=$("oae-brain-disconnect"); if(d0) d0.hidden=true; $("oae-brain-status").textContent="Brain: heuristic — LLM disconnected, key deleted."; const b=$("oae-brain-banner"); if(b){b.hidden=false;$("oae-brain-banner-text").textContent="LLM not connected, replies are rule‑based. Add a free key.";} }
       catch(err){ $("oae-brain-status").textContent = `Brain: ${err.message}`; }
     });
     const toolKind = $("oae-tool-kind");
@@ -1059,11 +1059,21 @@
     if (!state.conversation) return;
     setComposerBusy(true);
     $("oae-attachment-status").textContent = "Sending to OAE…";
-    const correctionIntent = /\b(fix|change|add|remove|rename|update|correct|adjust|replace)\b/i.test(content || "")
-      || /^make it\b/i.test(content || "");
+    // Greetings/questions/negations are chat, never a build or an
+    // iterate correction -- even when they mention building/fixing
+    // ("how do I build an app?", "how do I fix the colour?").
+    const chatOnly = /^(?:hi+|hello|hey+|good (?:morning|afternoon|evening)|how are you|how far)\b[^?]*[.! ]*$/i.test(content || "")
+      || /\b(?:don'?t|do not|never)\s+(?:(?:want|need)\s+)?(?:to\s+)?(?:build|create|make|develop|launch)\b/i.test(content || "")
+      || (/^(?:explain|describe|tell me (?:about|how|what|why)|what|how (?:do|does|can i|is|are|much)|why|when|where|who|which|should (?:i|we)|(?:is|are|do|does|can|could|would) (?:i|we|it|that|this))\b/i.test(content || "")
+        && !/^(?:can|could|will|would) you (?:please )?(?:build|create|make|develop|launch|add|fix|change)\b/i.test(content || ""))
+      || (/\?\s*$/.test(content || "")
+        && !/^(?:can|could|will|would) you (?:please )?(?:build|create|make|develop|launch|add|fix|change)\b/i.test(content || "")
+        && !/^(?:build|create|make|develop|launch|add|fix|change|rename|remove|update)\b/i.test(content || ""));
+    const correctionIntent = !chatOnly && (/\b(fix|change|add|remove|rename|update|correct|adjust|replace)\b/i.test(content || "")
+      || /^make it\b/i.test(content || ""));
     const wantsIterate = Boolean(correctionIntent && window.OAEPromptMission?.canIterate?.()
       && !/\b(build|create|develop|launch)\b[^.]*\b(app|website|platform|system)\b/i.test(content || ""));
-    const wantsToBuildEarly = !wantsIterate && /\b(build|create|make|develop|launch)\b/i.test(content || "");
+    const wantsToBuildEarly = !chatOnly && !wantsIterate && /\b(build|create|make|develop|launch)\b/i.test(content || "");
     const thinking = content
       ? appendThinking(wantsToBuildEarly ? "Queued — preparing your build plan…" : "OAE is thinking…")
       : null;
@@ -1089,8 +1099,13 @@
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({content,mode:$("oae-mode").value})
       });
-      const wantsToBuild = wantsToBuildEarly || wantsIterate;
-      const model = wantsToBuild ? {text: "", failed: ""} : await requestModelResponse();
+      // Server intent is authoritative; its persisted assistant reply
+      // is already in the conversation, so no second model call (which
+      // used to duplicate / collapse canned replies).
+      const serverIntent = state.conversation.assistant_reply?.intent || "";
+      const wantsToBuild = wantsIterate || serverIntent === "build" || wantsToBuildEarly;
+      const hasPersistedReply = Boolean(state.conversation.assistant_reply?.message_id);
+      const model = (wantsToBuild || hasPersistedReply) ? {text: "", failed: ""} : await requestModelResponse();
 
       input.value=""; input.style.height="auto"; clearThinking(thinking); render();
       if (model.text) appendLive(model.text, {model:true});
@@ -1107,8 +1122,8 @@
         // One conversation: the same message that chats also starts the
         // governed build. Plan/approval/preview live in the bottom sheet.
         appendLive(wantsIterate
-          ? "Applying that correction to your live app — same URL, new version when verified. Watch it in Preview."
-          : "I’m preparing the plan for that build. It will open in Preview for your approval — nothing is generated before you approve.", {
+          ? "Applying that correction to your live app — same URL, new version when verified."
+          : "Plan & preview", {
           html:`<div class="oae-run-card"><span>PLAN &amp; PREVIEW</span><button type="button" class="oae-run-action" data-open-preview>Open preview</button></div>`
         });
         document.querySelector("[data-open-preview]")?.addEventListener("click", () => window.OAEPromptMission?.open());

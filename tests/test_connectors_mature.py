@@ -95,11 +95,12 @@ def test_oauth_flow_creates_connection_without_leaking_token(tmp_path, monkeypat
     assert bad.status_code == 303  # resilient: home with reason, no raw error page
     assert "connect_error=github" in bad.headers["location"]
 
-    # Disconnect clears credential, keeps record.
+    # Disconnect keeps the encrypted credential for one-tap verified
+    # reconnect (Remove/DELETE is the wipe path), keeps record.
     disconnected = client.post(f"/v1/tool-connections/{conn['id']}/disconnect", headers=headers)
     assert disconnected.status_code == 200
     assert disconnected.json()["status"] == "disconnected"
-    assert disconnected.json()["has_credential"] is False
+    assert disconnected.json()["has_credential"] is True
 
 
 def test_token_connect_records_account_and_health(tmp_path, monkeypatch):

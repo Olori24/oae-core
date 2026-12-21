@@ -263,7 +263,22 @@ def encrypt_credential(tenant_id: str, plaintext: str) -> str:
 def decrypt_credential(tenant_id: str, stored: str) -> str:
     if not stored.startswith("v1."):
         raise HTTPException(503, "Stored credential format is not recognised.")
-    raw = base64.urlsafe_b64decode(stored[3:].encode())
+    try:
+        raw = base64.urlsafe_b64decode(stored[3:].encode())
+    except Exception as exc:
+        # Corrupt stored value must surface as JSON detail, not an
+        # unhandled 500 the gateway masks as an HTML 502.
+        raise HTTPException(
+            503,
+            "A saved connection key could not be read on this server. "
+            "Reconnect it once (Tools → Connect) and it will work again.",
+        ) from exc
+    if len(raw) < 48:
+        raise HTTPException(
+            503,
+            "A saved connection key could not be read on this server. "
+            "Reconnect it once (Tools → Connect) and it will work again.",
+        )
     nonce, tag, cipher = raw[:16], raw[16:48], raw[48:]
     for secret in _secrets():
         key = hashlib.sha256(secret + b"|tool-cred|" + tenant_id.encode()).digest()
@@ -273,7 +288,14 @@ def decrypt_credential(tenant_id: str, stored: str) -> str:
                 hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
                 for i in range((len(cipher) // 32) + 1)
             )[: len(cipher)]
-            return bytes(a ^ b for a, b in zip(cipher, stream)).decode()
+            try:
+                return bytes(a ^ b for a, b in zip(cipher, stream)).decode()
+            except UnicodeDecodeError as exc:
+                raise HTTPException(
+                    503,
+                    "A saved connection key could not be read on this server. "
+                    "Reconnect it once (Tools → Connect) and it will work again.",
+                ) from exc
     raise HTTPException(
         503,
         "A saved connection key could not be read on this server. "
@@ -317,7 +339,7 @@ def _http_request(method: str, url: str, *, headers=None, json_body=None) -> htt
         try:
             with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=False) as client:
                 response = client.request(method, current, headers=headers or {}, json=json_body)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             raise HTTPException(502, f"Tool server unreachable: {type(exc).__name__}. Check the URL/token and test again.") from exc
         if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
             current = validate_public_url(urljoin(current, response.headers["location"]))
@@ -500,6 +522,8 @@ def tool_is_read_only(connection: dict, tool_name: str, arguments: dict) -> bool
 # --------------------------------------------------------------------------
 
 def _mcp_rpc(connection: dict, credential: str | None, method: str, params: dict, session: dict) -> Any:
+    if not connection.get("base_url"):
+        raise HTTPException(422, "This MCP connection has no server URL. Reconnect it with the server URL.")
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if credential:
         headers["Authorization"] = f"Bearer {credential}"
@@ -516,7 +540,17 @@ def _mcp_rpc(connection: dict, credential: str | None, method: str, params: dict
         return {}
     message = None
     if text.startswith("{"):
-        message = json.loads(text)
+        try:
+            message = json.loads(text)
+        except json.JSONDecodeError as exc:
+            # HTML error pages / truncated JSON from the MCP server must
+            # reach the user as JSON detail, not an unhandled 500 that
+            # the gateway masks as an HTML 502.
+            raise HTTPException(
+                502,
+                "MCP server returned an unreadable (non-JSON) response. "
+                "Check the server URL/token and test again.",
+            ) from exc
     else:  # SSE framing
         for line in text.splitlines():
             if line.startswith("data:"):
@@ -628,6 +662,17 @@ def discover_tools(connection: dict, credential: str | None) -> list[dict[str, A
     return tools
 
 
+def _response_json(response: httpx.Response, provider: str) -> Any:
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise HTTPException(
+            502,
+            f"{provider} returned an unreadable (non-JSON) response. "
+            "Test the connection again.",
+        ) from exc
+
+
 def execute_tool(connection: dict, credential: str | None, tool_name: str, arguments: dict) -> Any:
     kind = connection["kind"]
     if kind == "mcp_http":
@@ -669,7 +714,7 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
             raise HTTPException(404, "Unknown GitHub tool.")
         if response.status_code >= 400:
             raise HTTPException(502, f"GitHub returned HTTP {response.status_code}.")
-        return response.json()
+        return _response_json(response, "GitHub")
     if kind == "vercel":
         if not credential:
             raise HTTPException(422, "Vercel connection needs an API token credential.")
@@ -711,7 +756,7 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
             raise HTTPException(404, "Unknown Vercel tool.")
         if response.status_code >= 400:
             raise HTTPException(502, f"Vercel returned HTTP {response.status_code}.")
-        return response.json()
+        return _response_json(response, "Vercel")
     if kind == "http_api":
         if tool_name != "request":
             raise HTTPException(404, "Unknown HTTP tool.")
@@ -721,6 +766,8 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
         path = str(arguments.get("path") or "/")
         if not path.startswith("/") or path.startswith("//"):
             raise HTTPException(422, "path must start with a single /.")
+        if not connection.get("base_url"):
+            raise HTTPException(422, "This HTTP connection has no base URL. Reconnect it with a base URL.")
         base = connection["base_url"].rstrip("/")
         url = validate_public_url(base + path)
         if urlparse(url).netloc != urlparse(base).netloc:
@@ -765,6 +812,52 @@ def _credential_for(connection: dict, tenant_id: str) -> str | None:
     return decrypt_credential(tenant_id, stored) if stored else None
 
 
+def _verify_connection(
+    connection: dict, credential: str | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Prove a connection works before anyone claims 'connected'.
+
+    MCP: initialize + tools/list. GitHub/Vercel: provider validation.
+    HTTP API: base URL reachable and credential not rejected.
+    Web: no credential/account to verify.
+    Raises HTTPException with JSON detail on any failure.
+    """
+    kind = connection["kind"]
+    try:
+        if kind in ("mcp_http", "github", "vercel", "web"):
+            tools = discover_tools(connection, credential)
+            return tools, dict(connection.get("_account_info") or {})
+        if kind == "http_api":
+            if not connection.get("base_url"):
+                raise HTTPException(
+                    422, "This HTTP connection has no base URL. "
+                    "Reconnect it with a base URL.")
+            validate_public_url(connection["base_url"])
+            headers = {"User-Agent": "oae-core"}
+            if credential:
+                headers["Authorization"] = f"Bearer {credential}"
+            response = _http_request("GET", connection["base_url"], headers=headers)
+            if response.status_code in (401, 403) and credential:
+                raise HTTPException(
+                    422, "The API rejected this credential (HTTP "
+                    f"{response.status_code}). Paste a valid token and reconnect.")
+            if response.status_code >= 500:
+                raise HTTPException(
+                    502, f"API base URL returned HTTP {response.status_code}. "
+                    "Check the URL and test again.")
+            return [dict(t) for t in BUILTIN_TOOLS[kind]], {}
+        raise HTTPException(422, "Unknown connection kind.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("connection_verify_failed kind=%s", kind)
+        raise HTTPException(
+            502,
+            f"Connection could not be verified ({type(exc).__name__}). "
+            "Check the URL/token and test again.",
+        ) from exc
+
+
 def _run_call(principal: TenantPrincipal, connection: dict, tool_name: str, arguments: dict) -> Any:
     started = time.monotonic()
     args_hash = hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()
@@ -774,6 +867,19 @@ def _run_call(principal: TenantPrincipal, connection: dict, tool_name: str, argu
         _audit(principal.tenant_id, connection["id"], "tool_call_failed", principal.principal_id,
                {"tool": tool_name, "arguments_sha256": args_hash, "error": str(exc.detail)[:300]})
         raise
+    except Exception as exc:
+        # Code-caused failures (bad stored data, unexpected provider
+        # shapes) must return JSON detail, not an unhandled 500 that
+        # the gateway masks as an HTML 502 with no explanation.
+        logger.exception("tool_call_failed kind=%s tool=%s", connection.get("kind"), tool_name)
+        _audit(principal.tenant_id, connection["id"], "tool_call_failed", principal.principal_id,
+               {"tool": tool_name, "arguments_sha256": args_hash,
+                "error": f"{type(exc).__name__}"[:300]})
+        raise HTTPException(
+            502,
+            f"Tool call failed ({type(exc).__name__}). "
+            "Test the connection, then try again.",
+        ) from exc
     _audit(principal.tenant_id, connection["id"], "tool_call_executed", principal.principal_id,
            {"tool": tool_name, "arguments_sha256": args_hash,
             "duration_ms": int((time.monotonic() - started) * 1000)})
@@ -803,11 +909,9 @@ def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depen
     elif body.kind == "github":
         base_url = "https://api.github.com"
     elif body.kind == "vercel":
-        if not body.credential:
-            raise HTTPException(422, "credential (Vercel API token) is required for this kind.")
         base_url = "https://api.vercel.com"
     account_info: dict[str, Any] = {}
-    if body.kind in ("github", "vercel"):
+    if body.kind == "github" or (body.kind == "vercel" and body.credential):
         account_info = validate_builtin(body.kind, body.credential)
     # Re-tapping "Connect now" (or resubmitting the form) used to mint a
     # duplicate row every time. Same kind+name+base_url is the same
@@ -819,22 +923,51 @@ def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depen
             "AND COALESCE(base_url,'')=COALESCE(?,'') ORDER BY created_at DESC",
             (principal.tenant_id, body.kind, body.name, base_url),
         ).fetchone()
+    if not existing and body.kind == "vercel" and not body.credential:
+        raise HTTPException(422, "credential (Vercel API token) is required for this kind.")
     if existing:
+        # Re-tapping Connect is a reconnect: verify with the effective
+        # credential (new one if supplied, otherwise the preserved
+        # stored one) before claiming connected. MCP previously came
+        # back "untested"/stale-connected with its credential wiped.
         existing_id = str(existing[0])
+        existing_conn = _row_to_connection(existing)
+        existing_conn["_credential_encrypted"] = existing[5]
+        effective = body.credential or _credential_for(existing_conn, principal.tenant_id)
+        if body.kind == "vercel" and not effective:
+            raise HTTPException(422, "Vercel needs a token to reconnect. Paste a token from vercel.com/account/tokens.")
+        try:
+            tools, info = _verify_connection(
+                {**existing_conn, "base_url": base_url}, effective)
+        except HTTPException as exc:
+            with db(principal.tenant_id) as conn:
+                conn.execute(
+                    "UPDATE tool_connections SET status='error',last_tested_at=?,"
+                    "last_error=?,updated_at=? WHERE tenant_id=? AND id=?",
+                    (_now(), str(exc.detail)[:300], _now(),
+                     principal.tenant_id, existing_id))
+            _audit(principal.tenant_id, existing_id, "connection_reconnect_failed",
+                   principal.principal_id,
+                   {"kind": body.kind, "error": str(exc.detail)[:300]})
+            raise
+        account_info = info or account_info
         encrypted_new = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
         with db(principal.tenant_id) as conn:
             conn.execute(
-                "UPDATE tool_connections SET status=?,credential_encrypted=COALESCE(?,credential_encrypted),"
-                "auth_method=?,"
-                "account_label=COALESCE(?,account_label),last_error=NULL,updated_at=? "
+                "UPDATE tool_connections SET status='connected',tools=?,"
+                "credential_encrypted=COALESCE(?,credential_encrypted),"
+                "auth_method=?,account_label=COALESCE(?,account_label),"
+                "scopes=?,last_tested_at=?,last_error=NULL,updated_at=? "
                 "WHERE tenant_id=? AND id=?",
-                ("connected" if body.kind != "mcp_http" else str(existing[6]) if str(existing[6]) != "disconnected" else "untested",
-                 encrypted_new, "token" if encrypted_new else str(existing[11] or "token"),
+                (json.dumps(tools), encrypted_new,
+                 "token" if encrypted_new else str(existing[11] or "token"),
                  account_info.get("account_label"),
-                 _now(), principal.tenant_id, existing_id),
+                 json.dumps(account_info.get("scopes") or _json(existing[13], [])),
+                 _now(), _now(), principal.tenant_id, existing_id),
             )
         _audit(principal.tenant_id, existing_id, "connection_reconnected", principal.principal_id,
-               {"kind": body.kind, "name": body.name, "deduplicated": True})
+               {"kind": body.kind, "name": body.name, "deduplicated": True,
+                "tool_count": len(tools)})
         return _public(_get_connection(principal.tenant_id, existing_id))
     connection_id = str(uuid4())
     encrypted = encrypt_credential(principal.tenant_id, body.credential) if body.credential else None
@@ -844,7 +977,7 @@ def create_connection(body: ConnectionCreate, principal: TenantPrincipal = Depen
             "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (connection_id, principal.tenant_id, body.kind, body.name, base_url, encrypted,
-             "connected" if body.kind != "mcp_http" else "untested",
+             "connected" if body.kind not in ("mcp_http", "http_api") else "untested",
              json.dumps(tools), principal.principal_id, _now(), _now(),
              "token" if body.credential else "public", account_info.get("account_label"),
              json.dumps(account_info.get("scopes") or []), _now()),
@@ -883,7 +1016,8 @@ def test_connection(connection_id: str, principal: TenantPrincipal = Depends(req
     if connection["status"] == "disconnected":
         raise HTTPException(409, "This connector is disconnected. Reconnect it before testing.")
     try:
-        tools = discover_tools(connection, _credential_for(connection, principal.tenant_id))
+        tools, info = _verify_connection(
+            connection, _credential_for(connection, principal.tenant_id))
         status = "connected"
     except HTTPException as exc:
         tools, status = connection["tools"], "error"
@@ -893,7 +1027,6 @@ def test_connection(connection_id: str, principal: TenantPrincipal = Depends(req
             conn.execute("UPDATE tool_connections SET status=?,last_tested_at=?,last_error=?,updated_at=? WHERE tenant_id=? AND id=?",
                          (status, _now(), str(exc.detail)[:300], _now(), principal.tenant_id, connection_id))
         raise
-    info = connection.get("_account_info") or {}
     with db(principal.tenant_id) as conn:
         conn.execute("UPDATE tool_connections SET status=?,tools=?,account_label=COALESCE(?,account_label),"
                      "scopes=?,last_tested_at=?,last_error=NULL,updated_at=? WHERE tenant_id=? AND id=?",
@@ -1013,7 +1146,7 @@ def approve_call(approval_id: str, body: ApprovalDecision,
     if claimed != 1:
         raise HTTPException(409, "Approval is no longer pending, or its connector was disconnected.")
     # Re-read after claiming: a disconnect between the first check and the
-    # claim clears the credential, and executing on the stale snapshot
+    # claim revokes the connection, and executing on the stale snapshot
     # would run a write the user just revoked.
     connection = _get_connection(principal.tenant_id, str(row[1]))
     if connection["status"] == "disconnected":
@@ -1291,7 +1424,11 @@ def disconnect_connection(connection_id: str, principal: TenantPrincipal = Depen
     require_requester_principal(principal)
     _get_connection(principal.tenant_id, connection_id)
     with db(principal.tenant_id) as conn:
-        conn.execute("UPDATE tool_connections SET status='disconnected',credential_encrypted=NULL,updated_at=? "
+        # Preserve the encrypted credential so Reconnect is one tap and
+        # can verify the same credential; Remove (DELETE) is the path
+        # that wipes it. Wiping here made MCP reconnect claim
+        # "connected" with no credential and no verification.
+        conn.execute("UPDATE tool_connections SET status='disconnected',updated_at=? "
                      "WHERE tenant_id=? AND id=?", (_now(), principal.tenant_id, connection_id))
         # Pending write approvals die with the disconnect; reconnecting
         # later must not resurrect a stale approved-in-advance write.
@@ -1311,20 +1448,39 @@ def reconnect_connection(connection_id: str, body: ReconnectCreate | None = None
                          principal: TenantPrincipal = Depends(require_principal)):
     require_requester_principal(principal)
     connection = _get_connection(principal.tenant_id, connection_id)
-    credential = (body.credential if body else None) or _credential_for(connection, principal.tenant_id)
+    supplied = body.credential if body else None
+    credential = supplied or _credential_for(connection, principal.tenant_id)
     if connection["kind"] == "vercel" and not credential:
         raise HTTPException(422, "Vercel needs a token to reconnect. Paste a token from vercel.com/account/tokens.")
-    info: dict[str, Any] = {}
-    if connection["kind"] in ("github", "vercel"):
-        info = validate_builtin(connection["kind"], credential)
-    encrypted = encrypt_credential(principal.tenant_id, credential) if credential else None
+    # Verify before claiming connected -- for every kind, MCP included.
+    # On failure stay disconnected (Reconnect stays available), record
+    # the honest error, and return it as JSON detail.
+    try:
+        tools, info = _verify_connection(connection, credential)
+    except HTTPException as exc:
+        with db(principal.tenant_id) as conn:
+            conn.execute(
+                "UPDATE tool_connections SET status='disconnected',"
+                "last_tested_at=?,last_error=?,updated_at=? "
+                "WHERE tenant_id=? AND id=?",
+                (_now(), str(exc.detail)[:300], _now(),
+                 principal.tenant_id, connection_id))
+        _audit(principal.tenant_id, connection_id, "connection_reconnect_failed",
+               principal.principal_id,
+               {"kind": connection["kind"], "error": str(exc.detail)[:300]})
+        raise
+    encrypted_new = encrypt_credential(principal.tenant_id, supplied) if supplied else None
     with db(principal.tenant_id) as conn:
-        conn.execute("UPDATE tool_connections SET status='connected',credential_encrypted=?,"
-                     "account_label=COALESCE(?,account_label),last_error=NULL,updated_at=? "
+        conn.execute("UPDATE tool_connections SET status='connected',tools=?,"
+                     "credential_encrypted=COALESCE(?,credential_encrypted),"
+                     "account_label=COALESCE(?,account_label),scopes=?,"
+                     "last_tested_at=?,last_error=NULL,updated_at=? "
                      "WHERE tenant_id=? AND id=?",
-                     (encrypted, info.get("account_label"), _now(), principal.tenant_id, connection_id))
+                     (json.dumps(tools), encrypted_new, info.get("account_label"),
+                      json.dumps(info.get("scopes") or connection.get("scopes") or []),
+                      _now(), _now(), principal.tenant_id, connection_id))
     _audit(principal.tenant_id, connection_id, "connection_reconnected", principal.principal_id,
-           {"kind": connection["kind"]})
+           {"kind": connection["kind"], "tool_count": len(tools)})
     return _public(_get_connection(principal.tenant_id, connection_id))
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import uuid4
@@ -25,6 +26,8 @@ from oae.api.config import settings
 from oae.api.db import db
 from oae.api.durable_jobs import DurableJobRepository
 from oae.api.job_runner import JobRunner
+from oae.api.llm_brain import brain_chat, chat_intent
+from oae.api.rate_limits import rate_limiter
 from oae.api.worker_authorizations import WorkerAuthorizationError, WorkerAuthorizationRepository
 from oae.api.workspace_manager import WorkspaceManager
 from oae.core.engineering_planner import build_engineering_plan
@@ -173,6 +176,8 @@ def persist_assistant_reply(
     brain_mode: str,
     conversation_id: str | None = None,
     last_user_content: str | None = None,
+    reply_to_message_id: str | None = None,
+    intent: str | None = None,
 ) -> dict | None:
     """Persist a /v1/ai/respond assistant reply into its conversation.
 
@@ -221,31 +226,59 @@ def persist_assistant_reply(
                 return None
         else:
             return None
-        # Deduplicate a retried respond call: same reply already stored
-        # after the latest user message in this conversation.
+        # Deduplicate only an exact retry for the SAME user message.
+        # A new turn that happens to earn the identical canned reply
+        # (second greeting, second general question) is a distinct
+        # persisted reply with its own message_id -- keying dedupe on
+        # reply text + timestamp collapsed those into one message.
         latest_user = conn.execute(
-            "SELECT created_at FROM conversation_messages "
+            "SELECT id,created_at FROM conversation_messages "
             "WHERE tenant_id=? AND conversation_id=? AND role='user' "
             "ORDER BY created_at DESC LIMIT 1",
             (tenant_id, target_id),
         ).fetchone()
-        if latest_user:
-            existing = conn.execute(
-                "SELECT id FROM conversation_messages "
+        reply_to = reply_to_message_id or (str(latest_user[0]) if latest_user else None)
+        if reply_to:
+            rows = conn.execute(
+                "SELECT id,metadata FROM conversation_messages "
                 "WHERE tenant_id=? AND conversation_id=? AND role='assistant' "
-                "AND message_type='ai_reply' AND content=? AND created_at>=? "
-                "ORDER BY created_at DESC LIMIT 1",
-                (tenant_id, target_id, content, latest_user[0]),
-            ).fetchone()
-            if existing:
-                return {"conversation_id": target_id, "message_id": str(existing[0]),
-                        "deduplicated": True}
+                "AND message_type='ai_reply' AND content=? "
+                "ORDER BY created_at DESC LIMIT 10",
+                (tenant_id, target_id, content),
+            ).fetchall()
+            for existing_id, existing_meta in rows:
+                meta = _metadata(existing_meta)
+                if meta.get("reply_to_message_id") == reply_to:
+                    return {"conversation_id": target_id,
+                            "message_id": str(existing_id),
+                            "deduplicated": True}
+                # Legacy rows (pre reply_to) dedupe only when they were
+                # stored after this exact latest user message AND no
+                # newer user turn exists -- i.e. a genuine retry.
+                if not meta.get("reply_to_message_id") and latest_user \
+                        and reply_to == str(latest_user[0]):
+                    created = conn.execute(
+                        "SELECT created_at FROM conversation_messages "
+                        "WHERE id=? AND tenant_id=?",
+                        (existing_id, tenant_id),
+                    ).fetchone()
+                    reply_at = _parse_created_at(created[0]) if created else None
+                    user_at = _parse_created_at(latest_user[1])
+                    if reply_at and user_at and reply_at >= user_at:
+                        return {"conversation_id": target_id,
+                                "message_id": str(existing_id),
+                                "deduplicated": True}
         message_id = str(uuid4())
+        # +1ms: ordering is by created_at alone, so the reply must sort
+        # strictly after the user message it answers.
+        reply_time = (datetime.now(timezone.utc) + timedelta(milliseconds=1)).isoformat()
         conn.execute(
             "INSERT INTO conversation_messages(id,tenant_id,conversation_id,role,content,message_type,metadata,created_at) "
             "VALUES(?,?,?,?,?,?,?,?)",
             (message_id, tenant_id, target_id, "assistant", content, "ai_reply",
-             json.dumps({"brain_mode": brain_mode, "source": "ai_respond"}), _now()),
+             json.dumps({"brain_mode": brain_mode, "source": "ai_respond",
+                         "reply_to_message_id": reply_to, "intent": intent}),
+             reply_time),
         )
         conn.execute(
             "UPDATE conversations SET updated_at=? WHERE id=? AND tenant_id=?",
@@ -257,14 +290,25 @@ def persist_assistant_reply(
 def _objective(content: str, mode: str, conversation: dict) -> dict:
     text = content.strip()
     lower = text.lower()
-    if any(word in lower for word in ("fix", "bug", "error", "broken", "repair")):
+    # Chat intent first: a greeting is not an engineering task and a
+    # question mentioning "build"/"fix" is not a build/repair order.
+    # Substring matching also misfired ("address" -> add, "prefix" ->
+    # fix), so engineering verbs match on word boundaries.
+    chat = chat_intent(text)
+    intent: str
+    if chat in ("greeting", "question", "negated"):
+        intent = chat
+    elif re.search(r"\b(?:fix|bug|error|broken|repair)\b", lower):
         intent = "repair"
-    elif any(word in lower for word in ("build", "add", "create", "implement")):
-        intent = "build"
-    elif any(word in lower for word in ("review", "audit", "security")):
+    elif re.search(r"\b(?:review|audit|security)\b", lower):
         intent = "review"
-    elif any(word in lower for word in ("test", "verify", "check")):
+    elif re.search(r"\b(?:test|verify|check)\b", lower) and chat != "build":
         intent = "verify"
+    elif chat == "build" or re.search(
+            r"\b(?:build|add|create|implement)\b", lower):
+        intent = "build"
+    elif chat == "chat":
+        intent = "chat"
     else:
         intent = "engineering_task"
     return {
@@ -351,25 +395,82 @@ def add_message(
     mode = data.mode or current["mode"]
     objective = _objective(data.content, mode, current)
     now = _now()
+    user_message_id = str(uuid4())
     with db(principal.tenant_id) as conn:
         conn.execute(
             "INSERT INTO conversation_messages(id,tenant_id,conversation_id,role,content,message_type,metadata,created_at) "
             "VALUES(?,?,?,?,?,?,?,?)",
-            (str(uuid4()), principal.tenant_id, conversation_id, "user", data.content, "text",
+            (user_message_id, principal.tenant_id, conversation_id, "user", data.content, "text",
              json.dumps({"objective": objective}), now),
         )
         title = current["title"]
-        if title == "New engineering session":
+        if title == "New engineering session" and objective["intent"] != "greeting":
             title = data.content[:80]
         conn.execute(
             "UPDATE conversations SET mode=?,title=?,updated_at=? WHERE id=? AND tenant_id=?",
             (mode, title, now, conversation_id, principal.tenant_id),
         )
-        # No canned assistant ack is persisted here. The real assistant reply
-        # is persisted server-side by POST /v1/ai/respond (see
-        # persist_assistant_reply), so history shows the actual answer
-        # instead of a generic acknowledgement.
-    return _get(conversation_id, principal.tenant_id)
+    # POSTing a message must answer it: persist a distinct assistant
+    # reply for THIS user message in the same request, instead of
+    # leaving history with a lone user turn until/unless the client
+    # also calls /v1/ai/respond (API dogfood found no reply at all).
+    # Build-shaped turns get a deterministic next-step ack (the mission
+    # pipeline owns the plan/preview); chat turns go through the brain
+    # (LLM when connected, honest context-aware heuristic otherwise).
+    history = [
+        {"role": m["role"], "content": m["content"]}
+        for m in current["messages"] if m["role"] in ("user", "assistant")
+    ] + [{"role": "user", "content": data.content}]
+    intent = objective["intent"]
+    if intent in ("build", "repair", "review", "verify", "engineering_task"):
+        topic = " ".join(data.content.strip().split())[:110]
+        reply = {
+            "build": (f"Got it — “{topic}”. Watch Preview: a new build "
+                      "opens there for your approval before anything is "
+                      "generated; a correction to a live app updates the "
+                      "same URL as a new version."),
+            "repair": (f"Got it — “{topic}”. I’ll treat that as a repair: "
+                       "plan first, then the fix with verification evidence "
+                       "before anything is called done."),
+            "review": (f"Got it — “{topic}”. I’ll treat that as a review and "
+                       "report findings with evidence; no repository mutation "
+                       "without your authorization."),
+            "verify": (f"Got it — “{topic}”. I’ll verify with evidence and "
+                       "report what actually passed or failed."),
+            "engineering_task": (f"Got it — “{topic}”. Tell me if you want a "
+                                 "plan, a build, or an investigation first."),
+        }[intent]
+        brain_mode = "heuristic"
+    else:
+        try:
+            # Same per-tenant cap as /v1/ai/respond: this path can burn
+            # model budget too. Over the cap, answer heuristically
+            # rather than losing the turn.
+            limit = settings.api_control_rate_limit_per_minute
+            if limit > 0:
+                rate_limiter.enforce(
+                    scope="ai-respond", subject=principal.tenant_id,
+                    limit=min(limit, 60))
+            reply, brain_mode = brain_chat(principal.tenant_id, history[-24:])
+        except Exception:
+            # A brain failure must never lose the user's message or
+            # strand the turn without a reply.
+            from oae.api.llm_brain import _heuristic_reply
+
+            reply = _heuristic_reply(data.content, "en", history=history)
+            brain_mode = "heuristic"
+    persisted = persist_assistant_reply(
+        principal.tenant_id, reply, brain_mode=brain_mode,
+        conversation_id=conversation_id,
+        reply_to_message_id=user_message_id, intent=intent,
+    )
+    result = _get(conversation_id, principal.tenant_id)
+    result["assistant_reply"] = {
+        "message_id": persisted["message_id"] if persisted else None,
+        "content": reply, "brain_mode": brain_mode, "intent": intent,
+        "reply_to_message_id": user_message_id,
+    }
+    return result
 
 
 @router.post("/{conversation_id}/plan")
