@@ -1345,16 +1345,18 @@ def apply_correction(mission: dict[str, Any], prompt: str) -> str:
     commerce_intent = any(word in low for word in (
         "shipping", "delivery fee", "vat", "free shipping",
         "payment provider", "paystack", "flutterwave"))
-    if add and "announcement" not in low and not commerce_intent:
+    add_name = " ".join(add.group(1).split()).strip(" .") if add else ""
+    if (add and "announcement" not in low
+            and not any(w in add_name.lower() for w in ("shipping", "delivery fee", "vat"))):
         items = list(brief.get("custom_items") or [])
-        name = " ".join(add.group(1).split()).strip(" .")
+        name = add_name
         price = int(add.group(2).replace(",", ""))
         items = [i for i in items if str(i.get("name", "")).lower() != name.lower()]
         items.append({"name": name, "price": price, "detail": "Added at your request"})
         brief["custom_items"] = items[-30:]
         summaries.append(f"Added {name} at ₦{price:,}")
     remove = re.search(r"(?:remove|delete)\s+(?:the\s+)?(.+?)(?:\s+from|\.|$)", text, re.IGNORECASE)
-    if remove and brief.get("custom_items") and not commerce_intent:
+    if remove and brief.get("custom_items"):
         target = " ".join(remove.group(1).split()).strip(" .")
         kept = [i for i in brief["custom_items"]
                 if target not in str(i.get("name", "")).lower()]
@@ -2126,6 +2128,14 @@ def _decide(
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
     if mission["status"] != "awaiting_approval":
+        # Idempotent decision: a dropped approve response retried by the
+        # client must not error or double-build.
+        gate0 = _stage(mission, "approval")
+        if approved and gate0.get("status") == "completed" and mission["status"] in (
+                "building", "verifying", "deploying", "preview_ready"):
+            return _public(mission, request)
+        if not approved and mission["status"] == "rejected":
+            return _public(mission, request)
         raise HTTPException(
             status_code=409,
             detail=f"Mission is {mission['status']}; the approval gate is not open.",
