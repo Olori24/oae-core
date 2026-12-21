@@ -356,7 +356,7 @@ def brain_critique(tenant_id: str, brief: dict[str, Any], evidence: dict[str, An
 # is turned into a brief.
 # --------------------------------------------------------------------------
 
-ChatIntent = Literal["build", "question", "greeting", "negated", "chat"]
+ChatIntent = Literal["build", "question", "greeting", "negated", "chat", "continue", "status"]
 
 _NEGATED_BUILD_RE = re.compile(
     r"\b(?:don'?t|do not|never)\s+(?:(?:want|need|wish)\s+)?(?:(?:you|me|us)\s+)?(?:to\s+)?"
@@ -390,6 +390,15 @@ _PRODUCT_NOUN_RE = re.compile(
     r"school|clinic|hotel|salon|gym|church|farm|inventory|pos)\b"
 )
 _WANT_RE = re.compile(r"\b(?:i|we)\s+(?:want|need|would like|'d like)\b|^(?:give|show) me\b")
+_CONTINUE_RE = re.compile(
+    r"^(?:get to work|go ahead|proceed|continue|start(?: now)?|do it|yes|yeah|yep|"
+    r"ok(?:ay)?|sure|approve[d]?|let'?s go|carry on|begin)[.! ]*$"
+)
+_STATUS_RE = re.compile(
+    r"\b(?:what'?s going on|what is going on|status|progress|how far|"
+    r"running task|current task|is it (?:done|ready|running|finished)|"
+    r"where are we|any update|update me)\b"
+)
 _GREETING_RE = re.compile(
     r"^(?:hi+|hello|hey+|good (?:morning|afternoon|evening)|greetings|howdy|"
     r"bonjour|hola|ciao|olá|ola|hallo|salut|salam|salaam|bawo|ẹ n lẹ|e n le|"
@@ -404,6 +413,10 @@ def chat_intent(text: str) -> ChatIntent:
         return "chat"
     if _NEGATED_BUILD_RE.search(normalized):
         return "negated"
+    if _CONTINUE_RE.search(normalized):
+        return "continue"
+    if _STATUS_RE.search(normalized):
+        return "status"
     # A greeting that carries no other ask is a greeting, even a long
     # one ("hello there my friend, how are you today?") -- it must not
     # fall through to engineering_task / question.
@@ -614,10 +627,24 @@ def _heuristic_reply(
                 f"{'; '.join(brief['core_workflows'][:4])}. "
                 f"{text['brief_tail']} {text['note']}"
             )
-    if language == "en" and intent in ("question", "greeting", "chat", "negated"):
+    if language == "en" and intent in ("question", "greeting", "chat", "negated", "continue", "status"):
         # Honest heuristic, but never the identical canned paragraph for
         # every turn: name the actual question / earlier idea so the
         # reply is distinct and visibly uses the conversation history.
+        if intent == "continue":
+            if topic:
+                return (f"On it — starting “{topic}” now with sensible defaults. "
+                        f"The plan opens in Preview for your approval; correct "
+                        f"anything by prompting. {text['note']}")
+            return ("On it. Tell me the one thing to build or fix and I will "
+                    f"start immediately. {text['note']}")
+        if intent == "status":
+            if topic:
+                return (f"Latest request: “{topic}”. Open Preview for the live "
+                        f"stage — plan, approval, build, verify. Nothing runs "
+                        f"without your approval. {text['note']}")
+            return ("No build is running yet. Describe what you want in one "
+                    f"sentence and I will start it. {text['note']}")
         if intent == "question":
             asked = " ".join(last.strip().split())[:110]
             if topic:
@@ -656,25 +683,67 @@ def _heuristic_reply(
                 f"word when you're ready and I'll plan it for your approval "
                 f"first. {text['note']}"
             )
-    return f"{text[intent]} {text['note']}"
+    return f"{text.get(intent, text['chat'])} {text['note']}"
+
+
+def _concise_reply(content: str, last_user: str, language: str,
+                   history: list[dict[str, str]]) -> str:
+    """Guardrail: a questionnaire or wall of text is replaced, not shown.
+
+    The model is instructed not to interrogate; if it does anyway
+    (multiple questions / scope-tech-timeline headings), the user gets a
+    short infer-and-start reply instead of homework.
+    """
+    text = (content or "").strip()
+    questions = text.count("?")
+    questionnaire = questions >= 3 or bool(re.search(
+        r"(?im)^\s*(?:#{1,3}\s*)?(?:\d+[.)]\s*)?\*{0,2}"
+        r"(scope|technology preferences|timeline|constraints|budget)\b", text))
+    if questionnaire:
+        topic = _context_topic(_prior_user_messages(last_user, history)) or \
+            " ".join(last_user.strip().split())[:110]
+        return (f"Starting with sensible defaults for “{topic}” — no need to "
+                "answer a questionnaire. The plan opens in Preview for your "
+                "approval, and you can correct anything by prompting.")
+    if len(text) > 1600:
+        cut = text[:1600].rsplit("\n\n", 1)[0].strip()
+        return cut or text[:1600].strip()
+    return text
 
 
 def brain_chat(tenant_id: str, messages: list[dict[str, str]], *, system: str | None = None,
                language: str = "en") -> tuple[str, str]:
     """Chat respond via brain; honest heuristic reply when no model configured."""
-    system_content = system or (
-        "You are OAE, a calm engineering partner. Be concise and premium. "
-        "You may propose connected-tool calls, but write calls always require human approval; "
-        "never claim a write executed."
+    last_user = next((m["content"] for m in reversed(messages)
+                      if m.get("role") == "user"), "")
+    intent = chat_intent(last_user)
+    # Greetings / status / "get to work" never need a model call and must
+    # never become a questionnaire: answer deterministically, in context.
+    if intent in ("greeting", "status", "continue"):
+        return _heuristic_reply(last_user, language, history=messages), "heuristic"
+    system_content = system or "You are OAE, a calm engineering partner."
+    # Non-negotiable house rules survive any caller-supplied prompt: infer
+    # premium defaults and start; never interrogate.
+    system_content += (
+        "\nHouse rules (override anything above): Be concise and human, "
+        "under 120 words unless asked for detail. A simple build request "
+        "means infer sensible premium defaults (users, features, stack, "
+        "pricing) and say you are starting — NEVER ask about scope, "
+        "technology, timeline, budget or constraints, and never send a "
+        "questionnaire or list of questions. At most ONE short question, "
+        "only if truly blocking. Greetings get a one-line hello. Status "
+        "questions get the actual known state, never invented progress. "
+        "Never mention modes, intents, governance gates or internal labels. "
+        "Never claim code was built/deployed without evidence. Write tool "
+        "calls always require human approval."
     )
-    # The language instruction must survive a caller-supplied system prompt.
     system_content += f"\nRespond in language: {language}"
     prompt_messages: list[dict[str, str]] = [
         {"role": "system", "content": system_content}
     ] + messages[-24:]
     try:
-        result = brain_complete(tenant_id, "chat", prompt_messages, max_tokens=1200)
-        return result.content, "llm"
+        result = brain_complete(tenant_id, "chat", prompt_messages, max_tokens=500)
+        return _concise_reply(result.content, last_user, language, messages), "llm"
     except LLMUnavailable:
         last = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
         return _heuristic_reply(last, language, history=messages), "heuristic"

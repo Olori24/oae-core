@@ -37,6 +37,8 @@ DOMAIN_PROMPTS = {
     "restaurant": "Build an app for my restaurant",
     "bakery": "Build an app for my bakery",
     "solar": "Build an app for my solar business",
+    "streaming": "Build a video streaming platform",
+    "game": "Build a GTA like game",
     "booking": "Build a booking app for appointments",
 }
 

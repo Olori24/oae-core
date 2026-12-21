@@ -287,6 +287,47 @@ def persist_assistant_reply(
     return {"conversation_id": target_id, "message_id": message_id, "deduplicated": False}
 
 
+
+def existing_reply_for_latest_user(tenant_id: str, conversation_id: str | None,
+                                   last_user_content: str | None) -> dict | None:
+    """Already-persisted assistant reply to the latest user turn, if any.
+
+    /v1/ai/respond must not generate a second (duplicate) reply when the
+    conversation POST already answered this exact turn.
+    """
+    if not last_user_content:
+        return None
+    _ensure_tables()
+    with db(tenant_id) as conn:
+        if conversation_id:
+            user = conn.execute(
+                "SELECT id FROM conversation_messages WHERE tenant_id=? "
+                "AND conversation_id=? AND role='user' AND content=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, conversation_id, last_user_content)).fetchone()
+            conv_id: str | None = conversation_id
+        else:
+            user = conn.execute(
+                "SELECT id,conversation_id FROM conversation_messages "
+                "WHERE tenant_id=? AND role='user' AND content=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, last_user_content)).fetchone()
+            conv_id = str(user[1]) if user else None
+        if not user:
+            return None
+        rows = conn.execute(
+            "SELECT id,content,metadata FROM conversation_messages "
+            "WHERE tenant_id=? AND conversation_id=? AND role='assistant' "
+            "ORDER BY created_at DESC LIMIT 10",
+            (tenant_id, conv_id)).fetchall()
+    for mid, content, meta in rows:
+        if _metadata(meta).get("reply_to_message_id") == str(user[0]):
+            return {"conversation_id": conv_id, "message_id": str(mid),
+                    "content": str(content),
+                    "brain_mode": _metadata(meta).get("brain_mode", "heuristic")}
+    return None
+
+
 def _objective(content: str, mode: str, conversation: dict) -> dict:
     text = content.strip()
     lower = text.lower()
@@ -296,7 +337,7 @@ def _objective(content: str, mode: str, conversation: dict) -> dict:
     # fix), so engineering verbs match on word boundaries.
     chat = chat_intent(text)
     intent: str
-    if chat in ("greeting", "question", "negated"):
+    if chat in ("greeting", "question", "negated", "continue", "status"):
         intent = chat
     elif re.search(r"\b(?:fix|bug|error|broken|repair)\b", lower):
         intent = "repair"
@@ -384,6 +425,40 @@ def update_conversation(
     return _get(conversation_id, principal.tenant_id)
 
 
+def _prior_objective(conversation: dict) -> str:
+    """Latest substantive user objective (for "get to work" / "go ahead")."""
+    for m in reversed(conversation.get("messages") or []):
+        if m.get("role") != "user":
+            continue
+        meta = (m.get("metadata") or {}).get("objective") or {}
+        if meta.get("intent") in ("build", "repair", "review", "verify",
+                                  "engineering_task"):
+            return str(meta.get("objective") or m.get("content") or "")
+    return ""
+
+
+def _latest_mission_status(tenant_id: str) -> str:
+    """Actual latest build state for status questions; never invented."""
+    try:
+        with db(tenant_id) as conn:
+            row = conn.execute(
+                "SELECT name,status FROM prompt_missions WHERE tenant_id=? "
+                "ORDER BY created_at DESC LIMIT 1", (tenant_id,)).fetchone()
+    except Exception:
+        row = None
+    if not row:
+        return ("No build is running yet. Describe what you want in one "
+                "sentence and I will start it.")
+    name, status = str(row[0]), str(row[1]).replace("_", " ")
+    nxt = {
+        "awaiting approval": "Open Preview and approve to start building.",
+        "preview ready": "Open Preview to see it live.",
+        "failed": "Open Preview to see what failed and retry.",
+        "verification failed": "Open Preview to see what failed and retry.",
+    }.get(status, "Open Preview for the live stage timeline.")
+    return f"“{name}” is {status}. {nxt}"
+
+
 @router.post("/{conversation_id}/messages")
 def add_message(
     conversation_id: str,
@@ -404,7 +479,7 @@ def add_message(
              json.dumps({"objective": objective}), now),
         )
         title = current["title"]
-        if title == "New engineering session" and objective["intent"] != "greeting":
+        if title == "New engineering session" and objective["intent"] not in ("greeting", "continue", "status"):
             title = data.content[:80]
         conn.execute(
             "UPDATE conversations SET mode=?,title=?,updated_at=? WHERE id=? AND tenant_id=?",
@@ -422,30 +497,40 @@ def add_message(
         for m in current["messages"] if m["role"] in ("user", "assistant")
     ] + [{"role": "user", "content": data.content}]
     intent = objective["intent"]
-    if intent in ("build", "repair", "review", "verify", "engineering_task"):
+    prior = _prior_objective(current)
+    effective_objective = data.content
+    if intent == "continue" and prior:
+        effective_objective = prior
+        reply = (f"On it — starting “{prior[:110]}” now with sensible "
+                 "defaults — approve the plan in Preview and I will build "
+                 "it; correct anything by prompting.")
+        brain_mode = "heuristic"
+    elif intent == "status":
+        reply = _latest_mission_status(principal.tenant_id)
+        brain_mode = "heuristic"
+    elif intent == "build":
+        from oae.core.product_builder import heuristic_product_brief
+
+        brief = heuristic_product_brief(data.content)
+        flows = "; ".join(brief["core_workflows"][:3]).lower()
+        reply = (f"Starting now — {brief['product_name']} with {flows}. "
+                 "I inferred the defaults; the plan is in Preview for your "
+                 "approval, and you can correct anything by prompting.")
+        brain_mode = "heuristic"
+    elif intent in ("repair", "review", "verify", "engineering_task"):
         topic = " ".join(data.content.strip().split())[:110]
         reply = {
-            "build": (f"Got it — “{topic}”. Watch Preview: a new build "
-                      "opens there for your approval before anything is "
-                      "generated; a correction to a live app updates the "
-                      "same URL as a new version."),
-            "repair": (f"Got it — “{topic}”. I’ll treat that as a repair: "
-                       "plan first, then the fix with verification evidence "
-                       "before anything is called done."),
-            "review": (f"Got it — “{topic}”. I’ll treat that as a review and "
-                       "report findings with evidence; no repository mutation "
-                       "without your authorization."),
-            "verify": (f"Got it — “{topic}”. I’ll verify with evidence and "
-                       "report what actually passed or failed."),
-            "engineering_task": (f"Got it — “{topic}”. Tell me if you want a "
-                                 "plan, a build, or an investigation first."),
+            "repair": (f"On it — “{topic}”. If this is about your live app, "
+                       "I will apply the fix as a new version on the same "
+                       "URL and verify it. If it is a different codebase, "
+                       "tell me which repository."),
+            "review": f"On it — reviewing “{topic}” and reporting findings with evidence.",
+            "verify": f"On it — verifying “{topic}” and reporting what actually passed or failed.",
+            "engineering_task": f"On it — “{topic}”. I will start with sensible defaults and show the plan in Preview.",
         }[intent]
         brain_mode = "heuristic"
     else:
         try:
-            # Same per-tenant cap as /v1/ai/respond: this path can burn
-            # model budget too. Over the cap, answer heuristically
-            # rather than losing the turn.
             limit = settings.api_control_rate_limit_per_minute
             if limit > 0:
                 rate_limiter.enforce(
@@ -453,8 +538,6 @@ def add_message(
                     limit=min(limit, 60))
             reply, brain_mode = brain_chat(principal.tenant_id, history[-24:])
         except Exception:
-            # A brain failure must never lose the user's message or
-            # strand the turn without a reply.
             from oae.api.llm_brain import _heuristic_reply
 
             reply = _heuristic_reply(data.content, "en", history=history)
@@ -468,6 +551,7 @@ def add_message(
     result["assistant_reply"] = {
         "message_id": persisted["message_id"] if persisted else None,
         "content": reply, "brain_mode": brain_mode, "intent": intent,
+        "objective": effective_objective,
         "reply_to_message_id": user_message_id,
     }
     return result
