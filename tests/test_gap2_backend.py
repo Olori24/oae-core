@@ -512,3 +512,46 @@ def test_approve_is_idempotent_after_drop(tmp_path, monkeypatch):
         f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={})
     assert second.status_code == 200, second.text
     assert second.json()["id"] == mission["id"]
+
+
+def test_first_build_approve_runs_inline_when_durable(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    created = client.post("/v1/tenants", json={"name": "Inline Build Tenant"})
+    headers = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    mission = client.post(
+        "/v1/prompt-missions", headers=headers,
+        json={"prompt": "Build an online shop for my fashion business"},
+    ).json()
+    enqueued = []
+    monkeypatch.setattr(pm, "_durable", lambda: True)
+    monkeypatch.setattr(pm, "_enqueue_stage",
+                        lambda m, stage: enqueued.append(stage) or "job")
+    monkeypatch.setattr(pm, "_drain_durable", lambda: None)
+    approved = client.post(
+        f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={})
+    assert approved.status_code == 200, approved.text
+    # Same response already live: no queue wait for the first build.
+    assert approved.json()["status"] == "preview_ready"
+    assert approved.json()["live_url"]
+    assert enqueued == []
+
+
+def test_first_build_inline_budget_falls_back_to_queue(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    created = client.post("/v1/tenants", json={"name": "Inline Budget Tenant"})
+    headers = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    mission = client.post(
+        "/v1/prompt-missions", headers=headers,
+        json={"prompt": "Build an online shop for my fashion business"},
+    ).json()
+    enqueued = []
+    monkeypatch.setenv("OAE_INLINE_BUILD_BUDGET_SECONDS", "0")
+    monkeypatch.setattr(pm, "_durable", lambda: True)
+    monkeypatch.setattr(pm, "_enqueue_stage",
+                        lambda m, stage: enqueued.append(stage) or "job")
+    monkeypatch.setattr(pm, "_drain_durable", lambda: None)
+    approved = client.post(
+        f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "verifying"  # handed to queue
+    assert enqueued == ["verify"]

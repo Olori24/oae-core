@@ -134,9 +134,13 @@ async def security_headers(request: Request, call_next):
         response.headers["Content-Security-Policy"] = "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'"
     if settings.app_env == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-    response.headers["Cache-Control"] = (
-        "no-store" if request.url.path.startswith(("/v1/", "/mcp", "/oauth/")) else "no-cache"
-    )
+    # Route-set Cache-Control wins (hosted max-age, preview no-store,
+    # manifest); only fill in when the handler set none. API paths
+    # always no-store.
+    if request.url.path.startswith(("/v1/", "/mcp", "/oauth/")):
+        response.headers["Cache-Control"] = "no-store"
+    elif "cache-control" not in response.headers:
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
@@ -149,7 +153,7 @@ def _service_unavailable(request: Request, detail: str) -> JSONResponse:
             "detail": detail,
             "request_id": request_id,
         },
-        headers={"Cache-Control": "no-store", "X-Request-ID": request_id},
+        headers={"Cache-Control": "no-store", "X-Request-ID": request_id, "Retry-After": "5"},
     )
 
 

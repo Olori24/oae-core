@@ -24,11 +24,11 @@ def test_generated_application_is_executable(tmp_path):
         execute_frontend_build=False,
     )
 
-    assert result["status"] == "verified"
+    assert result["status"] == "verified_with_skips"  # frontend build not executed
     assert result["execution"]["backend"]["passed"] is True
     assert result["execution"]["backend"]["returncode"] == 0
-    assert result["execution"]["frontend"]["passed"] is True
-    assert result["execution"]["frontend"]["status"] == "ready"
+    assert result["execution"]["frontend"]["passed"] is False  # skipped, not passed
+    assert result["execution"]["frontend"]["status"] == "skipped"
 
 
 def test_verification_blocks_missing_contract(tmp_path):

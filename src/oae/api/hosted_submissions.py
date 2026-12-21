@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -77,6 +78,18 @@ def catalogue_for(mission: dict[str, Any], spec: Any) -> dict[str, int]:
     return catalogue
 
 
+def _breakdown(subtotal: int, shipping: int = 0, vat: int = 0,
+               zone: str | None = None, vat_rate: float = 0.0) -> dict[str, Any]:
+    return {
+        "subtotal_ngn": int(subtotal),
+        "shipping_ngn": int(shipping),
+        "vat_ngn": int(vat),
+        "vat_rate_percent": vat_rate,
+        "shipping_zone": zone,
+        "total_ngn": int(subtotal) + int(shipping) + int(vat),
+    }
+
+
 def price_submission(
     mission: dict[str, Any],
     spec: Any,
@@ -84,8 +97,17 @@ def price_submission(
     *,
     solar_pricing: dict[str, int],
     catalog: dict[str, int] | None = None,
-) -> tuple[str, list[dict[str, Any]], int]:
-    """Validate against the domain catalogue; return kind, items, total."""
+    commerce: dict[str, Any] | None = None,
+) -> tuple[str, list[dict[str, Any]], int, dict[str, Any]]:
+    """Validate against the domain catalogue; return kind, items, total, breakdown.
+
+    Commerce orders: the stored total is subtotal + shipping zone fee
+    + VAT on the subtotal, exactly as the hosted checkout breakdown
+    shows the customer. Zone comes from details.shipping_zone and is
+    validated against the mission commerce config (default Lagos,
+    matching the hosted page select). Free-shipping threshold and
+    pickup waive the fee. Bookings/solar quotes carry no shipping/VAT.
+    """
     if data.website:
         raise ValueError("Submission could not be accepted")
     if spec.mode == "solar":
@@ -114,6 +136,7 @@ def price_submission(
             "booking",
             [{"name": "Solar installation", "quantity": 1, "unit_price_ngn": total}],
             total,
+            _breakdown(total),
         )
 
     catalogue = catalog if catalog is not None else catalogue_for(mission, spec)
@@ -136,13 +159,37 @@ def price_submission(
             raise ValueError("Choose one service to book")
         if data.scheduled_date is None:
             raise ValueError("Choose a date")
-        return "booking", items, total
-    return "order", items, total
+        return "booking", items, total, _breakdown(total)
+    if commerce:
+        # Accept full config or the compact commerce_summary snapshot.
+        shipping_cfg = commerce.get("shipping") or {}
+        zone_rows = shipping_cfg.get("zones") or commerce.get("shipping_zones") or []
+        zones = {str(z.get("id")): z for z in zone_rows
+                 if isinstance(z, dict) and z.get("id")}
+        zone_id = str(data.details.get("shipping_zone") or "lagos")
+        if zones and zone_id not in zones:
+            raise ValueError("Choose a valid delivery zone")
+        fee = int((zones.get(zone_id) or {}).get("fee_ngn") or 0)
+        threshold = shipping_cfg.get(
+            "free_shipping_threshold_ngn",
+            commerce.get("free_shipping_threshold_ngn"))
+        if zone_id != "pickup" and threshold and total >= int(threshold):
+            fee = 0
+        rate = float((commerce.get("tax") or {}).get(
+            "rate_percent", commerce.get("vat_rate_percent")) or 0)
+        # Half-up to whole naira, matching the hosted page Math.round
+        # (Python round() is banker's and would drift by ₦1).
+        vat = int((Decimal(total) * Decimal(str(rate)) / 100).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP))
+        breakdown = _breakdown(total, fee, vat, zone_id, rate)
+        return "order", items, breakdown["total_ngn"], breakdown
+    return "order", items, total, _breakdown(total)
 
 
 _COLUMNS = (
     "id,slug,mission_id,kind,customer_name,phone,items,total_ngn,"
-    "scheduled_date,status,created_at,updated_at"
+    "scheduled_date,status,created_at,updated_at,"
+    "subtotal_ngn,shipping_ngn,vat_ngn,shipping_zone"
 )
 
 
@@ -163,6 +210,12 @@ def _row_to_submission(row: Any) -> dict[str, Any]:
         "status": str(row[9]),
         "created_at": str(row[10]),
         "updated_at": str(row[11]),
+        # Breakdown columns (migration 0111); legacy rows default to
+        # subtotal = total, no shipping/VAT recorded.
+        "subtotal_ngn": int(row[12]) if len(row) > 12 and row[12] is not None else int(row[7] or 0),
+        "shipping_ngn": int(row[13] or 0) if len(row) > 13 else 0,
+        "vat_ngn": int(row[14] or 0) if len(row) > 14 else 0,
+        "shipping_zone": row[15] if len(row) > 15 else None,
     }
 
 
@@ -175,6 +228,7 @@ def create_submission(
     items: list[dict[str, Any]],
     total_ngn: int,
     now: str,
+    breakdown: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Insert once per slug/idempotency key; return (submission, created)."""
     submission_id = str(uuid4())
@@ -182,8 +236,9 @@ def create_submission(
         row = conn.execute(
             "INSERT INTO hosted_submissions"
             "(id,slug,mission_id,tenant_id,kind,customer_name,phone,items,"
-            "total_ngn,scheduled_date,status,idempotency_key,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?) "
+            "total_ngn,scheduled_date,status,idempotency_key,created_at,updated_at,"
+            "subtotal_ngn,shipping_ngn,vat_ngn,shipping_zone) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?,?,?,?,?) "
             "ON CONFLICT(slug,idempotency_key) DO NOTHING "
             f"RETURNING {_COLUMNS}",
             (
@@ -200,6 +255,10 @@ def create_submission(
                 data.idempotency_key,
                 now,
                 now,
+                int((breakdown or {}).get("subtotal_ngn", total_ngn)),
+                int((breakdown or {}).get("shipping_ngn", 0)),
+                int((breakdown or {}).get("vat_ngn", 0)),
+                (breakdown or {}).get("shipping_zone"),
             ),
         ).fetchone()
         if row:
@@ -284,24 +343,42 @@ HOSTED_SUBMISSION_BRIDGE = """
         details.size_m2 = Number(document.getElementById("size")?.value || 120);
         details.battery_ngn = Number(document.getElementById("battery")?.value || 0);
       }
+      const zoneEl = document.getElementById("shippingZone");
+      if (zoneEl) details.shipping_zone = zoneEl.value;
       if (button) { button.disabled = true; button.textContent = "Sending…"; }
+      // One idempotency key per submit, reused on retry: a dropped or
+      // truncated response retries safely and can never double-order.
+      const payload = JSON.stringify({
+        customer_name: text("custName"),
+        phone: text("custPhone"),
+        items,
+        scheduled_date: text("custDate") || null,
+        details,
+        idempotency_key: key(),
+        website: ""
+      });
       try {
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({
-            customer_name: text("custName"),
-            phone: text("custPhone"),
-            items,
-            scheduled_date: text("custDate") || null,
-            details,
-            idempotency_key: key(),
-            website: ""
-          })
-        });
-        const body = await response.json().catch(() => ({}));
+        let response = null;
+        let body = {};
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            response = await fetch(endpoint, {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: payload
+            });
+            body = await response.json().catch(() => null);
+            if (body !== null) break;
+            // Truncated/non-JSON reply: retry with the same key.
+            if (attempt === 2) body = {};
+          } catch (netError) {
+            if (attempt === 2) throw netError;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+        }
         if (!response.ok) throw new Error(body.detail || "Could not send. Please try again.");
-        if (msg) msg.textContent = body.message || "Sent to the owner. Thank you.";
+        if (msg) msg.textContent = (body.message || "Sent to the owner. Thank you.")
+          + (body.total_ngn ? " Total ₦" + Number(body.total_ngn).toLocaleString() + "." : "");
         form.reset();
         const cart = document.getElementById("cart");
         if (cart) cart.innerHTML = '<p class="muted">Nothing yet.</p>';

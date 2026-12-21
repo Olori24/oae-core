@@ -28,8 +28,8 @@ def test_build_contract_is_verified_without_execution(tmp_path):
 
     result = FrontendBuildVerifier().verify(tmp_path, execute_build=False)
 
-    assert result["status"] == "ready"
-    assert result["passed"] is True
+    assert result["status"] == "skipped"  # honest: not executed, not a pass
+    assert result["passed"] is False
 
 
 def test_missing_build_script_is_blocked(tmp_path):

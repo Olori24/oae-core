@@ -168,24 +168,25 @@ class PostgresWorkspaceRepository:
                     record.created_at,
                 ),
             )
-            for entry in entries:
+            # One multi-values INSERT per chunk instead of one round
+            # trip per file (~41 sequential RTTs on first build).
+            for start in range(0, len(entries), 100):
+                chunk = entries[start:start + 100]
+                placeholders = ",".join("(?,?,?,?,?,?,?,?,?,?)" for _ in chunk)
+                params: list = []
+                for entry in chunk:
+                    params.extend((
+                        entry.id, record.tenant_id, record.id,
+                        entry.relative_path, entry.object_key, entry.sha256,
+                        entry.size_bytes, entry.content_type,
+                        entry.is_executable, entry.created_at,
+                    ))
                 conn.execute(
                     "INSERT INTO workspace_manifest_entries("
                     "id,tenant_id,workspace_id,relative_path,object_key,sha256,size_bytes,"
                     "content_type,is_executable,created_at"
-                    ") VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        entry.id,
-                        record.tenant_id,
-                        record.id,
-                        entry.relative_path,
-                        entry.object_key,
-                        entry.sha256,
-                        entry.size_bytes,
-                        entry.content_type,
-                        entry.is_executable,
-                        entry.created_at,
-                    ),
+                    f") VALUES{placeholders}",
+                    tuple(params),
                 )
             self.event_writer.append(
                 conn,
@@ -342,7 +343,7 @@ class WorkspaceManager:
         )
         return record, manifest
 
-    def provision_greenfield_with_result(self, tenant_id: str, *, name: str, description: str, language: str = "Python", framework: str = "FastAPI", database: str = "SQLite", testing_framework: str = "pytest") -> tuple[WorkspaceRecord, WorkspaceManifest, dict]:
+    def provision_greenfield_with_result(self, tenant_id: str, *, name: str, description: str, language: str = "Python", framework: str = "FastAPI", database: str = "SQLite", testing_framework: str = "pytest", execute_frontend_build: bool = True) -> tuple[WorkspaceRecord, WorkspaceManifest, dict]:
         """Provision a greenfield workspace and retain the generation/verification evidence."""
         if not name.strip() or not description.strip():
             raise WorkspaceError("Greenfield workspace requires a product name and description.")
@@ -355,7 +356,7 @@ class WorkspaceManager:
         reserved = False
         try:
             content_root.mkdir(parents=True, exist_ok=True)
-            mission_result = VerticalSliceMission().run(content_root, name=name[:120], description=description[:4000], language=language, framework=framework, database=database, testing_framework=testing_framework)
+            mission_result = VerticalSliceMission().run(content_root, name=name[:120], description=description[:4000], language=language, framework=framework, database=database, testing_framework=testing_framework, execute_frontend_build=execute_frontend_build)
             entries = self._manifest_entries(tenant_id, workspace_id, content_root, created_at)
             manifest_sha256 = self._manifest_sha256(tenant_id, workspace_id, None, None, WorkspacePurpose.EXECUTION, entries)
             storage_uri = final_root.as_uri()
