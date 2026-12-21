@@ -1342,9 +1342,6 @@ def apply_correction(mission: dict[str, Any], prompt: str) -> str:
     if "whatsapp" in low:
         brief["whatsapp_button"] = True
         summaries.append("WhatsApp ordering button added")
-    commerce_intent = any(word in low for word in (
-        "shipping", "delivery fee", "vat", "free shipping",
-        "payment provider", "paystack", "flutterwave"))
     add_name = " ".join(add.group(1).split()).strip(" .") if add else ""
     if (add and "announcement" not in low
             and not any(w in add_name.lower() for w in ("shipping", "delivery fee", "vat"))):
