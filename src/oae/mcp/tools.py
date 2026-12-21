@@ -80,12 +80,23 @@ _IDEMPOTENCY = _string(
     "does not queue a duplicate.", max_length=200)
 
 
-def _annotations(*, read_only: bool, destructive: bool = False, idempotent: bool = False) -> dict[str, Any]:
+def _annotations(
+    *,
+    read_only: bool,
+    destructive: bool = False,
+    idempotent: bool = False,
+    open_world: bool = True,
+) -> dict[str, Any]:
+    # open_world=False only where the tool touches nothing outside this
+    # tenant's own OAE records (health/identity/list/status reads).
+    # Anything that can reach GitHub, a connected tool, or grant/run
+    # consequential work stays open-world, and approval / connected-tool
+    # calls are destructive: they can change state outside OAE.
     return {
         "readOnlyHint": read_only,
         "destructiveHint": destructive,
         "idempotentHint": idempotent,
-        "openWorldHint": True,
+        "openWorldHint": open_world,
     }
 
 
@@ -95,21 +106,21 @@ TOOLS: list[dict[str, Any]] = [
         "title": "OAE health",
         "description": "Check that the configured OAE API is reachable and its database is healthy. No API key required.",
         "inputSchema": _schema({}),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_whoami",
         "title": "OAE tenant identity",
         "description": "Return the tenant identity bound to the configured API key. Use this first to confirm which tenant/principal the MCP server acts as.",
         "inputSchema": _schema({}),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_list_repositories",
         "title": "List registered repositories",
         "description": "List repositories registered for the authenticated tenant.",
         "inputSchema": _schema({"limit": _LIMIT, "cursor": _CURSOR}),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_register_repository",
@@ -198,7 +209,7 @@ TOOLS: list[dict[str, Any]] = [
         "title": "List missions",
         "description": "List recent missions (jobs) for the authenticated tenant, newest first.",
         "inputSchema": _schema({"limit": _LIMIT, "cursor": _CURSOR}),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_mission_status",
@@ -215,7 +226,7 @@ TOOLS: list[dict[str, Any]] = [
             },
             ["mission_id"],
         ),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_mission_evidence",
@@ -227,7 +238,7 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "inputSchema": _schema(
             {"mission_id": _string("Mission (job) ID.", max_length=120)}, ["mission_id"]),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_list_workspaces",
@@ -236,7 +247,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": _schema(
             {"limit": _LIMIT, "cursor": _CURSOR,
              "repository_id": _string("Optional registered repository ID filter.", max_length=120)}),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_request_authorization",
@@ -263,7 +274,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": _schema(
             {"authorization_id": _string("Worker authorization ID.", max_length=120)},
             ["authorization_id"]),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_approve_authorization",
@@ -281,7 +292,7 @@ TOOLS: list[dict[str, Any]] = [
             },
             ["authorization_id"],
         ),
-        "annotations": _annotations(read_only=False),
+        "annotations": _annotations(read_only=False, destructive=True),
     },
     {
         "name": "oae_revoke_authorization",
@@ -297,7 +308,7 @@ TOOLS: list[dict[str, Any]] = [
         "title": "List connected tools",
         "description": "List this tenant's connected tool sources (external MCP servers, GitHub, HTTP/API, web) and their discovered tools. Credentials are never returned.",
         "inputSchema": _schema({}),
-        "annotations": _annotations(read_only=True, idempotent=True),
+        "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },
     {
         "name": "oae_call_connected_tool",
@@ -308,7 +319,7 @@ TOOLS: list[dict[str, Any]] = [
              "tool_name": _string("Tool name on that connection.", max_length=128),
              "arguments": {"type": "object", "description": "Tool arguments object."}},
             ["connection_id", "tool_name"]),
-        "annotations": _annotations(read_only=False),
+        "annotations": _annotations(read_only=False, destructive=True),
     },
 ]
 

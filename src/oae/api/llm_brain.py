@@ -38,7 +38,11 @@ from oae.core.llm_providers import (
     env_config,
     make_provider,
 )
-from oae.core.product_builder import heuristic_product_brief
+from oae.core.product_builder import (
+    detect_domain,
+    heuristic_product_brief,
+    with_commerce_defaults,
+)
 
 router = APIRouter(prefix="/v1/brain", tags=["brain"])
 
@@ -303,7 +307,9 @@ def brain_brief(tenant_id: str, prompt: str, *, mission_id: str | None = None,
             break
         brief = _validate_brief(_parse_json_object(result.content))
         if brief is not None:
-            return brief, "llm"
+            # Commerce defaults are deterministic, not model-optional:
+            # payments/shipping/VAT/privacy are inferred, never asked.
+            return with_commerce_defaults(brief, detect_domain(prompt).key), "llm"
         messages = messages + [
             {"role": "assistant", "content": result.content[:2000]},
             {"role": "user", "content": f"That was not valid JSON for the schema {_BRIEF_SCHEMA}. Return only corrected JSON."},

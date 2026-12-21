@@ -26,6 +26,7 @@ class ProductBrief:
     missing: list[str]
     domain: str = "booking"
     tagline: str = ""
+    commerce: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -143,6 +144,7 @@ DOMAIN_REGISTRY: dict[str, DomainSpec] = {
             tagline="Browse products, check out in minutes, and manage "
                     "every order from one dashboard.",
             keywords=(("ecommerce", 4), ("e-commerce", 4), ("online store", 4),
+                      ("commerce", 4), ("storefront", 4), ("online shop", 4),
                       ("shop", 3), ("store", 3), ("retail", 3), ("sell", 1)),
             users=("Shoppers", "Store owner", "Sales staff"),
             workflows=("Browse products", "Cart and checkout",
@@ -436,6 +438,195 @@ DOMAIN_REGISTRY: dict[str, DomainSpec] = {
     )
 }
 
+# --------------------------------------------------------------------------
+# Commerce defaults: inferred, never blocking. A commerce/store/shop/
+# ecommerce/restaurant/bakery/fashion (etc.) prompt must not turn into a
+# questionnaire about payments, shipping, tax or privacy before anything
+# builds. OAE assumes Nigerian defaults, labels them editable, and the
+# owner changes them later by prompting a correction ("change Lagos
+# shipping fee to ₦3,000", "use Flutterwave", "VAT 10%"). Payment runs in
+# provider TEST mode with a placeholder checkout: no live charges, and
+# credentials are connected later through secure settings, never chat.
+# --------------------------------------------------------------------------
+
+COMMERCE_DOMAINS = frozenset({
+    "shop", "fashion", "restaurant", "bakery", "pharmacy", "farm",
+})
+
+
+def is_commerce_domain(domain: str | None) -> bool:
+    return str(domain or "") in COMMERCE_DOMAINS
+
+
+def commerce_defaults(provider: str = "Paystack") -> dict[str, Any]:
+    """Deterministic Nigerian commerce defaults (fresh copy per call)."""
+    return {
+        "inferred": True,
+        "blocking": False,
+        "editable_via_iterate": True,
+        "currency": "NGN",
+        "region": "Nigeria",
+        "payment": {
+            "provider": provider,
+            "country": "Nigeria",
+            "mode": "test",
+            "status": "placeholder_test_checkout",
+            "checkout": "test_placeholder",
+            "live_charges": False,
+            "credentials": "connect_later_securely_never_in_chat",
+            "note": (
+                f"{provider} Nigeria test mode: checkout is a placeholder, "
+                "no live charge is made. Connect live credentials later in "
+                "secure settings — never paste keys in chat."
+            ),
+        },
+        "shipping": {
+            "editable": True,
+            "free_shipping_threshold_ngn": 50000,
+            "zones": [
+                {"id": "lagos", "label": "Lagos", "eta": "Same/next day",
+                 "fee_ngn": 2500},
+                {"id": "south_west", "label": "South-West",
+                 "eta": "2-4 days", "fee_ngn": 4500},
+                {"id": "nationwide", "label": "Nationwide",
+                 "eta": "3-7 days", "fee_ngn": 7500},
+                {"id": "pickup", "label": "Pickup", "eta": "Ready for pickup",
+                 "fee_ngn": 0},
+            ],
+            "note": "Editable zone rates; pickup is free. Free delivery on "
+                    "orders at or above the free-shipping threshold.",
+        },
+        "tax": {
+            "type": "VAT",
+            "rate_percent": 7.5,
+            "country": "Nigeria",
+            "applies_to": "subtotal",
+            "editable": True,
+            "region_note": (
+                "Nigeria VAT 7.5% default applied to the subtotal. Confirm "
+                "your registration/status and any region-specific rules "
+                "before live trading; prompt a correction to change the rate."
+            ),
+        },
+        "privacy": {
+            "frameworks": ["NDPA", "GDPR"],
+            "consent": (
+                "Explicit consent checkbox at checkout for order fulfilment; "
+                "marketing consent is separate and opt-in only."
+            ),
+            "retention": (
+                "Order/customer records kept for fulfilment and accounting, "
+                "then deleted or anonymised on the owner's retention schedule."
+            ),
+            "export_delete": (
+                "Owner can export customer/order data and delete a customer's "
+                "records on request (NDPA/GDPR access, export and erasure)."
+            ),
+            "processors": [
+                "OAE hosted app (orders/bookings shown only to the owner)",
+                f"{provider} (test mode only until live credentials are "
+                "connected securely)",
+            ],
+            "note": "Privacy spec inferred by default; review with counsel "
+                    "before live trading.",
+        },
+        "ui_mockups": [
+            {"screen": "Storefront", "shows": "Catalogue, prices in ₦, search/add to cart"},
+            {"screen": "Product detail", "shows": "Item, price, delivery estimate"},
+            {"screen": "Cart & checkout",
+             "shows": "Subtotal, VAT, shipping zone, total, test-mode payment"},
+            {"screen": "Orders admin", "shows": "Order queue, revenue, fulfilment status"},
+        ],
+        "ui_mockups_generated_in_preview": True,
+    }
+
+
+def merge_commerce_config(existing: Any) -> dict[str, Any]:
+    """Defaults overlaid with owner edits (provider/fees/VAT/threshold).
+
+    Old missions whose brief predates commerce defaults heal on render:
+    missing pieces are inferred, explicit edits always win.
+    """
+    config = commerce_defaults()
+    if not isinstance(existing, dict):
+        return config
+    for section in ("payment", "tax", "privacy"):
+        if isinstance(existing.get(section), dict):
+            config[section] = {**config[section], **existing[section]}
+    shipping = existing.get("shipping")
+    if isinstance(shipping, dict):
+        merged = {**config["shipping"], **shipping}
+        zones = {zone["id"]: dict(zone) for zone in config["shipping"]["zones"]}
+        for zone in shipping.get("zones") or []:
+            if isinstance(zone, dict) and zone.get("id") in zones:
+                zones[str(zone["id"])].update(zone)
+        merged["zones"] = list(zones.values())
+        config["shipping"] = merged
+    for key in ("currency", "region", "ui_mockups"):
+        if existing.get(key):
+            config[key] = existing[key]
+    # Processor list must name the provider actually configured.
+    provider = str(config["payment"].get("provider") or "Paystack")
+    processors = config["privacy"].get("processors") or []
+    if not any(provider.lower() in str(item).lower() for item in processors):
+        config["privacy"]["processors"] = [
+            item for item in processors
+            if "paystack" not in str(item).lower()
+            and "flutterwave" not in str(item).lower()
+        ] + [f"{provider} (test mode only until live credentials are "
+             "connected securely)"]
+    return config
+
+
+def commerce_summary(config: dict[str, Any]) -> dict[str, Any]:
+    """Compact evidence form; the full config lives once in the brief."""
+    payment = config.get("payment") or {}
+    shipping = config.get("shipping") or {}
+    tax = config.get("tax") or {}
+    return {
+        "inferred": True,
+        "blocking": False,
+        "currency": config.get("currency", "NGN"),
+        "payment_provider": payment.get("provider"),
+        "payment_mode": payment.get("mode"),
+        "payment_status": payment.get("status"),
+        "live_charges": payment.get("live_charges") is True,
+        "shipping_zones": [
+            {"id": zone.get("id"), "label": zone.get("label"),
+             "eta": zone.get("eta"), "fee_ngn": zone.get("fee_ngn")}
+            for zone in shipping.get("zones") or []
+        ],
+        "free_shipping_threshold_ngn": shipping.get("free_shipping_threshold_ngn"),
+        "vat_rate_percent": tax.get("rate_percent"),
+        "privacy_frameworks": (config.get("privacy") or {}).get("frameworks"),
+        "ui_mockups_generated_in_preview": True,
+    }
+
+
+def with_commerce_defaults(brief: dict[str, Any], domain: str) -> dict[str, Any]:
+    """Inject commerce defaults into a brief; strip blocking questions."""
+    if not is_commerce_domain(domain):
+        return brief
+    brief = dict(brief)
+    brief["commerce"] = merge_commerce_config(brief.get("commerce"))
+    brief["payments"] = True
+    provider = brief["commerce"]["payment"]["provider"]
+    integrations = list(brief.get("integrations") or [])
+    label = f"{provider} (Nigeria, test mode)"
+    if label not in integrations:
+        integrations.append(label)
+    brief["integrations"] = integrations
+    # Inferred defaults are not missing information: never questionnaire
+    # the owner about payments/shipping/tax/privacy before building.
+    brief["missing"] = [
+        item for item in brief.get("missing") or []
+        if not any(word in str(item).lower() for word in (
+            "payment", "shipping", "delivery fee", "tax", "vat",
+            "privacy", "checkout", "provider",
+        ))
+    ]
+    return brief
+
 # Domains that need an explicit scope decision before autonomous build.
 _SCOPE_GATED_DOMAINS = {"school", "clinic"}
 
@@ -570,7 +761,28 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
     wants_payments = _mentions_payments(lower)
     if wants_payments and "Payments and transaction tracking" not in workflows:
         workflows.append("Payments and transaction tracking")
-    if not detailed:
+    commerce = commerce_defaults() if matched and is_commerce_domain(spec.key) else None
+    if commerce:
+        # Inferred Nigerian defaults, not a questionnaire: checkout,
+        # shipping zones, VAT and privacy are assumed and editable.
+        for workflow in (
+            "Checkout with Paystack Nigeria test mode (placeholder, no live charge)",
+            "Shipping zones: Lagos same/next day, South-West, Nationwide, free pickup",
+            "VAT 7.5% (Nigeria) on subtotal, editable rate",
+            "NDPA/GDPR consent, retention, export/delete and processor list",
+        ):
+            if workflow not in workflows:
+                workflows.append(workflow)
+        workflows = workflows[:10]
+        for screen in ("Storefront", "Cart & checkout", "Orders admin"):
+            if screen not in screens:
+                screens.append(screen)
+        for entity in ("Shipment", "TaxRule", "ConsentRecord"):
+            if entity not in entities:
+                entities.append(entity)
+    if commerce:
+        missing = []
+    elif not detailed:
         missing = ["exact target users", "must-have workflow", "deployment preference"]
     elif spec.key in _SCOPE_GATED_DOMAINS:
         missing = ["exact MVP scope", "deployment preference"]
@@ -666,6 +878,8 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
     auth = str(labels.get("auth", "Email/password or organization SSO, to be confirmed"))
     deployment = str(labels.get("deployment", "Web application, deployment target to be confirmed"))
     missing = list(labels["missing"]) if "missing" in labels else missing
+    if commerce:
+        missing = []
     return ProductBrief(
         product_name=product_name,
         problem=text.strip(),
@@ -674,14 +888,15 @@ def _fallback(text: str, language: str = "en") -> ProductBrief:
         screens=screens,
         entities=list(dict.fromkeys(entities)),
         auth=auth,
-        integrations=[],
+        integrations=["Paystack (Nigeria, test mode)"] if commerce else [],
         payments=bool((matched and spec.payments) or _mentions_payments(lower)),
         notifications=bool((matched and spec.notifications) or re.search(
             r"\b(notification|notifications|alert|alerts|sms|reminder|reminders)\b", lower)),
         domain=spec.key,
         tagline=spec.tagline,
+        commerce=commerce,
         deployment=deployment,
-        build_ready=bool(detailed and not missing),
+        build_ready=bool((detailed or commerce) and not missing),
         missing=missing,
     )
 
@@ -716,6 +931,6 @@ Rules: infer conservatively; missing means information genuinely needed before a
             "new product", "new oae product", "product", "",
         }:
             data["product_name"] = fallback.product_name
-        return data
+        return with_commerce_defaults(data, fallback.domain)
     except (AIGatewayUnavailable, ValueError, json.JSONDecodeError):
         return _fallback(text, language).to_dict()

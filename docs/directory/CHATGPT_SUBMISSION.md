@@ -17,7 +17,8 @@ in `docs/directory/chatgpt-plugin/`). Requirements checked 2026-12-18.
 - Website/support/privacy/terms: https://oae.nsos.top{/support,/privacy,/terms}
 - Logo: https://oae.nsos.top/logo.svg (square SVG)
 - MCP: `https://oae.nsos.top/mcp` OAuth (no API-key flow in portal — OAuth only, satisfied)
-- Tools: 17, all with explicit readOnly/destructive/openWorld hints + titles
+- Tools: 17, all with explicit readOnly/destructive/openWorld hints + titles (approve/call_connected destructive; health/whoami/list/status reads openWorld=false)
+- Privacy discloses hosted-app customer name/phone submissions and LLM-provider processing of prompts/briefs when a provider key is connected; documentation lists tools, example prompts and consent/revoke flow (More → Connected clients)
 - No pricing/plans in listing text.
 
 ## Review test cases
@@ -34,5 +35,5 @@ Negative (3):
 
 ## Reviewer demo script (video)
 Connect plugin → consent with reviewer key → health → list missions →
-analyze public repo → status/evidence → show revoke in OAE Advanced → Connected clients.
+analyze public repo → status/evidence → show revoke in OAE More → Connected clients.
 Proven live 2026-12-18: ChatGPT connected, 17 tools, health + whoami ok.

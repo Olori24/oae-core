@@ -6353,7 +6353,7 @@
     },
     "/v1/prompt-missions/{mission_id}/events": {
       "get": {
-        "description": "Long-poll the mission timeline (same pattern as /v1/events/poll).",
+        "description": "Long-poll the mission timeline (same pattern as /v1/events/poll).\n\nThe poll is the client's heartbeat while a build is active, so it\nalso heals: watchdog lease-reclaim/requeue plus a throttled drain\nnudge (BackgroundTasks, so the poll response is never blocked).\nWithout this, a mission whose worker died sat in \"verifying\"\nwhile the client faithfully polled a timeline that never moved.",
         "operationId": "poll_prompt_mission_events_v1_prompt_missions__mission_id__events_get",
         "parameters": [
           {

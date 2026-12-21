@@ -6,7 +6,7 @@
   // conversation screen stays free and calm.
   const KEY = "oae.api_key";
   const MISSION_KEY = "oae.active_prompt_mission";
-  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "", lastPrompt: "", toolApprovals: [], approvalsAt: 0, executionApprovalWaiting: false, submissions: null, submissionsAt: 0, submissionsMission: "" };
+  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "", lastPrompt: "", toolApprovals: [], approvalsAt: 0, approvalsExpanded: false, approvalsBusy: false, approvalsFeedback: "", executionApprovalWaiting: false, submissions: null, submissionsAt: 0, submissionsMission: "" };
   // Premium loaders (premium_css_loaders skill), same OAE family as
   // command.js: Skeleton shimmer rows for the stage list, Orbit dots
   // beside clear status text while a stage runs, Button loading state
@@ -39,23 +39,96 @@
   const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const key = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
 
+  // Typed, retryable API failures. A truncated or non-JSON success body
+  // must never masquerade as {} (that blanked lists and hid approvals);
+  // it throws an ApiError with retryable=true instead. GETs retry up to
+  // 3 times with backoff + jitter on network errors, truncated bodies
+  // and 502/503/504, honouring Retry-After. Writes never auto-retry.
+  // The AbortController timeout covers reading the body, not just the
+  // response headers.
+  class ApiError extends Error {
+    constructor(message, { status = 0, retryable = false, retryAfterMs = 0 } = {}) {
+      super(message);
+      this.name = "ApiError";
+      this.status = status;
+      this.retryable = retryable;
+      this.retryAfterMs = retryAfterMs;
+    }
+  }
+  const apiSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  function apiRetryAfterMs(response) {
+    const raw = response.headers?.get?.("Retry-After");
+    if (!raw) return 0;
+    const secs = Number(raw);
+    const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(raw) - Date.now();
+    return Number.isFinite(ms) ? Math.min(30000, Math.max(0, ms)) : 0;
+  }
+  function apiDetailText(payload, fallback) {
+    const detail = payload?.detail ?? payload?.error;
+    if (typeof detail === "string" && detail) return detail;
+    if (Array.isArray(detail)) return detail.map((i) => i.msg || i.message || "Invalid input").join(" ");
+    if (detail && typeof detail === "object") return detail.message || detail.error || fallback;
+    return fallback;
+  }
   async function api(path, options = {}) {
-    const headers = { ...(options.headers || {}), Authorization: `Bearer ${key()}` };
-    let r;
-    try { r = await fetch(path, { ...options, headers }); }
-    catch (e) {
-      if ((options.method || "GET") !== "GET") throw e;
-      await new Promise((res) => setTimeout(res, 600));
-      r = await fetch(path, { ...options, headers });
+    const method = String(options.method || "GET").toUpperCase();
+    const maxAttempts = method === "GET" ? 4 : 1; // initial try + up to 3 retries
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        const backoff = Math.min(8000, 400 * 2 ** (attempt - 1)) + Math.random() * 250;
+        await apiSleep(Math.max(lastError?.retryAfterMs || 0, backoff));
+      }
+      const headers = { ...(options.headers || {}) };
+      headers.Authorization = `Bearer ${key()}`;
+      if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs ?? 25000);
+      const onCallerAbort = () => controller.abort();
+      if (callerSignal) {
+        if (callerSignal.aborted) controller.abort();
+        else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+      try {
+        const response = await fetch(path, { ...fetchOptions, method, headers, signal: controller.signal });
+        const text = await response.text();
+        let payload = null;
+        let parsed = true;
+        if (text.trim()) {
+          try { payload = JSON.parse(text); } catch { parsed = false; }
+        }
+        if (!response.ok) {
+          throw new ApiError(
+            apiDetailText(payload, `Request failed (${response.status})`),
+            { status: response.status,
+              retryable: [502, 503, 504].includes(response.status),
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        if (response.status === 204) return {};
+        if (!parsed || payload === null) {
+          throw new ApiError(
+            "The service sent an incomplete response. Please try again.",
+            { status: response.status, retryable: true,
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        return payload;
+      } catch (error) {
+        if (error?.name === "AbortError" && !timedOut) throw error; // caller cancelled
+        lastError = error instanceof ApiError ? error
+          : new ApiError(
+              error?.name === "AbortError"
+                ? "The service took too long to respond. Please try again."
+                : "Network error — check your connection and try again.",
+              { retryable: true });
+        if (method !== "GET" || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
+      } finally {
+        clearTimeout(timer);
+        if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+      }
     }
-    if (r.status >= 500 && (options.method || "GET") === "GET") {
-      await new Promise((res) => setTimeout(res, 600));
-      r = await fetch(path, { ...options, headers });
-    }
-    let body = {};
-    try { body = await r.json(); } catch {}
-    if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${r.status})`);
-    return body;
+    throw lastError;
   }
 
   function mount() {
@@ -114,6 +187,7 @@
           </div>
         </div>
         <div id="oae-pm-preview" class="oae-pm-preview" hidden></div>
+        <div id="oae-pm-commerce" class="oae-pm-commerce" hidden></div>
         <div id="oae-pm-submissions" class="oae-pm-submissions" hidden></div>
         <div id="oae-pm-retry" class="oae-pm-gate" hidden>
           <p id="oae-pm-retry-text"></p>
@@ -159,6 +233,14 @@
     restore();
     refreshToolApprovals(true);
     window.addEventListener("focus", () => refreshToolApprovals(true));
+    // Approvals can arrive while the user just watches the chat: poll
+    // every 20s while visible, and refresh the moment the tab returns.
+    setInterval(() => {
+      if (document.visibilityState === "visible") refreshToolApprovals(true);
+    }, 20000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") refreshToolApprovals(true);
+    });
     window.addEventListener("oae:execution-approval", (event) => {
       state.executionApprovalWaiting = !!event.detail?.waiting;
       renderApprovals();
@@ -230,6 +312,16 @@
 
   function message(text) { const el = $("oae-pm-message"); if (el) el.textContent = text || ""; }
 
+  let toastTimer = null;
+  function showToast(text) {
+    const t = $("toast");
+    if (!t) return;
+    t.hidden = false;
+    t.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+  }
+
   const FAILED_STATUSES = ["failed", "verification_failed", "rejected", "blocked"];
   // A build that fails while the sheet is closed used to fail silently:
   // the message lived inside the hidden panel and the toggle dot only
@@ -246,14 +338,7 @@
       toggle.setAttribute("aria-label", `Preview — build ${label}. Open to see what happened and retry.`);
       toggle.firstChild.textContent = `Preview — ${label} `;
     }
-    if (!state.open) {
-      const t = $("toast");
-      if (t) {
-        t.hidden = false;
-        t.textContent = `Build ${label} — tap Preview to see what happened and retry.`;
-        setTimeout(() => { t.hidden = true; }, 6000);
-      }
-    }
+    if (!state.open) showToast(`Build ${label} — tap Preview to see what happened and retry.`);
   }
 
   async function createMission(rawPrompt) {
@@ -303,7 +388,8 @@
       });
       render();
       poll();
-    } catch (e) { message(`${action === "approve" ? "Approval" : "Rejection"} failed: ${e.message}`); if (!state.open) setOpen(true); }
+      return true;
+    } catch (e) { message(`${action === "approve" ? "Approval" : "Rejection"} failed: ${e.message}`); if (!state.open) setOpen(true); return false; }
     finally { setBusy(false); render(); }
   }
 
@@ -352,18 +438,38 @@
   async function poll() {
     if (state.polling || !state.mission) return;
     state.polling = true;
+    // Transient failures (network, truncated body, 502/503/504 — already
+    // retried inside api()) must not kill watching: keep polling with
+    // backoff and only surface after repeated consecutive failures.
+    // Non-transient errors (auth, gone) surface immediately.
+    let failures = 0;
+    let hiccupShown = false;
     try {
       for (let attempt = 0; attempt < 200 && state.mission; attempt++) {
-        const result = await api(
-          `/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/events?after=${state.cursor}&timeout=10`
-        );
-        state.cursor = result.cursor;
-        (result.events || []).forEach(appendEvent);
-        state.mission = result.mission
-          || await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}`);
-        render();
-        if (result.terminal || state.mission.status === "awaiting_approval") break;
-        if (attempt === 199) throw new Error("still not finished after a long wait");
+        try {
+          const result = await api(
+            `/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/events?after=${state.cursor}&timeout=10`
+          );
+          failures = 0;
+          if (hiccupShown) { message(""); hiccupShown = false; }
+          state.cursor = result.cursor;
+          (result.events || []).forEach(appendEvent);
+          state.mission = result.mission
+            || await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}`);
+          render();
+          if (result.terminal || state.mission.status === "awaiting_approval") break;
+          if (attempt === 199) throw new Error("still not finished after a long wait");
+        } catch (e) {
+          if (e?.retryable !== true || attempt === 199) throw e;
+          failures += 1;
+          if (failures >= 5) throw e;
+          if (failures >= 2 && !hiccupShown) {
+            message("Connection hiccup — still watching your build…");
+            hiccupShown = true;
+          }
+          const backoff = Math.min(15000, 1000 * 2 ** (failures - 1)) + Math.random() * 500;
+          await new Promise((res) => setTimeout(res, backoff));
+        }
       }
     } catch (e) {
       // Honest timeout: watching stopped, the build itself may not have.
@@ -406,19 +512,83 @@
     renderApprovals();
   }
 
+  const SENSITIVE_ARG = /(token|secret|password|credential|api[_-]?key|authorization)/i;
+  function approvalArgs(approval) {
+    let args = approval?.arguments;
+    if (typeof args === "string") {
+      try { args = JSON.parse(args); } catch { return { value: args }; }
+    }
+    return args && typeof args === "object" && !Array.isArray(args) ? args : { value: args };
+  }
+  function redactArgs(value) {
+    if (Array.isArray(value)) return value.map(redactArgs);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) =>
+        [k, SENSITIVE_ARG.test(k) ? "[hidden]" : redactArgs(v)]));
+    }
+    return value;
+  }
+  const shortArgValue = (v) => {
+    const text = String(v ?? "");
+    return text.length > 48 ? `${text.slice(0, 47)}…` : text;
+  };
+  // One-line summary from the actual arguments + requester, so the
+  // approver sees what will run without opening anything.
+  function approvalSummary(approval) {
+    const priority = ["repository", "repo", "owner", "title", "name", "project",
+      "path", "url", "method", "branch", "deployment_id", "issue_number",
+      "query", "to", "recipient", "amount", "currency"];
+    const rank = (k) => { const i = priority.indexOf(k); return i === -1 ? priority.length : i; };
+    const entries = Object.entries(approvalArgs(approval))
+      .filter(([, v]) => v !== null && v !== undefined && v !== "" && typeof v !== "object")
+      .sort(([a], [b]) => rank(a) - rank(b));
+    const parts = entries.slice(0, 3).map(([k, v]) =>
+      `${k}: ${SENSITIVE_ARG.test(k) ? "[hidden]" : shortArgValue(v)}`);
+    const requester = approval.requested_by
+      ? ` · requested by ${shortArgValue(approval.requested_by)}` : "";
+    return `${approval.tool_name || "connected tool"}${parts.length ? ` — ${parts.join(" · ")}` : " — no arguments"}${requester}`;
+  }
+
+  let approvalsFeedbackTimer = null;
+  function setApprovalsFeedback(text) {
+    state.approvalsFeedback = text;
+    showToast(text);
+    clearTimeout(approvalsFeedbackTimer);
+    approvalsFeedbackTimer = setTimeout(() => {
+      state.approvalsFeedback = "";
+      renderApprovals();
+    }, 6000);
+  }
+  // Disable every button in the bar while a decision is in flight, so a
+  // second tap cannot race the first (double-approve / approve+reject).
+  function setApprovalsBusy(busy, activeButton, busyLabel) {
+    state.approvalsBusy = busy;
+    const bar = $("oae-approvals-bar");
+    if (!bar) return;
+    bar.setAttribute("aria-busy", busy ? "true" : "false");
+    bar.querySelectorAll("button").forEach((b) => { b.disabled = busy; });
+    if (busy && activeButton) activeButton.textContent = busyLabel;
+  }
+
   async function decideToolApproval(id, action, button) {
-    if (button) { button.disabled = true; button.textContent = action === "approve" ? "Approving…" : "Rejecting…"; }
+    if (state.approvalsBusy) return;
+    setApprovalsBusy(true, button, action === "approve" ? "Approving…" : "Rejecting…");
     try {
       await api(`/v1/tool-call-approvals/${encodeURIComponent(id)}/${action}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
       });
-      message(action === "approve" ? "Approved and executed." : "Tool call rejected.");
+      const text = action === "approve" ? "Approved and executed." : "Tool call rejected.";
+      message(text);
+      setApprovalsFeedback(text);
     } catch (e) {
-      message(/another approver|Approver role|Self-approval/i.test(e.message)
+      const text = /another approver|Approver role|Self-approval/i.test(e.message)
         ? "Another approver must decide this one."
-        : `Approval failed: ${e.message}`);
+        : `Approval failed: ${e.message}`;
+      message(text);
+      setApprovalsFeedback(text);
       setOpen(true);
     } finally {
+      state.approvalsBusy = false;
       await refreshToolApprovals(true);
       renderApprovals();
     }
@@ -428,36 +598,69 @@
     const bar = $("oae-approvals-bar");
     if (!bar) return;
     const mission = state.mission;
+    const disabled = state.approvalsBusy ? " disabled" : "";
     const rows = [];
     if (mission?.status === "awaiting_approval") {
       rows.push(`<div class="oae-approval-row">
-        <span><strong>Plan ready:</strong> ${esc(mission.name || "your build")} is waiting for approval.</span>
+        <span class="oae-approval-summary" title="${esc(`Plan ready: ${mission.name || "your build"} is waiting for approval.`)}"><strong>Plan ready:</strong> ${esc(mission.name || "your build")} is waiting for approval.</span>
         <span class="oae-approval-actions">
-          <button type="button" class="oae-approval-primary" data-approval-mission="approve">Approve &amp; build</button>
-          <button type="button" class="oae-approval-quiet" data-approval-mission="review">Review</button>
-          <button type="button" class="oae-approval-quiet" data-approval-mission="reject">Reject</button>
+          <button type="button" class="oae-approval-primary" data-approval-mission="approve"${disabled}>Approve &amp; build</button>
+          <button type="button" class="oae-approval-quiet" data-approval-mission="review"${disabled}>Review</button>
+          <button type="button" class="oae-approval-quiet" data-approval-mission="reject"${disabled}>Reject</button>
         </span></div>`);
     }
     if (state.executionApprovalWaiting) {
-      rows.push(`<div class="oae-approval-row"><span><strong>Execution approval waiting.</strong> Another approver must decide before OAE can mutate the workspace.</span></div>`);
+      rows.push(`<div class="oae-approval-row"><span class="oae-approval-summary"><strong>Execution approval waiting.</strong> Another approver must decide before OAE can mutate the workspace.</span></div>`);
     }
-    (state.toolApprovals || []).slice(0, 3).forEach((approval) => {
+    (state.toolApprovals || []).forEach((approval) => {
+      const summary = approvalSummary(approval);
+      const details = JSON.stringify(redactArgs(approvalArgs(approval)), null, 2);
       rows.push(`<div class="oae-approval-row">
-        <span><strong>Tool write waiting:</strong> ${esc(approval.tool_name || "connected tool")} needs approval before it runs.</span>
+        <span class="oae-approval-main">
+          <span class="oae-approval-summary" title="${esc(summary)}"><strong>Tool write:</strong> ${esc(summary)}</span>
+          <details class="oae-approval-details"><summary>Details</summary>
+            <pre>${esc(details)}</pre>
+            <small>Requested by ${esc(approval.requested_by || "unknown")}${approval.created_at ? ` · ${esc(approval.created_at)}` : ""}</small>
+          </details>
+        </span>
         <span class="oae-approval-actions">
-          <button type="button" class="oae-approval-primary" data-approval-tool="${esc(approval.id)}" data-approval-action="approve">Approve &amp; run</button>
-          <button type="button" class="oae-approval-quiet" data-approval-tool="${esc(approval.id)}" data-approval-action="reject">Reject</button>
+          <button type="button" class="oae-approval-primary" data-approval-tool="${esc(approval.id)}" data-approval-action="approve"${disabled}>Approve &amp; run</button>
+          <button type="button" class="oae-approval-quiet" data-approval-tool="${esc(approval.id)}" data-approval-action="reject"${disabled}>Reject</button>
         </span></div>`);
     });
-    if ((state.toolApprovals || []).length > 3) {
-      rows.push(`<div class="oae-approval-row"><span>${state.toolApprovals.length - 3} more tool approvals waiting.</span></div>`);
-    }
-    bar.hidden = rows.length === 0;
-    bar.innerHTML = rows.join("");
+    bar.hidden = rows.length === 0 && !state.approvalsFeedback;
+    bar.setAttribute("aria-busy", state.approvalsBusy ? "true" : "false");
+    // Phone: show the first two rows, collapse the rest behind one
+    // expander; the bar itself is height-capped with its own scroll
+    // (prompt-mission.css) so it can never bury the composer.
+    const visible = rows.slice(0, 2);
+    const extra = rows.slice(2);
+    bar.innerHTML =
+      (state.approvalsFeedback
+        ? `<div class="oae-approval-feedback" role="status">${esc(state.approvalsFeedback)}</div>` : "")
+      + visible.join("")
+      + (extra.length ? `
+        <button type="button" class="oae-approval-more" data-approval-more aria-expanded="${state.approvalsExpanded}"${disabled}>${state.approvalsExpanded ? "Show fewer approvals" : `Show ${extra.length} more approval${extra.length === 1 ? "" : "s"}`}</button>
+        <div class="oae-approval-extra"${state.approvalsExpanded ? "" : " hidden"}>${extra.join("")}</div>` : "");
+    const more = bar.querySelector("[data-approval-more]");
+    if (more) more.onclick = () => {
+      state.approvalsExpanded = !state.approvalsExpanded;
+      renderApprovals();
+    };
     bar.querySelectorAll("[data-approval-mission]").forEach((button) => {
-      button.onclick = () => {
-        if (button.dataset.approvalMission === "review") setOpen(true);
-        else decide(button.dataset.approvalMission);
+      button.onclick = async () => {
+        const action = button.dataset.approvalMission;
+        if (action === "review") { setOpen(true); return; }
+        if (state.approvalsBusy) return;
+        setApprovalsBusy(true, button, action === "approve" ? "Approving…" : "Rejecting…");
+        try {
+          const ok = await decide(action);
+          if (ok) setApprovalsFeedback(action === "approve"
+            ? "Plan approved — building now." : "Plan rejected.");
+        } finally {
+          state.approvalsBusy = false;
+          renderApprovals();
+        }
       };
     });
     bar.querySelectorAll("[data-approval-tool]").forEach((button) => {
@@ -508,6 +711,81 @@
         } catch (e) { message(`Could not update submission: ${e.message}`); }
       };
     });
+  }
+
+
+  // Commerce defaults, beginner-simple and visible in the preview:
+  // Paystack test checkout, shipping zones, VAT line, NDPA/GDPR privacy
+  // footer, plus a storefront UI mockup. Rendered defensively from
+  // brief fields when the backend provides them (brief.commerce /
+  // storefront / checkout / commerce_defaults, or flat brief keys);
+  // sensible Nigerian defaults otherwise for commerce domains.
+  // No questionnaire: every default is editable by prompting in chat.
+  const COMMERCE_DOMAINS = ["shop", "fashion", "bakery", "restaurant", "pharmacy", "farm"];
+  function renderCommerce(mission) {
+    const box = $("oae-pm-commerce");
+    if (!box) return;
+    const brief = mission.brief || {};
+    const c = [brief.commerce, brief.storefront, brief.checkout,
+      brief.commerce_defaults, mission.commerce]
+      .find((x) => x && typeof x === "object") || {};
+    const hasFields = Object.keys(c).length > 0
+      || brief.shipping_zones || brief.vat_rate != null || brief.payment_note;
+    const haystack = `${mission.name || ""} ${mission.prompt || ""} ${brief.problem || ""}`.toLowerCase();
+    const isCommerce = hasFields || COMMERCE_DOMAINS.includes(brief.domain)
+      || /\b(shop|store|bakery|restaurant|fashion|boutique|commerce|checkout|paystack|sell|selling|orders?|menu|pharmacy)\b/.test(haystack);
+    if (!isCommerce) { box.hidden = true; box.innerHTML = ""; return; }
+
+    const money = (v) => `₦${Number(v || 0).toLocaleString()}`;
+    const live = String(c.payment_mode || c.paystack_mode || brief.payment_mode || "test").toLowerCase() === "live";
+    const paymentNote = c.payment_note || c.checkout_note || c.paystack_note || brief.payment_note
+      || (live
+        ? "Paystack live checkout is on — real payments go to your Paystack account."
+        : "Paystack test checkout — customers can try paying, but no real money moves until you connect your live Paystack key.");
+    let zones = c.shipping_zones || c.shipping || brief.shipping_zones;
+    if (zones && !Array.isArray(zones) && typeof zones === "object") {
+      zones = Object.entries(zones).map(([name, fee]) => ({ name, fee }));
+    }
+    if (!Array.isArray(zones) || !zones.length) {
+      zones = [{ name: "Lagos", fee: 1500 }, { name: "Nationwide", fee: 3500 }, { name: "Pickup", fee: 0 }];
+    }
+    const zoneText = zones.slice(0, 5).map((z) => typeof z === "string" ? z
+      : `${z.name || z.zone || z.label || "Delivery"} ${Number(z.fee ?? z.price ?? z.amount ?? 0) ? money(z.fee ?? z.price ?? z.amount) : "free"}`).join(" · ");
+    const vatRate = c.vat_rate ?? brief.vat_rate ?? 7.5;
+    const vatIncluded = c.vat_included ?? c.prices_include_vat ?? brief.vat_included ?? true;
+    const vatLine = c.vat_note || brief.vat_note
+      || (vatIncluded ? `Prices include ${vatRate}% VAT.` : `Prices exclude VAT — ${vatRate}% VAT is added at checkout.`);
+    const privacyUrl = c.privacy_url || brief.privacy_url || "/privacy";
+    let products = c.products || brief.products || brief.custom_items || brief.items;
+    if (!Array.isArray(products) || !products.length) {
+      products = {
+        bakery: [{ name: "Sourdough loaf", price: 4500 }, { name: "Birthday cake", price: 25000 }],
+        restaurant: [{ name: "Jollof rice + chicken", price: 6500 }, { name: "Grilled fish", price: 12000 }],
+        fashion: [{ name: "Ankara dress", price: 35000 }, { name: "Classic shirt", price: 18000 }],
+        pharmacy: [{ name: "Vitamin C 1000mg", price: 8500 }, { name: "First-aid kit", price: 15000 }],
+        farm: [{ name: "Fresh eggs (crate)", price: 6000 }, { name: "Organic vegetables box", price: 20000 }],
+      }[brief.domain] || [{ name: "Everyday essential", price: 5000 }, { name: "Premium pick", price: 15000 }];
+    }
+    const items = products.slice(0, 3).map((item) => typeof item === "string"
+      ? { name: item, price: null }
+      : { name: item.name || item.title || "Item", price: item.price ?? item.amount ?? null });
+    const firstPrice = Number(items.find((i) => i.price != null)?.price || 0);
+    const firstZoneFee = Number((zones.find((z) => typeof z === "object") || {}).fee ?? 0);
+
+    box.hidden = false;
+    box.innerHTML = `
+      <p class="oae-pm-kicker">STOREFRONT PREVIEW · SELLING DEFAULTS</p>
+      <div class="oae-pm-mock" role="img" aria-label="Mockup of your storefront checkout">
+        <div class="oae-pm-mock-head"><strong>${esc(mission.name || "Your shop")}</strong><span>Cart · ${items.length}</span></div>
+        ${items.map((i) => `<div class="oae-pm-mock-row"><span>${esc(i.name)}</span><span>${i.price != null ? money(i.price) : ""} <span class="oae-pm-mock-add" aria-hidden="true">Add</span></span></div>`).join("")}
+        <div class="oae-pm-mock-row oae-pm-mock-total"><span>Total with delivery</span><strong>${firstPrice ? money(firstPrice + firstZoneFee) : "—"}</strong></div>
+        <div class="oae-pm-mock-pay" aria-hidden="true">Pay with Paystack${live ? "" : " (test)"}</div>
+        <p class="oae-pm-mock-note">${esc(paymentNote)}</p>
+        <p class="oae-pm-mock-note"><strong>Shipping:</strong> ${esc(zoneText)}</p>
+        <p class="oae-pm-mock-note">${esc(vatLine)}</p>
+        <p class="oae-pm-mock-foot">We protect customer data under Nigeria's NDPA and the GDPR. <a href="${esc(privacyUrl)}" target="_blank" rel="noopener">Privacy policy</a></p>
+      </div>
+      <p class="oae-pm-sub">Change any of this just by chatting — try: “shipping is ₦2,000 in Lagos” · “prices exclude VAT” · “add Ankara dress ₦35,000” · “connect my live Paystack key”.</p>`;
   }
 
   function render() {
@@ -583,6 +861,7 @@
       preview.hidden = true;
       preview.innerHTML = "";
     }
+    renderCommerce(mission);
     const watchdog = mission.watchdog || {};
     const watchdogEl = $("oae-pm-watchdog");
     if (watchdogEl) {

@@ -21,3 +21,13 @@
 .status-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#9aa}
 .status-dot.is-ok{background:#2e9e62}.status-dot.is-off{background:#c0392b}
 @media(max-width:760px){.connector-catalog{grid-template-columns:1fr}.connector-card .button{min-height:48px;flex:1}}
+
+/* One gold primary (#e8c476, same as approvals/command) on this surface;
+   token/custom form collapsed under the catalog. */
+#panel-tools .button-primary{background:#e8c476;border-color:transparent;color:#241a05;box-shadow:none}
+#panel-tools .button-primary:hover:not(:disabled){background:#e8c476}
+.connector-icon{color:#e8c476}
+.connector-error{color:#ffb4a2;font-weight:600}
+.connector-connected{color:#1d7a4c;font-weight:700}
+.tools-custom>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:18px;font-weight:700}
+.tools-custom .tools-form{margin-top:10px}

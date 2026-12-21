@@ -2,18 +2,97 @@
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  async function api(path, options = {}) {
-    const key = window.localStorage.getItem("oae.api_key") || "";
-    const headers = { ...(options.headers || {}) };
-    if (key) headers.Authorization = `Bearer ${key}`;
-    if (options.body) headers["Content-Type"] = "application/json";
-    const response = await fetch(path, { ...options, headers });
-    let payload = {};
-    try { payload = await response.json(); } catch { /* status fallback */ }
-    if (!response.ok && response.status !== 202) {
-      throw new Error(typeof payload.detail === "string" ? payload.detail : `Request failed (${response.status}).`);
+  // Typed, retryable API failures. A truncated or non-JSON success body
+  // must never masquerade as {} (that blanked lists and hid approvals);
+  // it throws an ApiError with retryable=true instead. GETs retry up to
+  // 3 times with backoff + jitter on network errors, truncated bodies
+  // and 502/503/504, honouring Retry-After. Writes never auto-retry.
+  // The AbortController timeout covers reading the body, not just the
+  // response headers.
+  class ApiError extends Error {
+    constructor(message, { status = 0, retryable = false, retryAfterMs = 0 } = {}) {
+      super(message);
+      this.name = "ApiError";
+      this.status = status;
+      this.retryable = retryable;
+      this.retryAfterMs = retryAfterMs;
     }
-    return payload;
+  }
+  const apiSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  function apiRetryAfterMs(response) {
+    const raw = response.headers?.get?.("Retry-After");
+    if (!raw) return 0;
+    const secs = Number(raw);
+    const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(raw) - Date.now();
+    return Number.isFinite(ms) ? Math.min(30000, Math.max(0, ms)) : 0;
+  }
+  function apiDetailText(payload, fallback) {
+    const detail = payload?.detail ?? payload?.error;
+    if (typeof detail === "string" && detail) return detail;
+    if (Array.isArray(detail)) return detail.map((i) => i.msg || i.message || "Invalid input").join(" ");
+    if (detail && typeof detail === "object") return detail.message || detail.error || fallback;
+    return fallback;
+  }
+  async function api(path, options = {}) {
+    const method = String(options.method || "GET").toUpperCase();
+    const maxAttempts = method === "GET" ? 4 : 1; // initial try + up to 3 retries
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        const backoff = Math.min(8000, 400 * 2 ** (attempt - 1)) + Math.random() * 250;
+        await apiSleep(Math.max(lastError?.retryAfterMs || 0, backoff));
+      }
+      const headers = { ...(options.headers || {}) };
+      const storedKey = window.localStorage.getItem("oae.api_key") || "";
+      if (storedKey) headers.Authorization = `Bearer ${storedKey}`;
+      if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs ?? 25000);
+      const onCallerAbort = () => controller.abort();
+      if (callerSignal) {
+        if (callerSignal.aborted) controller.abort();
+        else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+      try {
+        const response = await fetch(path, { ...fetchOptions, method, headers, signal: controller.signal });
+        const text = await response.text();
+        let payload = null;
+        let parsed = true;
+        if (text.trim()) {
+          try { payload = JSON.parse(text); } catch { parsed = false; }
+        }
+        if (!response.ok) {
+          throw new ApiError(
+            apiDetailText(payload, `Request failed (${response.status}).`),
+            { status: response.status,
+              retryable: [502, 503, 504].includes(response.status),
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        if (response.status === 204) return {};
+        if (!parsed || payload === null) {
+          throw new ApiError(
+            "The service sent an incomplete response. Please try again.",
+            { status: response.status, retryable: true,
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        return payload;
+      } catch (error) {
+        if (error?.name === "AbortError" && !timedOut) throw error; // caller cancelled
+        lastError = error instanceof ApiError ? error
+          : new ApiError(
+              error?.name === "AbortError"
+                ? "The service took too long to respond. Please try again."
+                : "Network error — check your connection and try again.",
+              { retryable: true });
+        if (method !== "GET" || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
+      } finally {
+        clearTimeout(timer);
+        if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    }
+    throw lastError;
   }
 
   function message(text, type = "") {
@@ -52,29 +131,70 @@
         api("/v1/tool-connection-events?limit=10"),
         api("/v1/tool-connections/catalog").catch(() => ({ catalog: [] })),
       ]);
+      // Catalog leads (GitHub, Vercel, Web, MCP, HTTP); the token/custom
+      // form stays collapsed below it in index.html.
+      const ORDER = { github: 0, vercel: 1, web: 2, mcp_http: 3, http_api: 4 };
+      const byKind = {};
+      const rank = { connected: 0, error: 1, disconnected: 2 };
+      (connections || []).forEach((c) => {
+        const prev = byKind[c.kind];
+        if (!prev || (rank[c.status] ?? 3) < (rank[prev.status] ?? 3)) byKind[c.kind] = c;
+      });
       const catalogEl = $("tool-catalog");
-      if (catalogEl) catalogEl.innerHTML = (catalog || []).map((c) => {
+      if (catalogEl) catalogEl.innerHTML = [...(catalog || [])]
+        .sort((a, b) => (ORDER[a.kind] ?? 99) - (ORDER[b.kind] ?? 99))
+        .map((c) => {
         const oauth = (c.auth_methods || []).find((m) => m.type === "oauth");
+        const existing = byKind[c.kind];
+        let actions;
+        if (existing && existing.status !== "connected") {
+          // One gold primary: Reconnect (stored credential) or Retry.
+          actions = `
+            <small class="connector-error">${existing.status === "error"
+              ? `Connection error${existing.last_error ? `: ${esc(existing.last_error)}` : ""}`
+              : `Disconnected${existing.account_label ? ` · ${esc(existing.account_label)}` : ""}${existing.has_credential ? " · saved credential kept" : ""}`}</small>
+            <div class="tool-actions">
+              ${existing.status === "error"
+                ? `<button class="button button-primary" type="button" data-tool-test="${esc(existing.id)}">Retry</button>`
+                : `<button class="button button-primary" type="button" data-tool-reconnect="${esc(existing.id)}">Reconnect</button>`}
+              ${oauth?.available
+                ? `<button class="button button-quiet" type="button" data-oauth-connect="${esc(c.kind)}">Use a different account</button>`
+                : `<button class="button button-quiet" type="button" data-different-account="${esc(c.kind)}">Use a different account</button>`}
+            </div>`;
+        } else if (existing) {
+          actions = `<small class="connector-connected">Connected${existing.account_label ? ` as ${esc(existing.account_label)}` : ""}</small>`;
+        } else {
+          actions = `<div class="tool-actions">
+            ${oauth?.available ? `<button class="button button-primary" type="button" data-oauth-connect="${esc(c.kind)}">${esc(oauth.label)}</button>` : ""}
+            <button class="button ${oauth?.available ? "button-quiet" : "button-primary"}" type="button" data-catalog-pick="${esc(c.kind)}">${oauth?.available ? "Use token instead" : "Connect"}</button>
+          </div>`;
+        }
         return `<article class="connector-card">
           <div class="connector-icon" aria-hidden="true">${esc(c.icon || "•")}</div>
           <div class="connector-body"><strong>${esc(c.name)}</strong> <span class="tool-kind">${esc(c.category || "")}</span>
           <small>${esc(c.description)}</small>
           ${(oauth?.scopes || []).map((x) => `<small class="connector-scope">✓ ${esc(x)}</small>`).join("")}
-          ${oauth && !oauth.available ? `<small class="muted">${esc(oauth.setup_hint || "")}</small>` : ""}
+          ${oauth && !oauth.available && !existing ? `<small class="muted">${esc(oauth.setup_hint || "")}</small>` : ""}
           </div>
-          <div class="tool-actions">
-            ${oauth?.available ? `<button class="button button-primary" type="button" data-oauth-connect="${esc(c.kind)}">${esc(oauth.label)}</button>` : ""}
-            <button class="button button-secondary" type="button" data-catalog-pick="${esc(c.kind)}">${oauth?.available ? "Use token instead" : "Connect"}</button>
-          </div></article>`;
+          ${actions}</article>`;
       }).join("");
       $("tool-connections-list").innerHTML = connections.length ? connections.map((c) => `
         <div class="tool-connection">
           <div><strong>${esc(c.name)}</strong> <span class="tool-kind">${esc(c.kind)}</span>
-          <small><span class="status-dot ${c.status === "connected" ? "is-ok" : "is-off"}"></span>${esc(c.status)}${c.account_label ? ` · ${esc(c.account_label)}` : ""} · ${esc(c.auth_method || "token")} · ${(c.tools || []).length} tools${c.last_tested_at ? ` · tested ${esc(c.last_tested_at.slice(0, 10))}` : ""}${c.last_error ? ` · ${esc(c.last_error)}` : ""}</small>
+          <small><span class="status-dot ${c.status === "connected" ? "is-ok" : "is-off"}"></span>${esc(c.status)}${c.account_label ? ` · ${esc(c.account_label)}` : ""} · ${esc(c.auth_method || "token")} · ${(c.tools || []).length} tools${c.last_tested_at ? ` · tested ${esc(c.last_tested_at.slice(0, 10))}` : ""}</small>
+          ${c.status === "error" && c.last_error ? `<small class="connector-error">Last error: ${esc(c.last_error)}</small>` : ""}
+          ${c.status === "disconnected" && c.has_credential ? `<small>Saved credential kept — Reconnect uses it, no token needed.</small>` : ""}
           ${(c.scopes || []).length ? `<small>Scopes: ${esc(c.scopes.join(", "))}</small>` : ""}</div>
           <div class="tool-actions">
-            <button class="button button-secondary" type="button" data-tool-test="${esc(c.id)}">Test &amp; discover</button>
-            ${c.status !== "disconnected" ? `<button class="button button-quiet" type="button" data-tool-disconnect="${esc(c.id)}">Disconnect</button>` : `<button class="button button-secondary" type="button" data-tool-reconnect="${esc(c.id)}">Reconnect</button>`}
+            ${c.status === "disconnected" ? `
+              <button class="button button-primary" type="button" data-tool-reconnect="${esc(c.id)}">Reconnect</button>
+              <button class="button button-quiet" type="button" data-different-account="${esc(c.kind)}">Use a different account</button>`
+            : c.status === "error" ? `
+              <button class="button button-primary" type="button" data-tool-test="${esc(c.id)}">Retry</button>
+              <button class="button button-quiet" type="button" data-tool-disconnect="${esc(c.id)}">Disconnect</button>`
+            : `
+              <button class="button button-secondary" type="button" data-tool-test="${esc(c.id)}">Test &amp; discover</button>
+              <button class="button button-quiet" type="button" data-tool-disconnect="${esc(c.id)}">Disconnect</button>`}
             <button class="button button-quiet" type="button" data-tool-delete="${esc(c.id)}">Remove</button>
           </div>
           <div class="tool-tools">${(c.tools || []).map((t) => `<span class="tool-chip" title="${esc(t.description || "")}">${esc(t.name)}${t.read_only ? "" : " · approval"}</span>`).join("")}</div>
@@ -131,6 +251,7 @@
       const reconnect = event.target.closest("[data-tool-reconnect]");
       const oauthBtn = event.target.closest("[data-oauth-connect]");
       const pick = event.target.closest("[data-catalog-pick]");
+      const different = event.target.closest("[data-different-account]");
       const actionBtn = test || del || disconnect || reconnect || oauthBtn || approve || reject;
       const busyVerb = test ? "Testing…" : del ? "Removing…" : disconnect ? "Disconnecting…" : reconnect ? "Reconnecting…"
         : oauthBtn ? "Connecting…" : approve ? "Running…" : reject ? "Rejecting…" : "";
@@ -142,7 +263,15 @@
         if (reconnect) { const r = await api(`/v1/tool-connections/${reconnect.dataset.toolReconnect}/reconnect`, { method: "POST", body: "{}" }); message(`Reconnected ✓ ${(r.tools || []).length} tools verified.`, "success"); refresh(); }
         if (disconnect) { await api(`/v1/tool-connections/${disconnect.dataset.toolDisconnect}/disconnect`, { method: "POST" }); message("Disconnected. Credential kept for one-tap reconnect — Remove wipes it.", "success"); refresh(); }
         if (oauthBtn) { const r = await api(`/v1/tool-connections/oauth/${oauthBtn.dataset.oauthConnect}/start`, { method: "POST", body: JSON.stringify({ name: oauthBtn.dataset.oauthConnect }) }); window.location.href = r.authorize_url; }
-        if (pick) { kind.value = pick.dataset.catalogPick; kind.dispatchEvent(new Event("change")); $("tool-name").focus(); }
+        if (pick || different) {
+          kind.value = (pick || different).dataset.catalogPick || different.dataset.differentAccount;
+          kind.dispatchEvent(new Event("change"));
+          const details = $("tool-custom-details");
+          if (details) details.open = true;
+          if (different) message("Paste a token for the other account, then tap Connect.");
+          ($("tool-credential") || $("tool-name")).focus();
+          details?.scrollIntoView({ block: "nearest" });
+        }
         if (approve) { await api(`/v1/tool-call-approvals/${approve.dataset.approvalApprove}/approve`, { method: "POST", body: "{}" }); message("Approved and executed.", "success"); refresh(); }
         if (reject) { await api(`/v1/tool-call-approvals/${reject.dataset.approvalReject}/reject`, { method: "POST", body: "{}" }); refresh(); }
       } catch (error) { message(`Failed: ${error.message} — tap the action again to retry.`); }

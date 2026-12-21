@@ -10,37 +10,96 @@
     })[char]);
   }
 
-  function errorText(payload, fallback = "The request could not be completed.") {
+  // Typed, retryable API failures. A truncated or non-JSON success body
+  // must never masquerade as {} (that blanked lists and hid approvals);
+  // it throws an ApiError with retryable=true instead. GETs retry up to
+  // 3 times with backoff + jitter on network errors, truncated bodies
+  // and 502/503/504, honouring Retry-After. Writes never auto-retry.
+  // The AbortController timeout covers reading the body, not just the
+  // response headers.
+  class ApiError extends Error {
+    constructor(message, { status = 0, retryable = false, retryAfterMs = 0 } = {}) {
+      super(message);
+      this.name = "ApiError";
+      this.status = status;
+      this.retryable = retryable;
+      this.retryAfterMs = retryAfterMs;
+    }
+  }
+  const apiSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  function apiRetryAfterMs(response) {
+    const raw = response.headers?.get?.("Retry-After");
+    if (!raw) return 0;
+    const secs = Number(raw);
+    const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(raw) - Date.now();
+    return Number.isFinite(ms) ? Math.min(30000, Math.max(0, ms)) : 0;
+  }
+  function apiDetailText(payload, fallback) {
     const detail = payload?.detail ?? payload?.error;
-    if (typeof detail === "string") return detail;
-    if (Array.isArray(detail)) return detail.map((item) => item.msg || item.message || "Invalid input").join(" ");
+    if (typeof detail === "string" && detail) return detail;
+    if (Array.isArray(detail)) return detail.map((i) => i.msg || i.message || "Invalid input").join(" ");
     if (detail && typeof detail === "object") return detail.message || detail.error || fallback;
     return fallback;
   }
-
   async function api(path, options = {}) {
-    const headers = { ...(options.headers || {}) };
-    if (state.key) headers.Authorization = `Bearer ${state.key}`;
-    if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    // Bounded wait: a hung function must surface as a retryable error,
-    // not a button spinning forever (create-workspace 500/504 reports).
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    let response;
-    try {
-      response = await fetch(path, { ...options, headers, signal: controller.signal });
-    } catch (error) {
-      if (error?.name === "AbortError") {
-        throw new Error("The service took too long to respond. Please try again.");
+    const method = String(options.method || "GET").toUpperCase();
+    const maxAttempts = method === "GET" ? 4 : 1; // initial try + up to 3 retries
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        const backoff = Math.min(8000, 400 * 2 ** (attempt - 1)) + Math.random() * 250;
+        await apiSleep(Math.max(lastError?.retryAfterMs || 0, backoff));
       }
-      throw error;
-    } finally {
-      clearTimeout(timer);
+      const headers = { ...(options.headers || {}) };
+      if (state.key) headers.Authorization = `Bearer ${state.key}`;
+      if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs ?? 25000);
+      const onCallerAbort = () => controller.abort();
+      if (callerSignal) {
+        if (callerSignal.aborted) controller.abort();
+        else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+      try {
+        const response = await fetch(path, { ...fetchOptions, method, headers, signal: controller.signal });
+        const text = await response.text();
+        let payload = null;
+        let parsed = true;
+        if (text.trim()) {
+          try { payload = JSON.parse(text); } catch { parsed = false; }
+        }
+        if (!response.ok) {
+          throw new ApiError(
+            apiDetailText(payload, `Request failed (${response.status}).`),
+            { status: response.status,
+              retryable: [502, 503, 504].includes(response.status),
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        if (response.status === 204) return {};
+        if (!parsed || payload === null) {
+          throw new ApiError(
+            "The service sent an incomplete response. Please try again.",
+            { status: response.status, retryable: true,
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        return payload;
+      } catch (error) {
+        if (error?.name === "AbortError" && !timedOut) throw error; // caller cancelled
+        lastError = error instanceof ApiError ? error
+          : new ApiError(
+              error?.name === "AbortError"
+                ? "The service took too long to respond. Please try again."
+                : "Network error — check your connection and try again.",
+              { retryable: true });
+        if (method !== "GET" || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
+      } finally {
+        clearTimeout(timer);
+        if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+      }
     }
-    let payload = {};
-    try { payload = await response.json(); } catch { /* keep the status-based fallback */ }
-    if (!response.ok) throw new Error(errorText(payload, `Request failed (${response.status}).`));
-    return payload;
+    throw lastError;
   }
 
   function setMessage(target, message = "", type = "") {

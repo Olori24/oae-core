@@ -367,10 +367,10 @@
   .oae-plus-menu{left:12px;bottom:calc(150px + env(safe-area-inset-bottom))}
 }
 
-.oae-brain-banner{display:flex;gap:.6rem;align-items:center;justify-content:space-between;max-width:1000px;width:100%;margin:0 auto 8px;padding:.55rem .8rem;border:1px solid rgba(234,179,8,.45);border-radius:12px;background:rgba(234,179,8,.08);color:#fde68a;font:500 12px system-ui,sans-serif}
+.oae-brain-banner{display:flex;gap:.6rem;align-items:center;justify-content:space-between;max-width:1000px;width:100%;margin:0 auto 8px;padding:.55rem .8rem;border:1px solid rgba(232,196,118,.45);border-radius:12px;background:rgba(232,196,118,.08);color:#fde68a;font:500 12px system-ui,sans-serif}
 .oae-brain-banner[hidden]{display:none}
-.oae-brain-banner button{min-height:44px;flex:0 0 auto;border:0;border-radius:999px;background:#facc15;color:#111827;font:700 12px system-ui,sans-serif;padding:.5rem .9rem;cursor:pointer}
-.oae-brain-form a{color:#facc15;font-size:12px;align-self:center}
+.oae-brain-banner button{min-height:44px;flex:0 0 auto;border:0;border-radius:999px;background:var(--oae-gold,#e8c476);color:#241a05;font:700 12px system-ui,sans-serif;padding:.5rem .9rem;cursor:pointer}
+.oae-brain-form a{color:var(--oae-gold,#e8c476);font-size:12px;align-self:center}
 #oae-brain-hint{flex-basis:100%;font-size:11px;color:#93b39e}
 
 .oae-skel-w40{width:40%}.oae-skel-w44{width:44%}.oae-skel-w58{width:58%}.oae-skel-w72{width:72%}.oae-skel-w92{width:92%}
@@ -385,9 +385,9 @@
 .oae-brain-field{display:flex;flex-direction:column;gap:.3rem;width:100%}
 .oae-brain-field>span{font:600 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#9fc3ab}
 .oae-brain-field select,.oae-brain-field input{display:block;width:100%;min-height:48px;font-size:16px;padding:.65rem .8rem;border-radius:12px;border:1px solid rgba(154,232,190,.35);background:#091910;color:#e6f4ec;outline:none;box-sizing:border-box}
-.oae-brain-key-field input{border-color:rgba(250,204,21,.65);background:#0c1f14}
-.oae-brain-field input:focus,.oae-brain-field select:focus{border-color:#facc15;box-shadow:0 0 0 3px rgba(250,204,21,.25)}
-.oae-brain-connect-btn{min-height:52px;width:100%;border:0;border-radius:999px;background:#facc15;color:#111827;font:800 15px system-ui,sans-serif;cursor:pointer}
+.oae-brain-key-field input{border-color:rgba(232,196,118,.65);background:#0c1f14}
+.oae-brain-field input:focus,.oae-brain-field select:focus{border-color:var(--oae-gold,#e8c476);box-shadow:0 0 0 3px rgba(232,196,118,.25)}
+.oae-brain-connect-btn{min-height:52px;width:100%;border:0;border-radius:999px;background:var(--oae-gold,#e8c476);color:#241a05;font:800 15px system-ui,sans-serif;cursor:pointer}
 .oae-brain-secondary{display:flex;gap:.6rem;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .oae-brain-secondary a,.oae-brain-secondary button{min-height:44px;display:inline-flex;align-items:center}
 @media(max-width:760px){.oae-brain-form .oae-brain-field,.oae-tools-form .oae-input-mini{display:flex}}
@@ -410,9 +410,9 @@
    212px of bottom chrome. Now Send is the only filled primary, the
    banner is a compact honest status row with an outline action, and
    its words stay fully visible (risk is never hidden to save space). */
-.oae-brain-banner{padding:.25rem .25rem .25rem .85rem;border-radius:20px;background:rgba(234,179,8,.05);line-height:1.35}
-.oae-brain-banner button{border:1px solid rgba(250,204,21,.55);background:transparent;color:#fde68a}
-.oae-brain-banner button:hover{background:rgba(250,204,21,.12)}
+.oae-brain-banner{padding:.25rem .25rem .25rem .85rem;border-radius:20px;background:rgba(232,196,118,.05);line-height:1.35}
+.oae-brain-banner button{border:1px solid rgba(232,196,118,.55);background:transparent;color:#fde68a}
+.oae-brain-banner button:hover{background:rgba(232,196,118,.12)}
 @media(max-width:760px){
   .oae-brain-banner{gap:.5rem;margin-bottom:6px;font-size:12px}
   .oae-brain-banner button{padding:.5rem .8rem;white-space:nowrap}
@@ -435,3 +435,13 @@
 .oae-menu-toggle svg,.oae-drawer-close svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 
 .oae-session-actions svg,.oae-attachment-chip svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+/* Connectors: catalog first, token/custom form collapsed below it.
+   One gold primary (--oae-gold) for Connect/Reconnect/Retry. */
+.oae-tools-custom{width:100%}
+.oae-tools-custom>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--oae-gold,#e8c476);font:650 13px system-ui,sans-serif}
+.oae-tools-custom .oae-tools-form{margin-top:8px}
+.oae-connector-state.is-off{color:#ffb4a2}
+.oae-connector-primary{background:var(--oae-gold,#e8c476);color:#241a05}
+#oae-tools-list .oae-connector-primary{width:auto;min-height:48px;padding:0 20px;margin:6px 8px 0 0}
+#oae-tools-list .oae-connector-quiet{min-height:44px}
