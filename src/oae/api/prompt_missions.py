@@ -2673,16 +2673,18 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
             status_code=409,
             detail="Orders are paused for this version. Please contact the owner.",
         )
+    snapshot_commerce = (
+        preview.get("submission_commerce") if isinstance(preview, dict) else None)
+    if not isinstance(snapshot_commerce, dict) or not snapshot_commerce:
+        healed = _commerce_config(mission)
+        snapshot_commerce = commerce_summary(healed) if healed else None
     try:
         kind, items, total, breakdown = price_submission(
             mission,
             spec,
             data,
             catalog=catalog if isinstance(catalog, dict) else None,
-            commerce=(preview.get("submission_commerce")
-                      if isinstance(preview, dict) and preview.get("submission_commerce")
-                      else (commerce_summary(_commerce_config(mission))
-                            if _commerce_config(mission) else None)),
+            commerce=snapshot_commerce,
             solar_pricing={
                 "panel": _SOLAR_PANEL_NGN,
                 "size_per_m2": _SOLAR_SIZE_NGN_PER_M2,
