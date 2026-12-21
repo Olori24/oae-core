@@ -480,3 +480,35 @@ def test_commerce_iterate_corrections_edit_defaults(tmp_path, monkeypatch):
     assert "VAT 10%" in page
     assert "₦75,000" in page
     assert "Paystack" not in page
+
+
+
+def test_combined_shipping_and_add_item_correction(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    created = client.post("/v1/tenants", json={"name": "Combined Tenant"})
+    headers = {"Authorization": f"Bearer {created.json()['api_key']}"}
+    mission = client.post(
+        "/v1/prompt-missions", headers=headers,
+        json={"prompt": "Build an online shop for my fashion business"}).json()
+    approved = client.post(
+        f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={})
+    assert approved.json()["status"] == "preview_ready"
+    # Commerce defaults are in the first hosted build, not only after iterate.
+    first_page = client.get(approved.json()["live_path"]).text
+    assert "Paystack" in first_page and "VAT" in first_page
+    r = client.post(
+        f"/v1/prompt-missions/{mission['id']}/iterate", headers=headers,
+        json={"prompt": "Change Lagos shipping fee to ₦3,000 and add Ankara Jacket for ₦45,000"})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "preview_ready"
+    hosted = client.get(r.json()["live_path"])
+    assert "Ankara Jacket" in hosted.text and "3,000" in hosted.text
+
+
+def test_approve_is_idempotent_after_drop(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    headers, mission = _ready_mission(client)
+    second = client.post(
+        f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={})
+    assert second.status_code == 200, second.text
+    assert second.json()["id"] == mission["id"]
