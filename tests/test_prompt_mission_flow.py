@@ -120,11 +120,13 @@ def test_prompt_to_preview_full_flow(tmp_path, monkeypatch):
     assert preview.headers["x-robots-tag"] == "noindex, nofollow"
     assert client.get(f"/preview/{mission['id']}/deadbeef").status_code == 404
 
-    # The gate cannot be decided twice.
+    # Re-approving is idempotent (dropped-response retry): same mission,
+    # no second build.
     again = client.post(
         f"/v1/prompt-missions/{mission['id']}/approve", headers=headers, json={}
     )
-    assert again.status_code == 409
+    assert again.status_code == 200
+    assert again.json()["id"] == mission["id"]
 
 
 def test_reject_starts_no_build_and_serves_no_preview(tmp_path, monkeypatch):
