@@ -156,7 +156,8 @@ def test_approvals_bar_and_owner_submissions_ui():
     assert 'id = "oae-approvals-bar"' in PROMPT_JS
     assert "Plan ready:" in PROMPT_JS and "Approve &amp; build" in PROMPT_JS
     assert "/v1/tool-call-approvals?status=pending" in PROMPT_JS
-    assert "Tool write waiting:" in PROMPT_JS and "Approve &amp; run" in PROMPT_JS
+    assert "Tool write:" in PROMPT_JS and "Approve &amp; run" in PROMPT_JS
+    assert "approvalSummary" in PROMPT_JS and "oae-approval-details" in PROMPT_JS
     assert "Another approver must decide this one." in PROMPT_JS
     assert 'aria-live", "polite"' in PROMPT_JS
     assert ".oae-approval-primary{min-height:44px" in PROMPT_CSS
@@ -175,7 +176,7 @@ def test_unslop_glyph_layout_motion_sweep():
     assert "transition:background" not in COMMAND_CSS
     assert "transition: background" not in APP_CSS
     assert 'content:"✓"' not in APP_CSS
-    assert "oae-core-shell-v7" in (ROOT / "frontend/sw.js").read_text()
+    assert "oae-core-shell-v8" in (ROOT / "frontend/sw.js").read_text()
 
 
 def test_fast_iterate_reuses_verified_build_and_skips_critique(tmp_path, monkeypatch):
@@ -209,7 +210,8 @@ def test_fast_iterate_reuses_verified_build_and_skips_critique(tmp_path, monkeyp
 def test_events_poll_returns_mission_without_second_fetch():
     assert "result.mission" in PROMPT_JS
     source = (ROOT / "src/oae/api/prompt_missions.py").read_text()
-    assert '"mission": _public(fresh, watchdog=watchdog)' in source
+    assert "public = _public(fresh, watchdog=watchdog)" in source
+    assert '"mission": public' in source
 
 
 def test_watchdog_proof_covers_stuck_states():

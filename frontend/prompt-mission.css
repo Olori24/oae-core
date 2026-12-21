@@ -123,3 +123,35 @@ body.oae-pm-open{overflow:hidden}
 @media(max-width:760px){.oae-approval-row{align-items:stretch}.oae-approval-actions{width:100%;margin-left:0}.oae-approval-primary{flex:1 1 100%}.oae-approval-quiet{flex:1 1 42%}.oae-pm-submission{align-items:flex-start;flex-direction:column}}
 @media(prefers-reduced-motion:reduce){.oae-approvals-bar{animation:none}}
 @media(forced-colors:active){.oae-approvals-bar,.oae-pm-submissions{border:1px solid CanvasText;background:Canvas;color:CanvasText}.oae-approval-primary,.oae-approval-quiet{border:1px solid CanvasText;background:Canvas;color:CanvasText}}
+
+/* Approvals bar on phones: height-capped with its own scroll so a stack
+   of approvals can never bury the composer; extra rows collapse behind
+   one expander (prompt-mission.js). One-line summary, Details on tap. */
+.oae-approvals-bar{max-height:40dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.oae-approval-main{display:grid;gap:2px;min-width:0;flex:1 1 220px}
+.oae-approval-summary{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.oae-approval-details{font-size:12px;color:#c7d8cd}
+.oae-approval-details summary{min-height:32px;display:flex;align-items:center;cursor:pointer;color:#e8c476;font-weight:650}
+.oae-approval-details pre{max-height:30dvh;overflow:auto;margin:4px 0;padding:10px;border:1px solid rgba(154,232,190,.16);border-radius:10px;background:rgba(6,16,11,.65);font-size:11px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.oae-approval-details small{display:block;color:#a7bcb0;overflow-wrap:anywhere}
+.oae-approval-extra{display:grid;gap:8px}
+.oae-approval-extra[hidden]{display:none}
+.oae-approval-more{min-height:44px;border:1px solid rgba(232,196,118,.4);border-radius:999px;background:transparent;color:#e8c476;font:700 13px system-ui,sans-serif;cursor:pointer}
+.oae-approval-more:disabled{opacity:.55;cursor:wait}
+.oae-approval-feedback{padding:8px 10px;border:1px solid rgba(101,229,154,.4);border-radius:10px;background:rgba(101,229,154,.08);color:#dff7e8}
+@media(max-width:760px){.oae-approval-main{flex:1 1 100%}.oae-approval-actions{flex-wrap:nowrap}.oae-approval-primary{flex:1 1 auto}.oae-approval-quiet{flex:0 1 auto}}
+
+/* Storefront mockup + commerce defaults in the preview sheet. */
+.oae-pm-commerce{margin:10px 0}
+.oae-pm-commerce[hidden]{display:none}
+.oae-pm-mock{border:1px solid rgba(232,196,118,.35);background:rgba(6,16,11,.65);border-radius:14px;padding:14px 16px;display:grid;gap:8px}
+.oae-pm-mock-head{display:flex;justify-content:space-between;gap:10px;font-size:15px}
+.oae-pm-mock-head span{color:#a7bcb0;font-size:12px}
+.oae-pm-mock-row{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid rgba(154,232,190,.12)}
+.oae-pm-mock-add{display:inline-block;margin-left:8px;padding:3px 10px;border:1px solid rgba(232,196,118,.5);border-radius:999px;color:#e8c476;font-size:11px;font-weight:700}
+.oae-pm-mock-total{font-size:14px}
+.oae-pm-mock-pay{min-height:48px;display:grid;place-items:center;border-radius:999px;background:#e8c476;color:#241a05;font:800 14px system-ui,sans-serif}
+.oae-pm-mock-note{margin:0;font-size:12px;line-height:1.55;color:#c7d8cd}
+.oae-pm-mock-foot{margin:0;padding-top:8px;border-top:1px solid rgba(154,232,190,.12);font-size:11px;line-height:1.55;color:#a7bcb0}
+.oae-pm-mock-foot a{color:#e8c476}
+.oae-pm-commerce .oae-pm-sub{margin-top:8px}

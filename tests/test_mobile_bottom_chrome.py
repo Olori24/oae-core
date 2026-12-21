@@ -17,8 +17,8 @@ SLICE = CSS.split("Mobile bottom chrome, one primary", 1)[1]
 
 def test_send_is_only_filled_primary_in_bottom_chrome():
     # Banner action is an outline, not a second filled yellow primary.
-    assert ".oae-brain-banner button{border:1px solid rgba(250,204,21,.55);background:transparent" in SLICE
-    assert "background:#facc15" not in SLICE
+    assert ".oae-brain-banner button{border:1px solid rgba(232,196,118,.55);background:transparent" in SLICE
+    assert "background:#facc15" not in CSS  # one gold primary colour
     # Send keeps its filled gold primary treatment.
     assert ".oae-send{background:var(--oae-gold)" in CSS
 

@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from oae.api.ai_routes import router as ai_router
@@ -60,6 +61,9 @@ app = FastAPI(
 )
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+# Poll/mission payloads are repetitive JSON; gzip above 1 KiB cuts the
+# truncation-prone transfer size without touching small responses.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -76,13 +80,22 @@ app.add_middleware(
 )
 
 
-@app.middleware("http")
-async def security_headers(request: Request, call_next):
+def _request_id(request: Request) -> str:
+    existing = getattr(request.state, "request_id", None)
+    if isinstance(existing, str) and existing:
+        return existing
     raw_request_id = request.headers.get("X-Request-ID", "")
     if 1 <= len(raw_request_id) <= 128 and all(32 <= ord(char) <= 126 for char in raw_request_id):
         request_id = raw_request_id
     else:
         request_id = str(uuid4())
+    request.state.request_id = request_id
+    return request_id
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    request_id = _request_id(request)
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -127,6 +140,19 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+def _service_unavailable(request: Request, detail: str) -> JSONResponse:
+    request_id = _request_id(request)
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": "service_unavailable",
+            "detail": detail,
+            "request_id": request_id,
+        },
+        headers={"Cache-Control": "no-store", "X-Request-ID": request_id},
+    )
+
+
 @app.exception_handler(RuntimeError)
 async def runtime_error_handler(request: Request, exc: RuntimeError):
     error_type = type(exc).__name__
@@ -136,10 +162,20 @@ async def runtime_error_handler(request: Request, exc: RuntimeError):
         detail = "Database configuration is unavailable. Check the production database integration."
     else:
         detail = "The service could not complete this request."
-    return JSONResponse(
-        status_code=503,
-        content={"error": "service_unavailable", "detail": detail},
-        headers={"Cache-Control": "no-store"},
+    return _service_unavailable(request, detail)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception):
+    # Catch-all: API clients must never receive Starlette's HTML 500
+    # page (it broke JSON polling and hid the request id). HTTPException
+    # keeps its own handler/status/detail; this only sees the rest.
+    logger.exception(
+        "unhandled_error",
+        extra={"path": request.url.path, "error_type": type(exc).__name__},
+    )
+    return _service_unavailable(
+        request, "The service could not complete this request. Please retry."
     )
 
 

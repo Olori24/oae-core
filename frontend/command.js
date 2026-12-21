@@ -82,23 +82,96 @@
     cancelled: "Cancelled",
   }[status] || "Waiting");
 
+  // Typed, retryable API failures. A truncated or non-JSON success body
+  // must never masquerade as {} (that blanked lists and hid approvals);
+  // it throws an ApiError with retryable=true instead. GETs retry up to
+  // 3 times with backoff + jitter on network errors, truncated bodies
+  // and 502/503/504, honouring Retry-After. Writes never auto-retry.
+  // The AbortController timeout covers reading the body, not just the
+  // response headers.
+  class ApiError extends Error {
+    constructor(message, { status = 0, retryable = false, retryAfterMs = 0 } = {}) {
+      super(message);
+      this.name = "ApiError";
+      this.status = status;
+      this.retryable = retryable;
+      this.retryAfterMs = retryAfterMs;
+    }
+  }
+  const apiSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  function apiRetryAfterMs(response) {
+    const raw = response.headers?.get?.("Retry-After");
+    if (!raw) return 0;
+    const secs = Number(raw);
+    const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(raw) - Date.now();
+    return Number.isFinite(ms) ? Math.min(30000, Math.max(0, ms)) : 0;
+  }
+  function apiDetailText(payload, fallback) {
+    const detail = payload?.detail ?? payload?.error;
+    if (typeof detail === "string" && detail) return detail;
+    if (Array.isArray(detail)) return detail.map((i) => i.msg || i.message || "Invalid input").join(" ");
+    if (detail && typeof detail === "object") return detail.message || detail.error || fallback;
+    return fallback;
+  }
   async function api(path, options = {}) {
-    const headers = { ...(options.headers || {}), Authorization: `Bearer ${key()}` };
-    let r;
-    try { r = await fetch(path, { ...options, headers }); }
-    catch (e) {
-      if ((options.method || "GET") !== "GET") throw e;
-      await new Promise(res => setTimeout(res, 600));
-      r = await fetch(path, { ...options, headers });
+    const method = String(options.method || "GET").toUpperCase();
+    const maxAttempts = method === "GET" ? 4 : 1; // initial try + up to 3 retries
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        const backoff = Math.min(8000, 400 * 2 ** (attempt - 1)) + Math.random() * 250;
+        await apiSleep(Math.max(lastError?.retryAfterMs || 0, backoff));
+      }
+      const headers = { ...(options.headers || {}) };
+      headers.Authorization = `Bearer ${key()}`;
+      if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs ?? 25000);
+      const onCallerAbort = () => controller.abort();
+      if (callerSignal) {
+        if (callerSignal.aborted) controller.abort();
+        else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+      try {
+        const response = await fetch(path, { ...fetchOptions, method, headers, signal: controller.signal });
+        const text = await response.text();
+        let payload = null;
+        let parsed = true;
+        if (text.trim()) {
+          try { payload = JSON.parse(text); } catch { parsed = false; }
+        }
+        if (!response.ok) {
+          throw new ApiError(
+            apiDetailText(payload, `Request failed (${response.status})`),
+            { status: response.status,
+              retryable: [502, 503, 504].includes(response.status),
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        if (response.status === 204) return {};
+        if (!parsed || payload === null) {
+          throw new ApiError(
+            "The service sent an incomplete response. Please try again.",
+            { status: response.status, retryable: true,
+              retryAfterMs: apiRetryAfterMs(response) });
+        }
+        return payload;
+      } catch (error) {
+        if (error?.name === "AbortError" && !timedOut) throw error; // caller cancelled
+        lastError = error instanceof ApiError ? error
+          : new ApiError(
+              error?.name === "AbortError"
+                ? "The service took too long to respond. Please try again."
+                : "Network error — check your connection and try again.",
+              { retryable: true });
+        if (method !== "GET" || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
+      } finally {
+        clearTimeout(timer);
+        if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+      }
     }
-    if (r.status >= 500 && (options.method || "GET") === "GET") {
-      await new Promise(res => setTimeout(res, 600));
-      r = await fetch(path, { ...options, headers });
-    }
-    let body = {};
-    try { body = await r.json(); } catch {}
-    if (!r.ok) throw new Error(body.detail || body.error || `Request failed (${r.status})`);
-    return body;
+    throw lastError;
   }
 
   function mount() {
@@ -174,15 +247,18 @@
           </div>
           <div class="oae-tools-bar">
             <span>Connected tools</span>
-            <form id="oae-tools-form" class="oae-tools-form">
-              <label class="oae-brain-field"><span>Tool</span><select id="oae-tool-kind"><option value="github">GitHub</option><option value="vercel">Vercel</option><option value="mcp_http">External MCP server</option><option value="http_api">HTTP / API</option><option value="web">Web fetch &amp; search</option></select></label>
+            <div id="oae-tool-catalog" class="oae-tool-catalog" aria-busy="false"></div>
+            <div id="oae-tools-status" role="status" aria-live="polite"></div><div id="oae-tools-list" aria-busy="false"></div>
+            <details id="oae-tools-custom" class="oae-tools-custom">
+              <summary>Connect with a token / custom server</summary>
+              <form id="oae-tools-form" class="oae-tools-form">
+              <label class="oae-brain-field"><span>Tool</span><select id="oae-tool-kind"><option value="github">GitHub</option><option value="vercel">Vercel</option><option value="web">Web fetch &amp; search</option><option value="mcp_http">External MCP server</option><option value="http_api">HTTP / API</option></select></label>
               <label class="oae-brain-field" id="oae-tool-url-wrap" hidden><span>Server / base URL</span><input id="oae-tool-url" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…" /></label>
               <label class="oae-brain-field oae-brain-key-field" for="oae-tool-token"><span>Paste token (if needed)</span><input id="oae-tool-token" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Paste token here" /></label>
               <label class="oae-brain-field"><span>Name (optional)</span><input id="oae-tool-name" placeholder="My GitHub" autocomplete="off" /></label>
               <button type="submit" class="oae-brain-connect-btn">Connect</button>
             </form>
-            <div id="oae-tool-catalog" class="oae-tool-catalog" aria-busy="false"></div>
-            <div id="oae-tools-status" role="status" aria-live="polite"></div><div id="oae-tools-list" aria-busy="false"></div>
+            </details>
           </div>
           <div class="oae-clients-bar">
             <span>Connected clients (Claude / ChatGPT)</span>
@@ -336,6 +412,29 @@
     github: ["whoami", {}], vercel: ["whoami", {}], web: ["search_web", {query: "Nigeria schools"}],
     http_api: ["request", {method: "GET", path: "/"}], mcp_http: null,
   };
+  // Catalog order is client-side so the one-tap connectors lead:
+  // GitHub, Vercel, Web, then MCP, then HTTP.
+  const CONNECTOR_ORDER = { github: 0, vercel: 1, web: 2, mcp_http: 3, http_api: 4 };
+  const sortCatalog = (catalog) => [...catalog].sort((a, b) =>
+    (CONNECTOR_ORDER[a.kind] ?? 99) - (CONNECTOR_ORDER[b.kind] ?? 99));
+  // Token/custom form lives collapsed under the catalog; opening it is
+  // the quiet path ("use token instead", "different account").
+  function openCustomToolForm(kind, focusId) {
+    const details = $("oae-tools-custom");
+    if (details) details.open = true;
+    const select = $("oae-tool-kind");
+    if (select && kind) { select.value = kind; select.dispatchEvent(new Event("change")); }
+    scrollComposerTo(details || $("oae-tools-form"));
+    ($(focusId || "oae-tool-token") || $("oae-tool-name"))?.focus();
+  }
+  async function startOAuthConnect(c, btn) {
+    setButtonLoading(btn, true, "Connecting…");
+    try {
+      const start = await withTimeout(api(`/v1/tool-connections/oauth/${encodeURIComponent(c.kind)}/start`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: c.kind})}));
+      try { localStorage.setItem("oae.pending_connect", c.kind); } catch {}
+      window.location.href = start.authorize_url;
+    } catch (err) { setButtonLoading(btn, false); toolStatus(`${c.name}: ${err.message}`); }
+  }
   async function loadConnectedTools() {
     const el = $("oae-tools-list"); if (!el) return;
     const done = showSkeleton(el, skeletonRows("Loading connected tools", 2));
@@ -347,10 +446,21 @@
       r.connections.forEach(c => {
         const row = document.createElement("div");
         row.textContent = `${c.status === "connected" ? "Connected" : "Not connected"}: ${c.name} (${c.kind})${c.account_label ? " · " + c.account_label : ""} · ${c.status} · ${(c.tools||[]).length} tools${c.last_error ? " · last error: " + c.last_error : ""} `;
-        const BUSY_VERB = { "Test": "Testing…", "Try it": "Trying…", "Disconnect": "Disconnecting…", "Reconnect": "Reconnecting…" };
-        const mk = (label, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "oae-continuity-button"; b.textContent = label; b.onclick = async () => { setButtonLoading(b, true, BUSY_VERB[label] || "Working…"); toolStatus(`${BUSY_VERB[label] || label} ${c.name} — waiting for it to respond…`); try { await withTimeout(fn()); } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} ${label} timed out — no response yet. Tap ${label} again to retry.` : `${c.name} ${label} failed: ${err.message}`); loadConnectedTools(); loadToolCatalog(); } setButtonLoading(b, false); }; row.appendChild(b); };
+        const BUSY_VERB = { "Test": "Testing…", "Try it": "Trying…", "Disconnect": "Disconnecting…", "Reconnect": "Reconnecting…", "Retry": "Retrying…" };
+        const mk = (label, fn, cls) => { const b = document.createElement("button"); b.type = "button"; b.className = cls || "oae-continuity-button"; b.textContent = label; b.onclick = async () => { setButtonLoading(b, true, BUSY_VERB[label] || "Working…"); toolStatus(`${BUSY_VERB[label] || label} ${c.name} — waiting for it to respond…`); try { await withTimeout(fn()); } catch (err) { toolStatus(/timed out/.test(err.message) ? `${c.name} ${label} timed out — no response yet. Tap ${label} again to retry.` : `${c.name} ${label} failed: ${err.message}`); loadConnectedTools(); loadToolCatalog(); } setButtonLoading(b, false); }; row.appendChild(b); };
         if (c.status === "disconnected") {
-          mk("Reconnect", async () => { const token = $("oae-tool-token")?.value || ""; await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(token ? {credential: token} : {})}); if (token) $("oae-tool-token").value = ""; toolStatus(`${c.name} reconnected`); loadConnectedTools(); loadToolCatalog(); });
+          // Primary: one-tap reconnect with the stored credential.
+          // Quiet: connect a different account via the token form.
+          mk("Reconnect", async () => { await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/reconnect`, {method: "POST", headers: {"Content-Type":"application/json"}, body: "{}"}); toolStatus(`${c.name} reconnected${c.has_credential ? " with your saved credential" : ""}.`); loadConnectedTools(); loadToolCatalog(); }, "oae-brain-connect-btn oae-connector-primary");
+          const diff = document.createElement("button");
+          diff.type = "button"; diff.className = "oae-connector-quiet";
+          diff.textContent = "Use a different account";
+          diff.onclick = () => { toolStatus(`${c.name}: paste a token for the other account, then tap Connect.`); openCustomToolForm(c.kind); };
+          row.appendChild(diff);
+        } else if (c.status === "error") {
+          // last_error is already in the row text; Retry re-tests.
+          mk("Retry", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test passed: ${t.status} · ${(t.tools||[]).length} tools`); loadConnectedTools(); loadToolCatalog(); }, "oae-brain-connect-btn oae-connector-primary");
+          mk("Disconnect", async () => { await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/disconnect`, {method: "POST"}); toolStatus(`${c.name} disconnected.`); loadConnectedTools(); loadToolCatalog(); });
         } else {
           mk("Test", async () => { const t = await api(`/v1/tool-connections/${encodeURIComponent(c.id)}/test`, {method: "POST"}); toolStatus(`${c.name} test passed: ${t.status} · ${(t.tools||[]).length} tools`); loadConnectedTools(); });
           const trial = TRY_CALLS[c.kind] || ((c.tools||[]).find(t => t.read_only) ? [c.tools.find(t => t.read_only).name, {}] : null);
@@ -370,9 +480,13 @@
         api("/v1/tool-connections/catalog"),
         api("/v1/tool-connections").catch(() => ({connections: []})),
       ]);
-      const catalog = r.catalog || [];
+      const catalog = sortCatalog(r.catalog || []);
       const existingByKind = {};
-      (existing.connections || []).forEach(c => { if (!existingByKind[c.kind]) existingByKind[c.kind] = c; });
+      const rank = { connected: 0, error: 1, disconnected: 2 };
+      (existing.connections || []).forEach(c => {
+        const prev = existingByKind[c.kind];
+        if (!prev || (rank[c.status] ?? 3) < (rank[prev.status] ?? 3)) existingByKind[c.kind] = c;
+      });
       done();
       if (!catalog.length) { loadFailed(el, "Connector catalog unavailable.", "Retry", loadToolCatalog); return; }
       el.innerHTML = "";
@@ -412,17 +526,52 @@
           el.appendChild(card);
           return;
         }
+        const existingConn = existingByKind[c.kind];
+        if (existingConn && existingConn.status !== "connected") {
+          // Disconnected/error card: one gold primary (Reconnect with the
+          // stored credential, or Retry the test), quiet different-account.
+          const line = document.createElement("small");
+          line.className = "oae-connector-state is-off";
+          line.textContent = existingConn.status === "error"
+            ? `Connection error${existingConn.last_error ? ": " + existingConn.last_error : ""}`
+            : `Disconnected${existingConn.account_label ? " · " + existingConn.account_label : ""}${existingConn.has_credential ? " · saved credential kept" : ""}`;
+          card.appendChild(line);
+          const primary = document.createElement("button");
+          primary.type = "button";
+          primary.className = "oae-brain-connect-btn oae-connector-primary";
+          primary.textContent = existingConn.status === "error" ? "Retry" : "Reconnect";
+          primary.onclick = async () => {
+            setButtonLoading(primary, true, existingConn.status === "error" ? "Retrying…" : "Reconnecting…");
+            try {
+              if (existingConn.status === "error") {
+                const t = await withTimeout(api(`/v1/tool-connections/${encodeURIComponent(existingConn.id)}/test`, {method: "POST"}));
+                toolStatus(`${c.name} test passed: ${(t.tools||[]).length} tools ready`);
+              } else {
+                await withTimeout(api(`/v1/tool-connections/${encodeURIComponent(existingConn.id)}/reconnect`, {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"}));
+                toolStatus(`${c.name} reconnected${existingConn.has_credential ? " with your saved credential" : ""}.`);
+              }
+            } catch (err) { toolStatus(`${c.name} failed: ${err.message}`); }
+            setButtonLoading(primary, false);
+            loadConnectedTools(); loadToolCatalog();
+          };
+          actions.appendChild(primary);
+          const diff = document.createElement("button");
+          diff.type = "button"; diff.className = "oae-connector-quiet";
+          diff.textContent = "Use a different account";
+          diff.onclick = () => {
+            if (oauth?.available) { startOAuthConnect(c, diff); return; }
+            toolStatus(`${c.name}: paste a token for the other account, then tap Connect.`);
+            openCustomToolForm(c.kind, c.needs_url ? "oae-tool-url" : "oae-tool-token");
+          };
+          actions.appendChild(diff);
+          card.appendChild(actions);
+          el.appendChild(card);
+          return;
+        }
         if (oauth?.available) {
           const b = document.createElement("button");
           b.type = "button"; b.className = "oae-brain-connect-btn oae-connector-primary"; b.textContent = oauth.label || "Connect";
-          b.onclick = async () => {
-            setButtonLoading(b, true, "Connecting…");
-            try {
-              const start = await withTimeout(api(`/v1/tool-connections/oauth/${encodeURIComponent(c.kind)}/start`, {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({name: c.kind})}));
-              try { localStorage.setItem("oae.pending_connect", c.kind); } catch {}
-              window.location.href = start.authorize_url;
-            } catch (err) { setButtonLoading(b, false); toolStatus(`${c.name}: ${err.message}`); }
-          };
+          b.onclick = () => startOAuthConnect(c, b);
           actions.appendChild(b);
         }
         const pick = document.createElement("button");
@@ -454,12 +603,9 @@
             loadConnectedTools(); loadToolCatalog();
             return;
           }
-          const kind = $("oae-tool-kind");
-          if (kind) { kind.value = c.kind; kind.dispatchEvent(new Event("change")); }
-          const needs = c.kind === "vercel" ? "paste a Vercel token (vercel.com/account/tokens), then tap Connect tool" : "paste the server URL (and token if any), then tap Connect tool";
+          const needs = c.kind === "vercel" ? "paste a Vercel token (vercel.com/account/tokens), then tap Connect" : "paste the server URL (and token if any), then tap Connect";
           toolStatus(`${c.name}: ${needs}.`);
-          ($(c.needs_url ? "oae-tool-url" : "oae-tool-token") || $("oae-tool-name"))?.focus();
-          scrollComposerTo($("oae-tools-form"));
+          openCustomToolForm(c.kind, c.needs_url ? "oae-tool-url" : "oae-tool-token");
         };
         actions.appendChild(pick);
         card.appendChild(actions);

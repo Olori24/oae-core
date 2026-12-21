@@ -24,7 +24,7 @@ router = APIRouter(tags=["directory"])
 SUPPORT_EMAIL = "hello@nsos.top"
 EFFECTIVE = "18 December 2026"
 
-_LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#0b2e24"/><rect x="125" y="125" width="262" height="262" rx="83" fill="none" stroke="#c9a227" stroke-width="18"/><circle cx="256" cy="256" r="112" fill="none" stroke="#f5efe0" stroke-width="18"/><path d="M192 315 324 187" stroke="#c9a227" stroke-width="18" stroke-linecap="round"/><circle cx="338" cy="176" r="18" fill="#63e6b1"/></svg>"""
+_LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#070b09"/><rect x="125" y="125" width="262" height="262" rx="83" fill="none" stroke="#63e6b1" stroke-width="18"/><circle cx="256" cy="256" r="112" fill="none" stroke="#63e6b1" stroke-width="18"/><path d="M192 315 324 187" stroke="#63e6b1" stroke-width="18" stroke-linecap="round"/><circle cx="338" cy="176" r="18" fill="#63e6b1"/></svg>"""
 
 
 def _page(title: str, body: str) -> HTMLResponse:
@@ -34,7 +34,7 @@ def _page(title: str, body: str) -> HTMLResponse:
 <style>body{{font-family:system-ui,sans-serif;background:#f5efe0;color:#0b2e24;margin:0}}
 main{{max-width:760px;margin:0 auto;padding:40px 20px 64px;line-height:1.65}}
 h1{{font-size:2rem}}a{{color:#0b6b4f}}footer{{margin-top:48px;font-size:.9rem;opacity:.75}}
-.card{{background:#fff;border:1px solid #e2d9c3;border-radius:16px;padding:20px}}</style></head>
+.card{{background:#fff;border:1px solid #e2d9c3;border-radius:16px;padding:20px}}table{{border-collapse:collapse;width:100%;font-size:.92rem}}th,td{{border:1px solid #e2d9c3;padding:8px 10px;text-align:left;vertical-align:top}}code{{word-break:break-word}}</style></head>
 <body><main><p><a href="/">← OAE</a></p><h1>{title}</h1>{body}
 <footer>OAE (Open Autonomous Engineer) by NSOS Technology · <a href="/privacy">Privacy</a> ·
 <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/documentation">Documentation</a></footer>
@@ -63,18 +63,34 @@ evidence; authorization requests and decisions; connected-tool configurations
 (credentials encrypted at rest, never returned); OAuth client grants and scopes.
 API keys and OAuth tokens are stored only as keyed hashes. Operational logs
 (request IDs, timestamps, errors) for security and debugging.</p>
+<p>Hosted apps you build with OAE can receive customer submissions (orders and
+bookings). Those submissions include the customer's name and phone number, the
+items or service requested, the total, and an optional scheduled date. They are
+stored for the app owner's workspace, shown only to that owner in OAE, and are
+never sold or used for advertising. If you operate a hosted app, tell your
+customers their name and phone number are collected to fulfil their order or
+booking.</p>
+<p>Prompts, chat messages, product briefs and mission evidence you submit are
+processed to run OAE. If you connect your own LLM provider key (for example an
+OpenAI-, Anthropic- or Groq-compatible endpoint you configure), the relevant
+prompt, brief, chat and evidence text is sent to that LLM provider for
+processing under that provider's terms and privacy policy; your provider key
+is encrypted at rest and never returned. With no LLM provider connected, OAE
+uses its built-in heuristic mode and sends no prompt text to an LLM provider.</p>
 <h2>How we use it</h2><p>To run the missions and approvals you request, enforce
 tenant isolation, roles, scopes, rate limits and audit, and secure the service.
 Repository analysis may query GitHub's public API with the repository you submit.
 Connected tools receive only the arguments of calls you approve. AI clients you
-connect (e.g. Claude, ChatGPT) receive tool results under their own policies.</p>
+connect (e.g. Claude, ChatGPT) receive tool results under their own policies.
+Customer names and phone numbers from hosted-app submissions are used only to
+show the order or booking to the app owner and let the owner fulfil it.</p>
 <h2>What we never do</h2><p>We do not sell tenant data, use it for advertising,
 or train models on it. MCP tools expose no shell, filesystem, arbitrary HTTP,
 tenant-creation or key-minting capability.</p>
 <h2>Retention &amp; deletion</h2><p>Missions, evidence and authorization records are
 kept for the life of the workspace for auditability, unless you request deletion.
 Workspace artifacts expire after 30 days by default. Revoke any connected client
-instantly in OAE (Advanced → Connected clients) or via the API. For workspace
+instantly in OAE (More → Connected clients) or via the API. For workspace
 deletion, email <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>; we respond
 within 7 days and purge backups within 30 days.</p>
 <h2>Security</h2><p>HTTPS, hashed credentials, encrypted connected-tool secrets,
@@ -126,7 +142,7 @@ subject “OAE security”.</p></div>
 <h2>Connect Claude / ChatGPT</h2><p>Add custom connector/plugin with server URL
 <code>https://oae.nsos.top/mcp</code>, approve on the OAE consent screen with
 your workspace key. Tools appear in chat after connection.</p>
-<h2>Revoke access</h2><p>In OAE: Advanced → Connected clients → Revoke.
+<h2>Revoke access</h2><p>In OAE: More → Connected clients → Revoke.
 Revocation is immediate for that client.</p>""",
     )
 
@@ -141,6 +157,23 @@ teams: analyze, review, verify and build with human approval gates and evidence.
 <h2>MCP endpoint</h2><p><code>https://oae.nsos.top/mcp</code> (Streamable HTTP,
 OAuth 2.0 + PKCE, dynamic client registration). 17 tools: health, identity,
 repositories, missions, workspaces, authorizations, connected tools.</p>
+<h2>Tools</h2><table><thead><tr><th>Tool</th><th>What it does</th><th>Access</th></tr></thead>
+<tbody><tr><td><code>oae_health</code></td><td>Check API/database health</td><td>Read</td></tr><tr><td><code>oae_whoami</code></td><td>Tenant identity for the connected key</td><td>Read</td></tr><tr><td><code>oae_list_repositories</code></td><td>List registered repositories</td><td>Read</td></tr><tr><td><code>oae_register_repository</code></td><td>Register a GitHub repository</td><td>Write</td></tr><tr><td><code>oae_pin_repository_revision</code></td><td>Pin an immutable commit revision</td><td>Write</td></tr><tr><td><code>oae_analyze_repository</code></td><td>Queue read-only analysis of a public GitHub repo</td><td>Write</td></tr><tr><td><code>oae_create_mission</code></td><td>Queue analyze/review/verify/build mission (build needs approved authorization)</td><td>Write</td></tr><tr><td><code>oae_list_missions</code></td><td>List recent missions</td><td>Read</td></tr><tr><td><code>oae_mission_status</code></td><td>Mission status/result, optional bounded wait</td><td>Read</td></tr><tr><td><code>oae_mission_evidence</code></td><td>Recorded evidence envelope for a mission</td><td>Read</td></tr><tr><td><code>oae_list_workspaces</code></td><td>List tenant workspaces</td><td>Read</td></tr><tr><td><code>oae_request_authorization</code></td><td>Request build authorization (different approver decides)</td><td>Write</td></tr><tr><td><code>oae_authorization_status</code></td><td>Authorization status</td><td>Read</td></tr><tr><td><code>oae_approve_authorization</code></td><td>Approve a build authorization (consequential, different principal)</td><td>Write — destructive</td></tr><tr><td><code>oae_revoke_authorization</code></td><td>Revoke a build authorization</td><td>Write — destructive</td></tr><tr><td><code>oae_list_connected_tools</code></td><td>List connected tool sources and their tools (no credentials)</td><td>Read</td></tr><tr><td><code>oae_call_connected_tool</code></td><td>Call a connected tool; writes wait for human approval</td><td>Write — destructive</td></tr></tbody></table>
+<h2>Example prompts</h2><ul>
+<li>“Use OAE to check health and list my missions.”</li>
+<li>“Analyze https://github.com/psf/requests with OAE, then show the evidence.”</li>
+<li>“What is the status of my latest OAE mission?”</li>
+<li>“List my OAE connected tools.”</li>
+<li>“Request OAE build authorization for this workspace.” (A different approver must approve it.)</li>
+</ul>
+<h2>Consent</h2><p>Connecting Claude, ChatGPT or another MCP client opens the OAE
+consent screen: you sign in with your workspace key, see the client name and the
+scopes it requests, and explicitly approve or deny. Nothing is granted before
+you approve. Scopes are capped by your workspace key role, and you can revoke
+any client instantly in OAE under More → Connected clients; revocation is
+immediate. Approving a build authorization and calling connected write tools
+are consequential actions: they require approval by a different principal, and
+self-approval is rejected.</p>
 <h2>Scopes</h2><p><code>oae:read</code> read tools · <code>oae:write</code>
 missions/connected-tool calls · <code>oae:approve</code> authorization decisions.
 Scopes are capped by workspace key role (viewer/operator/approver/owner).</p>

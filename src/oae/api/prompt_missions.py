@@ -60,9 +60,13 @@ from oae.core.engineering_planner import build_engineering_plan
 from oae.core.product_builder import (
     DOMAIN_REGISTRY,
     DomainSpec,
+    commerce_summary,
     detect_domain,
     domain_matched,
     extract_explicit_name,
+    is_commerce_domain,
+    merge_commerce_config,
+    with_commerce_defaults,
 )
 from oae.core.vertical_slice_mission import VerticalSliceMission
 
@@ -412,23 +416,75 @@ def hosted_path(mission: dict[str, Any]) -> str:
     return f"/apps/{hosted_slug(mission)}"
 
 
+_HEAVY_EVIDENCE_KEYS = {"manifest_entries", "checks", "html", "submission_catalog"}
+
+
+def _slim_stage_evidence(evidence: Any) -> dict[str, Any]:
+    """Stage evidence summary only.
+
+    The full checks/manifest already live once in top-level evidence
+    (verification checks, build manifest hash/count); repeating them in
+    every stage roughly doubled poll payloads (12.8k, truncated 70%).
+    Keep the summary fields the UI renders plus check tallies.
+    """
+    if not isinstance(evidence, dict):
+        return {}
+    slim = {k: v for k, v in evidence.items() if k not in _HEAVY_EVIDENCE_KEYS}
+    checks = evidence.get("checks")
+    if isinstance(checks, list):
+        slim["check_count"] = len(checks)
+        slim["passed_count"] = sum(
+            1 for check in checks if isinstance(check, dict) and check.get("passed")
+        )
+        slim["failed_checks"] = [
+            check.get("id") for check in checks
+            if isinstance(check, dict) and not check.get("passed")
+        ]
+    entries = evidence.get("manifest_entries")
+    if isinstance(entries, list):
+        slim["manifest_entry_count"] = len(entries)
+    return slim
+
+
 def _public(
     mission: dict[str, Any],
     request: Request | None = None,
     watchdog: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = {key: value for key, value in mission.items() if key != "tenant_id"}
-    # Version history is visible (prompt, time, sha) but stored HTML
-    # snapshots never leave the server in mission responses.
+    # Slim, non-mutating copy: manifest_entries (up to 200 hashed paths)
+    # and per-version HTML/catalog snapshots never leave the server, and
+    # version metadata is sent once (top-level), not duplicated inside
+    # evidence. UI fields (brief/plan/stages detail, evidence.build
+    # file_count/workspace_id, evidence.verification.verified, versions
+    # version/summary/prompt, preview/live URLs) are all preserved.
     evidence = dict(result.get("evidence") or {})
-    versions = evidence.get("versions") or []
+    build = evidence.get("build")
+    if isinstance(build, dict) and "manifest_entries" in build:
+        build = dict(build)
+        entries = build.pop("manifest_entries") or []
+        build["manifest_entry_count"] = len(entries) if isinstance(entries, list) else 0
+        evidence["build"] = build
+    preview_evidence = evidence.get("preview")
+    if isinstance(preview_evidence, dict) and "submission_catalog" in preview_evidence:
+        preview_evidence = dict(preview_evidence)
+        preview_evidence.pop("submission_catalog", None)
+        evidence["preview"] = preview_evidence
+    versions = evidence.pop("versions", None) or []
+    result["evidence"] = evidence
     if versions:
-        evidence["versions"] = [
-            {k: v for k, v in item.items() if k != "html"} for item in versions
-        ]
-        result["evidence"] = evidence
         result["current_version"] = versions[-1].get("version")
-        result["versions"] = evidence["versions"]
+        result["versions"] = [
+            {k: v for k, v in item.items() if k not in {"html", "submission_catalog"}}
+            for item in versions
+        ]
+    stages = result.get("stages")
+    if isinstance(stages, list):
+        result["stages"] = [
+            {**stage, "evidence": _slim_stage_evidence(stage.get("evidence"))}
+            if isinstance(stage, dict) else stage
+            for stage in stages
+        ]
     result["preview_url"] = None
     # During an iterate rebuild (building/verifying/deploying/failed)
     # the previous version is still live at the same URL: keep
@@ -464,6 +520,8 @@ def _public(
 WATCHDOG_STALE_SECONDS = 90
 WATCHDOG_MAX_REQUEUES = 5
 _WATCHDOG_LAST_HEAL: dict[str, float] = {}
+_EVENTS_DRAIN_LAST: dict[str, float] = {}
+_EVENTS_DRAIN_THROTTLE_SECONDS = 10.0
 _ACTIVE_STATUSES = {"building", "verifying", "deploying"}
 
 
@@ -713,8 +771,15 @@ def _drain_durable() -> None:
     threading.Thread(target=run, daemon=True, name="oae-prompt-drain").start()
 
 
-def execute_stage(tenant_id: str, mission_id: str, stage: str) -> dict[str, Any]:
-    """Run one mission stage. Called by JobRunner for operation prompt_mission."""
+def execute_stage(
+    tenant_id: str, mission_id: str, stage: str, *, advance: bool = True
+) -> dict[str, Any]:
+    """Run one mission stage. Called by JobRunner for operation prompt_mission.
+
+    ``advance=False`` is the inline fast-iterate path: the caller runs
+    build/verify/deploy itself in one request, so completing a stage
+    must not enqueue the next stage job behind its back.
+    """
     if stage not in JOB_STAGES:
         raise ValueError(f"Unsupported prompt mission stage: {stage}")
     mission = _get_mission(tenant_id, mission_id)
@@ -723,7 +788,8 @@ def execute_stage(tenant_id: str, mission_id: str, stage: str) -> dict[str, Any]
     record = _stage(mission, stage)
     if record["status"] == "completed":
         # Lease-expiry replay: stage already done; make sure the chain moved on.
-        _advance(mission, stage)
+        if advance:
+            _advance(mission, stage)
         return {"stage": stage, "mission_id": mission_id, "already_completed": True}
 
     record["status"] = "running"
@@ -773,7 +839,8 @@ def execute_stage(tenant_id: str, mission_id: str, stage: str) -> dict[str, Any]
         stage=stage,
         data={key: value for key, value in evidence.items() if key != "checks"},
     )
-    _advance(mission, stage)
+    if advance:
+        _advance(mission, stage)
     return {"stage": stage, "mission_id": mission_id, **evidence}
 
 
@@ -826,6 +893,10 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
     ):
         build_evidence: dict[str, Any] = dict(existing_build)
         build_evidence["fast_iterate"] = True
+        commerce = _commerce_config(mission)
+        if commerce:
+            build_evidence["commerce"] = commerce_summary(commerce)
+            mission["evidence"]["commerce"] = commerce_summary(commerce)
         mission["evidence"]["build"] = build_evidence
         preview_html = render_preview_html(mission, build_evidence)
         with db(mission["tenant_id"]) as conn:
@@ -860,6 +931,8 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
                 "readiness_score"
             ),
             "fast_iterate": True,
+            **({"commerce": build_evidence["commerce"]}
+               if build_evidence.get("commerce") else {}),
         }
     if settings.database_backend == "postgres":
         record, manifest, generation = WorkspaceManager().provision_greenfield_with_result(
@@ -904,6 +977,10 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
             "manifest_entries": entries[:200],
             "generation": _generation_evidence(generation),
         }
+    commerce = _commerce_config(mission)
+    if commerce:
+        build_evidence["commerce"] = commerce_summary(commerce)
+        mission["evidence"]["commerce"] = commerce_summary(commerce)
     mission["evidence"]["build"] = build_evidence
     preview_html = render_preview_html(mission, build_evidence)
     with db(mission["tenant_id"]) as conn:
@@ -938,6 +1015,8 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
         "manifest_sha256": build_evidence["manifest_sha256"],
         "generation_verified": build_evidence["generation"]["verified"],
         "readiness_score": build_evidence["generation"]["readiness_score"],
+        **({"commerce": build_evidence["commerce"]}
+           if build_evidence.get("commerce") else {}),
     }
 
 
@@ -991,7 +1070,7 @@ def _artifact_checks(mission: dict[str, Any], page: str) -> list[dict[str, Any]]
     domain_ok = all(marker in text_page for marker in markers) and not any(
         f">{title}<" in text_page for title in banned
     )
-    return [
+    checks = [
         {
             "id": "preview_content_escaped",
             "passed": bool(page)
@@ -1025,6 +1104,26 @@ def _artifact_checks(mission: dict[str, Any], page: str) -> list[dict[str, Any]]
             "detail": "The user's raw prompt is not rendered on the public page.",
         },
     ]
+    commerce = _commerce_config(mission)
+    if commerce:
+        provider = str(commerce["payment"].get("provider") or "")
+        checks.append({
+            "id": "commerce_defaults_inferred",
+            "passed": bool(page)
+            and provider in page
+            and "test mode" in page.lower()
+            and "Lagos" in page and "South-West" in page
+            and "Nationwide" in page and "Pickup" in page
+            and "VAT" in page and "NDPA" in page and "GDPR" in page
+            and "UI mockups" in page,
+            "detail": (
+                f"{provider} Nigeria test-mode checkout, editable shipping "
+                "zones (Lagos/South-West/Nationwide/free pickup), VAT "
+                f"{commerce['tax'].get('rate_percent')}% and NDPA/GDPR "
+                "privacy spec inferred in preview; not blocking."
+            ),
+        })
+    return checks
 
 
 def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
@@ -1080,11 +1179,16 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
     verified = all(check["passed"] for check in checks)
     from oae.api.llm_brain import brain_critique, max_iterations
 
-    if verified and (mission.get("evidence") or {}).get("pending_iteration"):
-        # Advisory critique must not add an LLM round-trip to every
-        # correction when deterministic verification already passed.
-        critique: dict[str, Any] = {"brain_mode": "skipped_fast_iterate", "verdict": "pass",
-                    "issues": [], "improvements": []}
+    if (mission.get("evidence") or {}).get("pending_iteration"):
+        # Advisory critique must not add an LLM round-trip to any
+        # correction verify, passed or failed: deterministic checks are
+        # the verdict, and a slow critique was stranding iterates in
+        # "verifying" for minutes.
+        critique: dict[str, Any] = {
+            "brain_mode": "skipped_fast_iterate",
+            "verdict": "pass" if verified else "needs_iteration",
+            "issues": [], "improvements": [],
+        }
     else:
         try:
             critique = brain_critique(
@@ -1096,7 +1200,8 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
                         "verdict": "pass" if verified else "needs_iteration",
                         "issues": [], "improvements": []}
     iterations = int(mission["evidence"].get("brain_iterations") or 0)
-    if not verified and iterations < min(1, max_iterations()):
+    if (not verified and critique.get("brain_mode") != "skipped_fast_iterate"
+            and iterations < min(1, max_iterations())):
         # Iterate once: fold critique improvements into the brief, re-render
         # the preview artifact, and re-check the artifact checks.
         mission["evidence"]["brain_iterations"] = iterations + 1
@@ -1120,9 +1225,13 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
                 check["passed"] = True
         verified = all(check["passed"] for check in checks)
         critique = {**critique, "iterated": True}
+    commerce = _commerce_config(mission)
+    if commerce:
+        mission["evidence"]["commerce"] = commerce_summary(commerce)
     mission["evidence"]["verification"] = {
         "verified": verified, "checks": checks, "critique": critique,
         "brain_mode": critique.get("brain_mode"),
+        **({"commerce": commerce_summary(commerce)} if commerce else {}),
     }
     return {
         "summary": (
@@ -1189,9 +1298,9 @@ def _versions(mission: dict[str, Any]) -> list[dict[str, Any]]:
 def _record_version(mission: dict[str, Any], live_html: str, catalog: dict[str, int] | None = None) -> None:
     sha = hashlib.sha256(live_html.encode()).hexdigest()
     versions = _versions(mission)
+    pending = (mission.get("evidence") or {}).pop("pending_iteration", None)
     if versions and versions[-1].get("sha256") == sha:
         return
-    pending = (mission.get("evidence") or {}).pop("pending_iteration", None)
     versions.append({
         "version": len(versions) + 1,
         "prompt": (pending or {}).get("prompt") or mission.get("prompt"),
@@ -1233,7 +1342,10 @@ def apply_correction(mission: dict[str, Any], prompt: str) -> str:
     if "whatsapp" in low:
         brief["whatsapp_button"] = True
         summaries.append("WhatsApp ordering button added")
-    if add and "announcement" not in low:
+    commerce_intent = any(word in low for word in (
+        "shipping", "delivery fee", "vat", "free shipping",
+        "payment provider", "paystack", "flutterwave"))
+    if add and "announcement" not in low and not commerce_intent:
         items = list(brief.get("custom_items") or [])
         name = " ".join(add.group(1).split()).strip(" .")
         price = int(add.group(2).replace(",", ""))
@@ -1242,7 +1354,7 @@ def apply_correction(mission: dict[str, Any], prompt: str) -> str:
         brief["custom_items"] = items[-30:]
         summaries.append(f"Added {name} at ₦{price:,}")
     remove = re.search(r"(?:remove|delete)\s+(?:the\s+)?(.+?)(?:\s+from|\.|$)", text, re.IGNORECASE)
-    if remove and brief.get("custom_items"):
+    if remove and brief.get("custom_items") and not commerce_intent:
         target = " ".join(remove.group(1).split()).strip(" .")
         kept = [i for i in brief["custom_items"]
                 if target not in str(i.get("name", "")).lower()]
@@ -1268,6 +1380,64 @@ def apply_correction(mission: dict[str, Any], prompt: str) -> str:
     if announce and _copy_value(announce.group(1)):
         brief["announcement"] = _copy_value(announce.group(1))
         summaries.append("Announcement updated")
+    # Commerce defaults are editable by correction, never re-questioned:
+    # shipping fee (per zone), VAT rate, payment provider, free-shipping
+    # threshold. Only commerce domains carry a commerce config.
+    if is_commerce_domain(_app_spec(mission).key):
+        commerce = merge_commerce_config(brief.get("commerce"))
+        changed = False
+        provider_match = re.search(
+            r"\b(paystack|flutterwave)\b", low)
+        if provider_match and any(word in low for word in (
+                "use", "switch", "change", "provider", "payment", "pay with")):
+            provider = provider_match.group(1).title()
+            if commerce["payment"].get("provider") != provider:
+                commerce["payment"]["provider"] = provider
+                commerce["payment"]["note"] = (
+                    f"{provider} Nigeria test mode: checkout is a placeholder, "
+                    "no live charge is made. Connect live credentials later in "
+                    "secure settings — never paste keys in chat.")
+                commerce = merge_commerce_config(commerce)
+                summaries.append(f"Payment provider changed to {provider} (test mode)")
+                changed = True
+        vat_match = re.search(
+            r"\bvat\b[^0-9%]{0,24}([0-9]+(?:\.[0-9]+)?)\s*%", low)
+        if vat_match:
+            rate = min(30.0, max(0.0, float(vat_match.group(1))))
+            commerce["tax"]["rate_percent"] = rate
+            summaries.append(f"VAT rate changed to {rate:g}%")
+            changed = True
+        threshold_match = re.search(
+            r"free shipping[^0-9₦]{0,40}₦?\s*([0-9][0-9,]*)", low)
+        if threshold_match:
+            threshold = int(threshold_match.group(1).replace(",", ""))
+            commerce["shipping"]["free_shipping_threshold_ngn"] = threshold
+            summaries.append(f"Free shipping threshold set to ₦{threshold:,}")
+            changed = True
+        elif re.search(r"(remove|disable|no) free shipping", low):
+            commerce["shipping"]["free_shipping_threshold_ngn"] = None
+            summaries.append("Free shipping threshold removed")
+            changed = True
+        fee_match = re.search(
+            r"\b(lagos|south[- ]west|nationwide|pickup)\b[^.;]{0,24}?"
+            r"(?:shipping|delivery)(?: fee| charge| cost)?[^0-9₦]{0,24}"
+            r"₦?\s*([0-9][0-9,]*)", low) or re.search(
+            r"(?:shipping|delivery)(?: fee| charge| cost)?[^0-9₦]{0,24}"
+            r"₦?\s*([0-9][0-9,]*)", low)
+        if fee_match and not threshold_match:
+            groups = fee_match.groups()
+            zone_id = ((groups[0] if len(groups) > 1 else None) or "lagos")
+            zone_id = zone_id.replace(" ", "_").replace("-", "_")
+            fee = int(groups[-1].replace(",", ""))
+            for zone in commerce["shipping"]["zones"]:
+                if zone["id"] == zone_id:
+                    zone["fee_ngn"] = fee
+                    summaries.append(
+                        f"{zone['label']} shipping fee changed to ₦{fee:,}")
+                    changed = True
+        if changed or brief.get("commerce"):
+            brief["commerce"] = commerce
+            brief["payments"] = True
     summary = "; ".join(summaries) if summaries else "Update applied"
     notes = list(brief.get("update_notes") or [])
     notes.append(summary)
@@ -1335,7 +1505,11 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
         )
     catalog = _submission_catalog(mission)
     _record_version(mission, live_html, catalog)
+    commerce = _commerce_config(mission)
+    if commerce:
+        mission["evidence"]["commerce"] = commerce_summary(commerce)
     mission["evidence"]["preview"] = {
+        **({"commerce": commerce_summary(commerce)} if commerce else {}),
         "preview_path": path, "live_path": live, "slug": slug,
         "submission_catalog": catalog,
         "kind": "hosted_live_app", "production_deployment": True,
@@ -1372,6 +1546,17 @@ def _app_spec(mission: dict[str, Any]) -> DomainSpec:
         if brief_domain in DOMAIN_REGISTRY:
             return DOMAIN_REGISTRY[brief_domain]
     return spec
+
+
+def _commerce_config(mission: dict[str, Any]) -> dict[str, Any] | None:
+    """Commerce defaults for this mission, or None for non-commerce.
+
+    Brief edits win; missions created before commerce defaults existed
+    heal on render/verify instead of losing checkout/shipping/tax.
+    """
+    if not is_commerce_domain(_app_spec(mission).key):
+        return None
+    return merge_commerce_config((mission.get("brief") or {}).get("commerce"))
 
 
 def _submission_catalog(mission: dict[str, Any]) -> dict[str, int]:
@@ -1446,9 +1631,18 @@ const valid=r=>r&&typeof r==="object"&&typeof r.name==="string"&&r.name.trim()!=
  &&Array.isArray(r.items)&&r.items.every(x=>typeof x==="string")&&Number.isFinite(+r.total);
 __PRELUDE__
 let cart=[];
-function renderCart(){const t=cart.reduce((s,x)=>s+x.price,0);
+const COMMERCE=__COMMERCE__;
+function renderCart(){const sub=cart.reduce((s,x)=>s+x.price,0);let vat=0,ship=0,total=sub;
+ if(COMMERCE&&cart.length){vat=Math.round(sub*COMMERCE.vat_rate_percent/100);
+  const zoneEl=$("shippingZone");const zone=zoneEl?zoneEl.value:"lagos";
+  ship=+(COMMERCE.zone_fees[zone]||0);
+  if(zone!=="pickup"&&COMMERCE.free_shipping_threshold_ngn&&sub>=COMMERCE.free_shipping_threshold_ngn)ship=0;
+  total=sub+vat+ship;}
  $("cart").innerHTML=cart.length?cart.map(x=>'<div class="row"><span>'+esc(x.name)+'</span><b>'+money(x.price)+'</b></div>').join(""):'<p class="muted">Nothing yet.</p>';
- $("total").textContent=money(t);return t;}
+ const bd=$("commerceBreakdown");
+ if(bd&&COMMERCE)bd.textContent=cart.length?("Subtotal "+money(sub)+" · VAT "+COMMERCE.vat_rate_percent+"% "+money(vat)+" · Shipping "+(ship?money(ship):"Free")+" · Total "+money(total)):"VAT and shipping are calculated at checkout.";
+ $("total").textContent=money(total);return total;}
+const zoneSelect=$("shippingZone");if(zoneSelect)zoneSelect.addEventListener("change",renderCart);
 document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{cart.push({name:b.dataset.add,price:+b.dataset.price});renderCart();});
 function render(){const o=load();$("statRecords").textContent=o.length;
  $("statRevenue").textContent=money(o.reduce((s,x)=>s+(+x.total||0),0));
@@ -1501,6 +1695,51 @@ $("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load()
 quote();render();
 """
 
+
+def _commerce_section_html(
+    mission: dict[str, Any], spec: DomainSpec, commerce: dict[str, Any]
+) -> str:
+    """Generated UI mockups + inferred commerce spec in the preview."""
+    esc_text = lambda value: html.escape(str(value), quote=False)  # noqa: E731
+    payment = commerce["payment"]
+    shipping = commerce["shipping"]
+    tax = commerce["tax"]
+    privacy = commerce["privacy"]
+    threshold = shipping.get("free_shipping_threshold_ngn")
+    zone_rows = "".join(
+        f'<div class="row"><span>{esc_text(zone["label"])} · '
+        f'{esc_text(zone["eta"])}</span><b>{_price_ngn(int(zone["fee_ngn"]))}</b></div>'
+        for zone in shipping["zones"]
+    )
+    mockups = "".join(
+        f'<div class="row"><div><b>{esc_text(mock["screen"])}</b><br>'
+        f'<span class="muted">{esc_text(mock["shows"])}</span></div></div>'
+        for mock in commerce.get("ui_mockups") or []
+    )
+    processors = "".join(
+        f"<li>{esc_text(item)}</li>" for item in privacy.get("processors") or []
+    )
+    free_note = (
+        f"Free delivery on orders from {_price_ngn(int(threshold))}. "
+        if threshold else ""
+    )
+    return f"""
+<section class="card"><h2>UI mockups</h2>{mockups}
+<p class="muted">Mockups generated in this preview from your catalogue and
+checkout defaults — prompt a correction to change any of them.</p></section>
+<section class="card"><h2>Checkout, shipping &amp; tax</h2>
+<p><b>{esc_text(payment["provider"])} Nigeria · test mode.</b>
+{esc_text(payment["note"])}</p>
+{zone_rows}
+<p class="muted">{free_note}Zone rates are editable — prompt
+“change Lagos shipping fee to ₦3,000”.</p>
+<p><b>VAT {esc_text(f"{float(tax['rate_percent']):g}")}%</b> (Nigeria) on the subtotal.
+{esc_text(tax["region_note"])}</p></section>
+<section class="card"><h2>Privacy (NDPA / GDPR)</h2>
+<p class="muted">{esc_text(privacy["consent"])}</p>
+<p class="muted"><b>Retention:</b> {esc_text(privacy["retention"])}</p>
+<p class="muted"><b>Export / delete:</b> {esc_text(privacy["export_delete"])}</p>
+<p class="muted"><b>Processors:</b></p><ul>{processors}</ul></section>"""
 
 def _domain_body_and_script(
     mission: dict[str, Any], spec: DomainSpec
@@ -1559,6 +1798,36 @@ def _domain_body_and_script(
             f'<button class="ghost" data-add="{esc(name)}" data-price="{price}">Add</button></div>'
             for name, price, detail in (*spec.items, *custom_items)
         )
+        commerce = _commerce_config(mission)
+        checkout_html = ""
+        commerce_html = ""
+        commerce_js = "null"
+        if commerce:
+            zone_options = "".join(
+                f'<option value="{esc(str(zone["id"]))}">'
+                f'{esc_text(zone["label"])} — {esc_text(zone["eta"])} · '
+                f'{_price_ngn(int(zone["fee_ngn"]))}</option>'
+                for zone in commerce["shipping"]["zones"]
+            )
+            checkout_html = f"""
+<label>Delivery zone</label><select id="shippingZone">{zone_options}</select>
+<p class="muted" id="commerceBreakdown">VAT and shipping are calculated at checkout.</p>
+<p class="muted">{esc_text(commerce["payment"]["provider"])} Nigeria test mode —
+checkout placeholder, no live charge. Connect live credentials later in
+secure settings, never in chat.</p>
+<label><input type="checkbox" id="privacyConsent" required
+style="width:auto;min-height:auto"> I consent to my name and phone being used
+to fulfil this order (NDPA/GDPR). Marketing is separate and opt-in only.</label>"""
+            commerce_html = _commerce_section_html(mission, spec, commerce)
+            commerce_js = json.dumps({
+                "vat_rate_percent": commerce["tax"]["rate_percent"],
+                "free_shipping_threshold_ngn":
+                    commerce["shipping"].get("free_shipping_threshold_ngn"),
+                "zone_fees": {
+                    zone["id"]: int(zone["fee_ngn"])
+                    for zone in commerce["shipping"]["zones"]
+                },
+            })
         body = f"""
 <div class="grid">
 <section class="card"><h2>{esc_text(spec.catalog_title)}</h2>{items_html}
@@ -1567,11 +1836,14 @@ def _domain_body_and_script(
 <div class="quote" id="total">₦0</div>
 <form id="orderForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
 <label>Phone</label><input id="custPhone" required placeholder="+234 ...">
+{checkout_html}
 <button type="submit">{esc_text(spec.action)}</button><p class="muted" id="msg" role="status"></p></form></section>
 {admin_card}
-</div>"""
-        script = _ORDER_SCRIPT.replace("__PRELUDE__", prelude).replace(
-            "__DONE_LABEL__", json.dumps(spec.done_label)
+</div>{commerce_html}"""
+        script = (
+            _ORDER_SCRIPT.replace("__PRELUDE__", prelude)
+            .replace("__DONE_LABEL__", json.dumps(spec.done_label))
+            .replace("__COMMERCE__", commerce_js)
         )
         return body, script
     # Booking mode: catalogue with prices, a booking form, an admin desk.
@@ -1721,6 +1993,9 @@ def create_prompt_mission(
     spec = detect_domain(data.prompt)
     brief = {**brief, "brain_mode": brain_mode, "domain": spec.key,
              "tagline": spec.tagline}
+    # Commerce defaults inferred, not blocking (Paystack NG test mode,
+    # shipping zones, VAT 7.5%, NDPA/GDPR spec) whatever brief source ran.
+    brief = with_commerce_defaults(brief, spec.key)
     explicit_name = extract_explicit_name(data.prompt)
     if explicit_name:
         brief["product_name"] = explicit_name
@@ -1740,6 +2015,8 @@ def create_prompt_mission(
             "missing": brief.get("missing") or [],
             "brain_mode": brain_mode,
             "plan_steps": [step.get("id") for step in plan.get("steps", [])],
+            **({"commerce": commerce_summary(brief["commerce"])}
+               if brief.get("commerce") else {}),
         },
     )
     stages[1].update(status="awaiting", started_at=now, detail="Waiting for an approver.")
@@ -1915,6 +2192,84 @@ def reject_prompt_mission(
 
 
 
+# --------------------------------------------------------------------------
+# Inline fast iterate: a correction to an already-verified live app only
+# re-renders/re-verifies/re-deploys the same artifact, which is fast and
+# deterministic. Queueing it behind the durable worker stranded iterates
+# in "verifying" for >10 minutes when the worker lagged, so eligible
+# corrections run synchronously in the iterate POST and return
+# preview_ready in the same response. Anything ineligible (no verified
+# generation / no prior version) keeps the existing queued path.
+# --------------------------------------------------------------------------
+
+_STAGE_ACTIVE_STATUS = {
+    "build": "building", "verify": "verifying", "deploy_preview": "deploying",
+}
+
+
+def _inline_iterate_eligible(mission: dict[str, Any]) -> bool:
+    evidence = mission.get("evidence") or {}
+    generation = ((evidence.get("build") or {}).get("generation") or {})
+    return bool(
+        evidence.get("pending_iteration")
+        and generation.get("verified") is True
+        and _versions(mission)
+    )
+
+
+def _inline_iterate_budget_seconds() -> float:
+    try:
+        budget = float(os.getenv("OAE_INLINE_ITERATE_BUDGET_SECONDS", "20"))
+    except ValueError:
+        budget = 20.0
+    return min(55.0, max(0.0, budget))
+
+
+def _fallback_enqueue_stage(
+    mission: dict[str, Any], stage: str, background_tasks: BackgroundTasks
+) -> None:
+    """Reset the incomplete stage to pending and hand it to the queue.
+
+    Used when the inline path fails or exceeds its budget between
+    stages: the mission stays active (never terminally failed for a
+    transient inline error) and the durable worker / drain finishes it.
+    """
+    fresh = _get_mission(mission["tenant_id"], mission["id"]) or mission
+    record = _stage(fresh, stage)
+    record.update(status="pending", started_at=None, completed_at=None, detail=None)
+    fresh["status"] = _STAGE_ACTIVE_STATUS[stage]
+    _save_mission(fresh)
+    _emit(fresh, "mission.iteration_fallback",
+          f"Inline update handed to the queue at {STAGE_TITLES[stage]}.",
+          stage=stage, data={"durable": _durable()})
+    _enqueue_stage(fresh, stage)
+    if _durable():
+        background_tasks.add_task(_drain_durable)
+
+
+def _run_inline_iterate(
+    mission: dict[str, Any], background_tasks: BackgroundTasks
+) -> None:
+    deadline = time.monotonic() + _inline_iterate_budget_seconds()
+    for index, stage in enumerate(JOB_STAGES):
+        if index and time.monotonic() >= deadline:
+            _fallback_enqueue_stage(mission, stage, background_tasks)
+            return
+        try:
+            execute_stage(mission["tenant_id"], mission["id"], stage, advance=False)
+        except Exception:
+            _fallback_enqueue_stage(mission, stage, background_tasks)
+            return
+        fresh = _get_mission(mission["tenant_id"], mission["id"]) or mission
+        if stage == "verify" and not (
+            (fresh.get("evidence") or {}).get("verification") or {}
+        ).get("verified"):
+            _advance(fresh, "verify")  # verification_failed, deploy blocked
+            return
+        if stage == "deploy_preview":
+            _advance(fresh, "deploy_preview")  # preview_ready, same response
+
+
 @router.post("/v1/prompt-missions/{mission_id}/iterate")
 def iterate_prompt_mission(
     mission_id: str,
@@ -1960,11 +2315,14 @@ def iterate_prompt_mission(
     _emit(mission, "mission.iteration_requested",
           f"Correction prompted: {summary}. Rebuilding the same app at the same URL.",
           stage="build", data={"summary": summary})
-    _emit(mission, "build.queued", "Build job queued for your correction.",
-          stage="build", data={"durable": _durable()})
-    _enqueue_stage(mission, "build")
-    if _durable():
-        background_tasks.add_task(_drain_durable)
+    if _inline_iterate_eligible(mission):
+        _run_inline_iterate(mission, background_tasks)
+    else:
+        _emit(mission, "build.queued", "Build job queued for your correction.",
+              stage="build", data={"durable": _durable()})
+        _enqueue_stage(mission, "build")
+        if _durable():
+            background_tasks.add_task(_drain_durable)
     return _public(_get_mission(principal.tenant_id, mission_id) or mission, request)
 
 
@@ -2090,14 +2448,30 @@ def retry_prompt_mission(
 @router.get("/v1/prompt-missions/{mission_id}/events")
 def poll_prompt_mission_events(
     mission_id: str,
+    background_tasks: BackgroundTasks,
     after: int = Query(default=0, ge=0),
     timeout: float = Query(default=0, ge=0, le=25),
     principal: TenantPrincipal = Depends(require_principal),
 ):
-    """Long-poll the mission timeline (same pattern as /v1/events/poll)."""
+    """Long-poll the mission timeline (same pattern as /v1/events/poll).
+
+    The poll is the client's heartbeat while a build is active, so it
+    also heals: watchdog lease-reclaim/requeue plus a throttled drain
+    nudge (BackgroundTasks, so the poll response is never blocked).
+    Without this, a mission whose worker died sat in "verifying"
+    while the client faithfully polled a timeline that never moved.
+    """
     mission = _get_mission(principal.tenant_id, mission_id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
+    if mission["status"] in _ACTIVE_STATUSES:
+        _watchdog(mission, heal=True)
+        if _durable():
+            last = _EVENTS_DRAIN_LAST.get(mission_id, 0.0)
+            if time.monotonic() - last >= _EVENTS_DRAIN_THROTTLE_SECONDS:
+                _EVENTS_DRAIN_LAST[mission_id] = time.monotonic()
+                background_tasks.add_task(_drain_durable)
+        mission = _get_mission(principal.tenant_id, mission_id) or mission
     deadline = time.monotonic() + timeout
     while True:
         with db(principal.tenant_id) as conn:
@@ -2121,18 +2495,21 @@ def poll_prompt_mission_events(
         ]
         if events or time.monotonic() >= deadline:
             fresh = _get_mission(principal.tenant_id, mission_id) or mission
-            watchdog = _watchdog(fresh)
+            watchdog = _watchdog(fresh, heal=fresh["status"] in _ACTIVE_STATUSES)
+            public = _public(fresh, watchdog=watchdog)
             return {
                 "events": events,
                 "cursor": events[-1]["seq"] if events else after,
                 "next_after": events[-1]["seq"] if events else after,
                 "status": fresh["status"],
-                "terminal": _public(fresh, watchdog=watchdog)["terminal"],
+                "terminal": public["terminal"],
                 "watchdog": watchdog,
-                "stages": fresh["stages"],
+                # Slim stages (same shape as mission.stages): raw stage
+                # evidence duplicated checks/manifest in every poll.
+                "stages": public["stages"],
                 # Full mission in the poll response: the UI no longer
                 # needs a second GET after every long-poll round-trip.
-                "mission": _public(fresh, watchdog=watchdog),
+                "mission": public,
             }
         time.sleep(min(0.5, max(deadline - time.monotonic(), 0)))
 
