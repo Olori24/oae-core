@@ -6,7 +6,7 @@
   // conversation screen stays free and calm.
   const KEY = "oae.api_key";
   const MISSION_KEY = "oae.active_prompt_mission";
-  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "", lastPrompt: "" };
+  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "", lastPrompt: "", toolApprovals: [], approvalsAt: 0, submissions: null, submissionsAt: 0, submissionsMission: "" };
   // Premium loaders (premium_css_loaders skill), same OAE family as
   // command.js: Skeleton shimmer rows for the stage list, Orbit dots
   // beside clear status text while a stage runs, Button loading state
@@ -95,7 +95,7 @@
         <h2 id="oae-pm-title">Your build, when you want it.</h2>
         <p class="oae-pm-sub">Plan, approval gate, build, verify, then the preview — kept out of the conversation until you open it.</p></div>
         <span id="oae-pm-status" class="oae-pm-badge" hidden></span>
-        <button id="oae-pm-close" class="oae-pm-close" type="button" aria-label="Close preview">✕</button>
+        <button id="oae-pm-close" class="oae-pm-close" type="button" aria-label="Close preview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <p id="oae-pm-message" class="oae-pm-message" role="status" aria-live="polite"></p>
       <p id="oae-pm-honest-status" class="oae-pm-honest-status" role="status" aria-live="polite" hidden></p>
@@ -114,6 +114,7 @@
           </div>
         </div>
         <div id="oae-pm-preview" class="oae-pm-preview" hidden></div>
+        <div id="oae-pm-submissions" class="oae-pm-submissions" hidden></div>
         <div id="oae-pm-retry" class="oae-pm-gate" hidden>
           <p id="oae-pm-retry-text"></p>
           <button id="oae-pm-retry-button" class="oae-pm-secondary" type="button">Retry mission</button>
@@ -127,6 +128,17 @@
         <details class="oae-pm-evidence"><summary>Full mission evidence (JSON)</summary>
         <pre id="oae-pm-evidence-json"></pre></details>
       </div>`;
+    const approvalsBar = document.createElement("section");
+    approvalsBar.id = "oae-approvals-bar";
+    approvalsBar.className = "oae-approvals-bar";
+    approvalsBar.hidden = true;
+    approvalsBar.setAttribute("role", "status");
+    approvalsBar.setAttribute("aria-live", "polite");
+    approvalsBar.setAttribute("aria-label", "Approvals waiting");
+    const composerWrap = center.querySelector(".oae-composer-wrap");
+    const brainBanner = $("oae-brain-banner");
+    if (composerWrap && brainBanner) composerWrap.insertBefore(approvalsBar, brainBanner);
+    else if (composerWrap) composerWrap.prepend(approvalsBar);
     center.appendChild(panel);
     $("oae-pm-close").onclick = () => setOpen(false);
     $("oae-pm-approve").onclick = () => decide("approve");
@@ -145,6 +157,8 @@
     window.addEventListener("oae:build-prompt", (e) => createMission(e.detail?.prompt || ""));
     window.addEventListener("oae:iterate-prompt", (e) => iterateMission(e.detail?.prompt || ""));
     restore();
+    refreshToolApprovals(true);
+    window.addEventListener("focus", () => refreshToolApprovals(true));
   }
 
   function setOpen(open) {
@@ -226,13 +240,13 @@
     const toggle = $("oae-pm-toggle");
     if (toggle) {
       toggle.setAttribute("aria-label", `Preview — build ${label}. Open to see what happened and retry.`);
-      toggle.firstChild.textContent = `Preview ⚠ ${label} `;
+      toggle.firstChild.textContent = `Preview — ${label} `;
     }
     if (!state.open) {
       const t = $("toast");
       if (t) {
         t.hidden = false;
-        t.textContent = `Build ${label} — tap Preview ⚠ to see what happened and retry.`;
+        t.textContent = `Build ${label} — tap Preview to see what happened and retry.`;
         setTimeout(() => { t.hidden = true; }, 6000);
       }
     }
@@ -341,7 +355,8 @@
         );
         state.cursor = result.cursor;
         (result.events || []).forEach(appendEvent);
-        state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}`);
+        state.mission = result.mission
+          || await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}`);
         render();
         if (result.terminal || state.mission.status === "awaiting_approval") break;
         if (attempt === 199) throw new Error("still not finished after a long wait");
@@ -374,7 +389,119 @@
     list.appendChild(item);
   }
 
-  const STAGE_ICON = { completed: "✓", running: "…", awaiting: "◐", pending: "○", failed: "✕", rejected: "✕", blocked: "⊘" };
+  const STAGE_ICON = { completed: "Done", running: "Running", awaiting: "Waiting", pending: "Queued", failed: "Failed", rejected: "Rejected", blocked: "Blocked" };
+
+
+  async function refreshToolApprovals(force = false) {
+    if (!force && Date.now() - state.approvalsAt < 15000) return;
+    state.approvalsAt = Date.now();
+    try {
+      const result = await api("/v1/tool-call-approvals?status=pending");
+      state.toolApprovals = Array.isArray(result.approvals) ? result.approvals : [];
+    } catch { state.toolApprovals = state.toolApprovals || []; }
+    renderApprovals();
+  }
+
+  async function decideToolApproval(id, action, button) {
+    if (button) { button.disabled = true; button.textContent = action === "approve" ? "Approving…" : "Rejecting…"; }
+    try {
+      await api(`/v1/tool-call-approvals/${encodeURIComponent(id)}/${action}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      message(action === "approve" ? "Approved and executed." : "Tool call rejected.");
+    } catch (e) {
+      message(/another approver|Approver role|Self-approval/i.test(e.message)
+        ? "Another approver must decide this one."
+        : `Approval failed: ${e.message}`);
+      setOpen(true);
+    } finally {
+      await refreshToolApprovals(true);
+      renderApprovals();
+    }
+  }
+
+  function renderApprovals() {
+    const bar = $("oae-approvals-bar");
+    if (!bar) return;
+    const mission = state.mission;
+    const rows = [];
+    if (mission?.status === "awaiting_approval") {
+      rows.push(`<div class="oae-approval-row">
+        <span><strong>Plan ready:</strong> ${esc(mission.name || "your build")} is waiting for approval.</span>
+        <span class="oae-approval-actions">
+          <button type="button" class="oae-approval-primary" data-approval-mission="approve">Approve &amp; build</button>
+          <button type="button" class="oae-approval-quiet" data-approval-mission="review">Review</button>
+          <button type="button" class="oae-approval-quiet" data-approval-mission="reject">Reject</button>
+        </span></div>`);
+    }
+    (state.toolApprovals || []).slice(0, 3).forEach((approval) => {
+      rows.push(`<div class="oae-approval-row">
+        <span><strong>Tool write waiting:</strong> ${esc(approval.tool_name || "connected tool")} needs approval before it runs.</span>
+        <span class="oae-approval-actions">
+          <button type="button" class="oae-approval-primary" data-approval-tool="${esc(approval.id)}" data-approval-action="approve">Approve &amp; run</button>
+          <button type="button" class="oae-approval-quiet" data-approval-tool="${esc(approval.id)}" data-approval-action="reject">Reject</button>
+        </span></div>`);
+    });
+    if ((state.toolApprovals || []).length > 3) {
+      rows.push(`<div class="oae-approval-row"><span>${state.toolApprovals.length - 3} more tool approvals waiting.</span></div>`);
+    }
+    bar.hidden = rows.length === 0;
+    bar.innerHTML = rows.join("");
+    bar.querySelectorAll("[data-approval-mission]").forEach((button) => {
+      button.onclick = () => {
+        if (button.dataset.approvalMission === "review") setOpen(true);
+        else decide(button.dataset.approvalMission);
+      };
+    });
+    bar.querySelectorAll("[data-approval-tool]").forEach((button) => {
+      button.onclick = () => decideToolApproval(
+        button.dataset.approvalTool, button.dataset.approvalAction, button);
+    });
+  }
+
+  async function refreshSubmissions(force = false) {
+    const mission = state.mission;
+    const box = $("oae-pm-submissions");
+    if (!mission || !box || !(mission.live_url || mission.current_version)) {
+      if (box) box.hidden = true;
+      return;
+    }
+    if (!force && state.submissionsMission === mission.id
+        && Date.now() - state.submissionsAt < 10000) return;
+    state.submissionsAt = Date.now();
+    state.submissionsMission = mission.id;
+    try {
+      const result = await api(`/v1/prompt-missions/${encodeURIComponent(mission.id)}/submissions`);
+      state.submissions = result;
+    } catch {
+      state.submissions = null;
+      box.hidden = true;
+      return;
+    }
+    const submissions = state.submissions.submissions || [];
+    box.hidden = false;
+    box.innerHTML = `<p class="oae-pm-kicker">CUSTOMER ORDERS &amp; BOOKINGS</p>
+      <p class="oae-pm-sub">${state.submissions.pending_count} pending · ₦${Number(state.submissions.total_ngn || 0).toLocaleString()} total. Only your workspace can see these details.</p>
+      ${submissions.length ? submissions.slice(0, 20).map((item) => `
+        <div class="oae-pm-submission">
+          <span><strong>${esc(item.customer_name)}</strong> · ${esc(item.phone)}<br>
+          <span class="oae-pm-sub">${esc((item.items || []).map((x) => `${x.quantity} × ${x.name}`).join(", "))}${item.scheduled_date ? ` · ${esc(item.scheduled_date)}` : ""} · ₦${Number(item.total_ngn || 0).toLocaleString()} · ${esc(item.status)}</span></span>
+          ${item.status === "pending" ? `<button type="button" class="oae-pm-secondary" data-submission-done="${esc(item.id)}">Mark done</button>` : ""}
+        </div>`).join("") : '<p class="oae-pm-sub">No customer submissions yet. Share the live app link and orders will appear here.</p>'}`;
+    box.querySelectorAll("[data-submission-done]").forEach((button) => {
+      button.onclick = async () => {
+        button.disabled = true;
+        button.textContent = "Saving…";
+        try {
+          await api(`/v1/prompt-missions/${encodeURIComponent(mission.id)}/submissions/${encodeURIComponent(button.dataset.submissionDone)}`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: "done" }),
+          });
+          await refreshSubmissions(true);
+        } catch (e) { message(`Could not update submission: ${e.message}`); }
+      };
+    });
+  }
 
   function render() {
     const mission = state.mission;
@@ -408,7 +535,7 @@
     badge.dataset.status = mission.status;
     $("oae-pm-stages").innerHTML = (mission.stages || []).map((stage) => `
       <li class="oae-pm-stage" data-status="${esc(stage.status)}">
-        <span class="oae-pm-stage-icon" aria-hidden="true">${stage.status === "running" ? orbitDots : (STAGE_ICON[stage.status] || "○")}</span>
+        <span class="oae-pm-stage-icon" data-status="${esc(stage.status)}" aria-hidden="true">${stage.status === "running" ? orbitDots : ""}</span>
         <span class="oae-pm-stage-title">${esc(stage.title)}</span>
         <span class="oae-pm-stage-status">${esc({pending: "queued", awaiting: "waiting"}[stage.status] || stage.status.replace(/_/g, " "))}</span>
         ${stage.detail ? `<small>${esc(stage.detail)}</small>` : ""}
@@ -470,6 +597,9 @@
     } else {
       retryBox.hidden = true;
     }
+    renderApprovals();
+    refreshToolApprovals();
+    refreshSubmissions();
     $("oae-pm-evidence-json").textContent = JSON.stringify(
       { id: mission.id, status: mission.status, stages: mission.stages, evidence: mission.evidence }, null, 2);
   }

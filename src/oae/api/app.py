@@ -96,7 +96,8 @@ async def security_headers(request: Request, call_next):
         # fully escaped prompt/brief content; inline script is preview-scoped.
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-            "form-action 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+            "form-action 'self'; connect-src 'self'; img-src data:; "
+            "style-src 'unsafe-inline'; script-src 'unsafe-inline'"
         )
     elif request.url.path == "/oauth/authorize":
         # Consent handler sets its own CSP: form-action must include the

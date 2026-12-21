@@ -139,7 +139,7 @@ def catalog_public() -> list[dict[str, Any]]:
         item = dict(entry)
         kind = str(item["kind"])
         item["category"] = {"github": "Code", "vercel": "Deployment", "mcp_http": "AI tools", "http_api": "APIs", "web": "Web"}[kind]
-        item["icon"] = {"github": "GH", "vercel": "▲", "mcp_http": "MCP", "http_api": "API", "web": "◎"}[kind]
+        item["icon"] = {"github": "GH", "vercel": "Vc", "mcp_http": "MCP", "http_api": "API", "web": "Web"}[kind]
         methods = []
         if kind in OAUTH_PROVIDERS:
             methods.append({"type": "oauth", "label": f"Connect with {item['name']}",

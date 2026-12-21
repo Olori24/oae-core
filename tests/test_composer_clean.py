@@ -51,7 +51,7 @@ def test_llm_banner_and_free_presets_visible():
     assert "oae-brain-disconnect" in js
     html = (ROOT / "frontend" / "index.html").read_text()
     assert 'data-cfasync="false"' in html
-    assert "oae-core-shell-v6" in (ROOT / "frontend" / "sw.js").read_text()
+    assert "oae-core-shell-v7" in (ROOT / "frontend" / "sw.js").read_text()
 
 
 def test_brain_api_key_input_visible_above_connect():
@@ -88,7 +88,7 @@ def test_every_connector_one_tap_no_stress():
     assert ".oae-connector-primary{min-height:52px}" in CSS
     # Connected card: state with account + Test/Try/Disconnect, no Connect again
     assert 'alreadyConn.status === "connected"' in JS
-    assert "● Connected${alreadyConn.account_label" in JS
+    assert "Connected${alreadyConn.account_label" in JS
     # OAuth return lands on Tools, verifies account in this workspace
     assert 'ensureAdvanced("tools")' in JS
     assert "Checking your account" in JS

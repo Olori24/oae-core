@@ -44,6 +44,16 @@ from oae.api.auth import (
 from oae.api.config import settings
 from oae.api.db import db
 from oae.api.durable_jobs import DurableJobRepository
+from oae.api.hosted_submissions import (
+    HOSTED_SUBMISSION_BRIDGE,
+    HostedSubmissionCreate,
+    create_submission,
+    list_submissions,
+    price_submission,
+    set_submission_status,
+    valid_slug,
+)
+from oae.api.rate_limits import RateLimitExceeded, rate_limiter
 from oae.api.workspace_manager import WorkspaceManager
 from oae.api.workspace_paths import resolve_workspace_root
 from oae.core.engineering_planner import build_engineering_plan
@@ -91,6 +101,11 @@ class PromptMissionDecision(BaseModel):
     reason: str | None = Field(default=None, min_length=1, max_length=500)
 
 
+class HostedSubmissionStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: str = Field(pattern="^(pending|done)$")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -130,6 +145,16 @@ _SQLITE_DDL = (
         name TEXT NOT NULL, html TEXT NOT NULL, sha256 TEXT NOT NULL,
         status TEXT NOT NULL, created_at TEXT NOT NULL, deployed_at TEXT
     )""",
+    """CREATE TABLE IF NOT EXISTS hosted_submissions (
+        id TEXT PRIMARY KEY, slug TEXT NOT NULL, mission_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL, kind TEXT NOT NULL, customer_name TEXT NOT NULL,
+        phone TEXT NOT NULL, items TEXT NOT NULL, total_ngn INTEGER NOT NULL DEFAULT 0,
+        scheduled_date TEXT, status TEXT NOT NULL DEFAULT 'pending',
+        idempotency_key TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        UNIQUE (slug, idempotency_key), UNIQUE (tenant_id, id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_hosted_submissions_tenant_mission_created "
+    "ON hosted_submissions(tenant_id, mission_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_prompt_missions_tenant_created "
     "ON prompt_missions(tenant_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_prompt_mission_events_mission_seq "
@@ -775,12 +800,59 @@ def _advance(mission: dict[str, Any], completed_stage: str) -> None:
 def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
     name = mission["name"]
     description = mission["prompt"]
+    existing_build = (mission.get("evidence") or {}).get("build") or {}
+    # Fast iterate path: a correction to an already-verified live app only
+    # changes the rendered artifact (rename/item/theme/copy). Regenerating
+    # the whole scaffold/workspace on every correction was the main
+    # iterate latency; reuse the verified generation evidence and re-render.
+    if (
+        (mission.get("evidence") or {}).get("pending_iteration")
+        and (existing_build.get("generation") or {}).get("verified") is True
+        and _versions(mission)
+    ):
+        build_evidence: dict[str, Any] = dict(existing_build)
+        build_evidence["fast_iterate"] = True
+        mission["evidence"]["build"] = build_evidence
+        preview_html = render_preview_html(mission, build_evidence)
+        with db(mission["tenant_id"]) as conn:
+            conn.execute(
+                "INSERT INTO prompt_preview_artifacts"
+                "(mission_id,tenant_id,html,sha256,status,created_at,deployed_at) "
+                "VALUES(?,?,?,?,?,?,NULL) "
+                "ON CONFLICT(mission_id) DO UPDATE SET html=EXCLUDED.html, "
+                "sha256=EXCLUDED.sha256, status='built', deployed_at=NULL"
+                if settings.database_backend == "postgres"
+                else "INSERT INTO prompt_preview_artifacts"
+                "(mission_id,tenant_id,html,sha256,status,created_at,deployed_at) "
+                "VALUES(?,?,?,?,?,?,NULL) "
+                "ON CONFLICT(mission_id) DO UPDATE SET html=excluded.html, "
+                "sha256=excluded.sha256, status='built', deployed_at=NULL",
+                (
+                    mission["id"],
+                    mission["tenant_id"],
+                    preview_html,
+                    hashlib.sha256(preview_html.encode()).hexdigest(),
+                    "built",
+                    _now(),
+                ),
+            )
+        return {
+            "summary": f"Updated {name} from your correction; verified app re-rendered.",
+            "workspace_id": build_evidence.get("workspace_id"),
+            "file_count": build_evidence.get("file_count"),
+            "manifest_sha256": build_evidence.get("manifest_sha256"),
+            "generation_verified": True,
+            "readiness_score": (build_evidence.get("generation") or {}).get(
+                "readiness_score"
+            ),
+            "fast_iterate": True,
+        }
     if settings.database_backend == "postgres":
         record, manifest, generation = WorkspaceManager().provision_greenfield_with_result(
             tenant_id=mission["tenant_id"], name=name, description=description
         )
         mission["workspace_id"] = record.id
-        build_evidence: dict[str, Any] = {
+        build_evidence = {
             "workspace_id": record.id,
             "workspace_record": "postgres",
             "workspace_persistent": generation.get("workspace_persistent"),
@@ -994,15 +1066,21 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
     verified = all(check["passed"] for check in checks)
     from oae.api.llm_brain import brain_critique, max_iterations
 
-    try:
-        critique = brain_critique(
-            mission["tenant_id"], mission["brief"],
-            {"verified": verified, "checks": checks}, mission_id=mission["id"],
-        )
-    except Exception:  # critique is advisory; never fail verification for it
-        critique = {"brain_mode": "heuristic",
-                    "verdict": "pass" if verified else "needs_iteration",
+    if verified and (mission.get("evidence") or {}).get("pending_iteration"):
+        # Advisory critique must not add an LLM round-trip to every
+        # correction when deterministic verification already passed.
+        critique: dict[str, Any] = {"brain_mode": "skipped_fast_iterate", "verdict": "pass",
                     "issues": [], "improvements": []}
+    else:
+        try:
+            critique = brain_critique(
+                mission["tenant_id"], mission["brief"],
+                {"verified": verified, "checks": checks}, mission_id=mission["id"],
+            )
+        except Exception:  # critique is advisory; never fail verification for it
+            critique = {"brain_mode": "heuristic",
+                        "verdict": "pass" if verified else "needs_iteration",
+                        "issues": [], "improvements": []}
     iterations = int(mission["evidence"].get("brain_iterations") or 0)
     if not verified and iterations < min(1, max_iterations()):
         # Iterate once: fold critique improvements into the brief, re-render
@@ -1045,7 +1123,7 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _hosted_live_html(preview_html: str) -> str:
+def _hosted_live_html(preview_html: str, slug: str | None = None) -> str:
     """Relabel a preview artifact as the hosted live app it now is.
 
     Every preview marker must go — title, banner and kicker — otherwise a
@@ -1054,16 +1132,25 @@ def _hosted_live_html(preview_html: str) -> str:
     /apps/{slug}, so artifacts stored by older builds (including the
     self-heal fallback that serves the raw preview row) heal on read.
     """
-    return (
+    live_html = (
         preview_html.replace(
             "OAE preview — working preview app, not a production deployment. "
             "Your entries stay in this browser.",
+            "Live app — built with OAE. Orders and bookings are sent to the owner.",
+        )
+        .replace(
             "Live app — built with OAE. Your entries stay in this browser.",
+            "Live app — built with OAE. Orders and bookings are sent to the owner.",
         )
         .replace("GENERATED BY OAE · WORKING PREVIEW", "GENERATED BY OAE · LIVE APP")
         .replace("Preview — generated by OAE", "Live — built with OAE")
         .replace("OAE preview", "Live app")
     )
+    if slug and valid_slug(slug) and "hosted-submission-bridge" not in live_html:
+        bridge = HOSTED_SUBMISSION_BRIDGE.replace("__SLUG__", json.dumps(slug))
+        bridge = bridge.replace("<script>", '<script data-hosted-submission-bridge="1">', 1)
+        live_html = live_html.replace("</body>", f"{bridge}</body>", 1)
+    return live_html
 
 
 
@@ -1337,11 +1424,11 @@ document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{cart.push({nam
 function render(){const o=load();$("statRecords").textContent=o.length;
  $("statRevenue").textContent=money(o.reduce((s,x)=>s+(+x.total||0),0));
  $("statQueue").textContent=o.filter(x=>!x.done).length;
- $("queue").innerHTML=o.length?o.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.items.join(", "))+" · "+money(x.total)+(x.done?" · done ✓":" · in queue")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done ✓":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">No orders yet.</p>';
+ $("queue").innerHTML=o.length?o.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.items.join(", "))+" · "+money(x.total)+(x.done?" · done":" · in queue")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">No orders yet.</p>';
  document.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const a=load();if(a[+b.dataset.done]){a[+b.dataset.done].done=true;save(a);render();}});}
 $("orderForm").addEventListener("submit",e=>{e.preventDefault();if(!cart.length){$("msg").textContent="Add something first.";return;}
  const o=load();o.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),items:cart.map(x=>x.name),total:renderCart(),done:false});
- save(o);cart=[];renderCart();render();$("msg").textContent="Order placed ✓ It is in the queue.";e.target.reset();});
+ save(o);cart=[];renderCart();render();$("msg").textContent="Order placed It is in the queue.";e.target.reset();});
 renderCart();render();
 """
 
@@ -1355,13 +1442,13 @@ document.querySelectorAll("[data-select]").forEach(b=>b.onclick=()=>{
 function render(){const b=load();$("statRecords").textContent=b.length;
  $("statRevenue").textContent=money(b.reduce((s,x)=>s+(+x.price||0),0));
  $("statQueue").textContent=b.filter(x=>!x.done).length;
- $("queue").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.item)+" · "+esc(x.date)+" · "+money(x.price)+(x.done?" · done ✓":" · pending")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done ✓":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">Nothing here yet.</p>';
+ $("queue").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.item)+" · "+esc(x.date)+" · "+money(x.price)+(x.done?" · done":" · pending")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">Nothing here yet.</p>';
  document.querySelectorAll("[data-done]").forEach(btn=>btn.onclick=()=>{const a=load();if(a[+btn.dataset.done]){a[+btn.dataset.done].done=true;save(a);render();}});}
 $("bookingForm").addEventListener("submit",e=>{e.preventDefault();
  const opt=$("itemSelect").selectedOptions[0];const b=load();
  b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),
   item:opt.value,price:+opt.dataset.price||0,date:$("custDate").value,done:false});
- save(b);render();$("msg").textContent="Confirmed ✓ "+opt.value+" on "+$("custDate").value+". We will be in touch.";e.target.reset();});
+ save(b);render();$("msg").textContent="Confirmed "+opt.value+" on "+$("custDate").value+". We will be in touch.";e.target.reset();});
 render();
 """
 
@@ -1377,11 +1464,11 @@ function quote(){const size=+$("size").value,panels=+$("panels").value,batt=+$("
 function render(){const b=load();$("statBookings").textContent=b.length;
  $("statRevenue").textContent=money(b.reduce((s,x)=>s+(+x.price||0),0));
  $("statReminders").textContent=b.filter(x=>!x.done).length;
- $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.date)+" · "+money(x.price)+(x.done?" · reminded ✓":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.done?"Done ✓":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
+ $("customers").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.date)+" · "+money(x.price)+(x.done?" · reminded":" · reminder due")+'</span></div><button class="ghost" data-remind="'+i+'">'+(x.done?"Done":"Remind")+"</button></div>").join(""):'<p class="muted">No bookings yet.</p>';
  document.querySelectorAll("[data-remind]").forEach(btn=>btn.onclick=()=>{const a=load();if(a[+btn.dataset.remind]){a[+btn.dataset.remind].done=true;save(a);render();}});}
 $("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load();
  b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),item:"Solar installation",price:quote(),date:$("custDate").value,done:false});
- save(b);render();$("msg").textContent="Booked ✓ We will remind you before "+$("custDate").value+".";e.target.reset();});
+ save(b);render();$("msg").textContent="Booked We will remind you before "+$("custDate").value+".";e.target.reset();});
 quote();render();
 """
 
@@ -2007,8 +2094,151 @@ def poll_prompt_mission_events(
                 "terminal": _public(fresh, watchdog=watchdog)["terminal"],
                 "watchdog": watchdog,
                 "stages": fresh["stages"],
+                # Full mission in the poll response: the UI no longer
+                # needs a second GET after every long-poll round-trip.
+                "mission": _public(fresh, watchdog=watchdog),
             }
-        time.sleep(min(0.25, max(deadline - time.monotonic(), 0)))
+        time.sleep(min(0.5, max(deadline - time.monotonic(), 0)))
+
+
+def _require_submission_reader(principal: TenantPrincipal) -> TenantPrincipal:
+    if principal.role == "viewer":
+        raise HTTPException(status_code=403, detail="Customer submissions are owner-only")
+    if principal.scopes is not None and "oae:read" not in principal.scopes:
+        raise HTTPException(status_code=403, detail="Insufficient scope: oae:read required")
+    return principal
+
+
+@router.get("/v1/prompt-missions/{mission_id}/submissions")
+def get_mission_submissions(
+    mission_id: str,
+    limit: int = Query(default=100, ge=1, le=200),
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    principal = _require_submission_reader(principal)
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    submissions = list_submissions(principal.tenant_id, mission_id, limit=limit)
+    return {
+        "submissions": submissions,
+        "pending_count": sum(1 for item in submissions if item["status"] == "pending"),
+        "total_ngn": sum(item["total_ngn"] for item in submissions),
+    }
+
+
+@router.patch("/v1/prompt-missions/{mission_id}/submissions/{submission_id}")
+def update_mission_submission(
+    mission_id: str,
+    submission_id: str,
+    data: HostedSubmissionStatus,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    principal = require_requester_principal(principal)
+    if _get_mission(principal.tenant_id, mission_id) is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    updated = set_submission_status(
+        principal.tenant_id, mission_id, submission_id, data.status, _now()
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Submission not found")
+    return updated
+
+
+def _hosted_mission_for_slug(slug: str) -> dict[str, Any] | None:
+    if not valid_slug(slug):
+        return None
+    _ensure_tables()
+    with db() as conn:
+        row = conn.execute(
+            "SELECT mission_id,tenant_id,status FROM hosted_apps WHERE slug=?",
+            (slug,),
+        ).fetchone()
+    if row and str(row[2]) == "live":
+        return _get_mission(str(row[1]), str(row[0]))
+    suffix = slug.rsplit("-", 1)[-1].lower()
+    if len(suffix) != 8 or any(c not in "0123456789abcdef" for c in suffix):
+        return None
+    with db() as conn:
+        row = conn.execute(
+            "SELECT mission_id,tenant_id FROM prompt_preview_artifacts "
+            "WHERE mission_id LIKE ? AND status='deployed'",
+            (suffix + "%",),
+        ).fetchone()
+    if not row:
+        return None
+    return _get_mission(str(row[1]), str(row[0]))
+
+
+@router.post("/apps/{slug}/submissions", status_code=201, include_in_schema=False)
+def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request):
+    """Public customer order/booking for a live hosted app.
+
+    The browser never sets prices: items are validated against the
+    server-side catalogue and the total is recomputed here. Customer
+    details are stored for the owning workspace only and are never
+    returned by any public route.
+    """
+    mission = _hosted_mission_for_slug(slug)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="App not found")
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client = forwarded or (request.client.host if request.client else "unknown")
+    try:
+        rate_limiter.enforce(
+            scope="hosted-submission-client", subject=f"{slug}:{client}", limit=20
+        )
+        rate_limiter.enforce(scope="hosted-submission-app", subject=slug, limit=120)
+    except RateLimitExceeded as exc:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many submissions. Please wait a minute and try again.",
+            headers={"Retry-After": "60"},
+        ) from exc
+    spec = _app_spec(mission)
+    try:
+        kind, items, total = price_submission(
+            mission,
+            spec,
+            data,
+            solar_pricing={
+                "panel": _SOLAR_PANEL_NGN,
+                "size_per_m2": _SOLAR_SIZE_NGN_PER_M2,
+                "battery_5kwh": _SOLAR_BATTERY_5KWH_NGN,
+                "battery_10kwh": _SOLAR_BATTERY_10KWH_NGN,
+            },
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    submission, created = create_submission(
+        slug=slug,
+        mission=mission,
+        kind=kind,
+        data=data,
+        items=items,
+        total_ngn=total,
+        now=_now(),
+    )
+    if created:
+        _emit(
+            mission,
+            "hosted.submission_received",
+            f"New {kind} received from the live app.",
+            stage="deploy_preview",
+            data={"submission_id": submission["id"], "kind": kind, "total_ngn": total},
+        )
+    return {
+        "id": submission["id"],
+        "status": submission["status"],
+        "kind": kind,
+        "total_ngn": total,
+        "created": created,
+        "message": (
+            "Order sent to the owner. Thank you."
+            if kind == "order"
+            else "Booking sent to the owner. Thank you."
+        ),
+    }
 
 
 @router.get("/preview/{mission_id}/{token}", include_in_schema=False)
@@ -2042,7 +2272,7 @@ def serve_hosted_app(slug: str):
             "SELECT html,status FROM hosted_apps WHERE slug=?", (slug,)
         ).fetchone()
     if row and str(row[1]) == "live":
-        return HTMLResponse(_hosted_live_html(str(row[0])),
+        return HTMLResponse(_hosted_live_html(str(row[0]), slug),
                             headers={"Cache-Control": "public, max-age=60"})
     # Self-heal: background worker on older build may deploy preview without
     # hosted row; slug suffix is mission id prefix, serve deployed artifact.
@@ -2061,5 +2291,5 @@ def serve_hosted_app(slug: str):
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="App not found")
-    return HTMLResponse(_hosted_live_html(str(row[0])),
+    return HTMLResponse(_hosted_live_html(str(row[0]), slug),
                             headers={"Cache-Control": "public, max-age=60"})
