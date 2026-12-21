@@ -71,7 +71,7 @@ def test_index_assets_are_content_versioned():
     assert "oae-core-shell-v9" in sw
     # Explicit saved mode wins over restored conversation mode; GET retries.
     assert "localStorage.getItem(MODE_KEY) ? savedMode()" in COMMAND_JS
-    assert "[502, 503, 504].includes(response.status)" in COMMAND_JS
+    assert "[408, 425, 429, 500, 502, 503, 504].includes(response.status)" in COMMAND_JS
     assert "class ApiError" in COMMAND_JS
 
 
