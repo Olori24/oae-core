@@ -42,7 +42,7 @@ def test_llm_banner_and_free_presets_visible():
     js = (ROOT / "frontend" / "command.js").read_text()
     assert "oae-brain-banner" in js
     assert "LLM not connected" in js
-    assert "Connect LLM (free key)" in js
+    assert "Connect LLM" in js and "free key" in js  # compact label, free-key path kept in words
     for preset in ("api.groq.com/openai/v1", "generativelanguage.googleapis.com",
                    "openrouter.ai/api/v1", "console.groq.com/keys"):
         assert preset in js

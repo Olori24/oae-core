@@ -411,3 +411,33 @@
 .oae-connector-quiet{min-height:44px;border:0;background:transparent;color:#9fc3ab;font:600 13px system-ui,sans-serif;cursor:pointer;text-decoration:underline}
 .oae-connector-state{color:#7ee2a8;font-weight:700;font-size:13px}
 .oae-connector-card .oae-continuity-button{min-height:48px;width:100%}
+
+/* Mobile bottom chrome, one primary (Charles Von Restorff + cognitive
+   load; app_tab_bars anti-slop: bar never competes with the task;
+   shareable micro press feedback 120ms; high-craft dropdown morph).
+   Before, at 390px the filled yellow banner button (166x44) outshone
+   the gold Send and the gold active tab: three standouts stacked in
+   212px of bottom chrome. Now Send is the only filled primary, the
+   banner is a compact honest status row with an outline action, and
+   its words stay fully visible (risk is never hidden to save space). */
+.oae-brain-banner{padding:.25rem .25rem .25rem .85rem;border-radius:20px;background:rgba(234,179,8,.05);line-height:1.35}
+.oae-brain-banner button{border:1px solid rgba(250,204,21,.55);background:transparent;color:#fde68a}
+.oae-brain-banner button:hover{background:rgba(250,204,21,.12)}
+@media(max-width:760px){
+  .oae-brain-banner{gap:.5rem;margin-bottom:6px;font-size:12px}
+  .oae-brain-banner button{padding:.5rem .8rem;white-space:nowrap}
+}
+/* Press feedback: transform only, 120ms, no layout shift. */
+.oae-tab,.oae-send,.oae-composer .oae-icon-button,.oae-brain-banner button,.oae-plus-menu button{transition:transform .12s ease-out,background .15s ease,color .15s ease}
+.oae-tab:active,.oae-send:active,.oae-composer .oae-icon-button:active,.oae-brain-banner button:active,.oae-plus-menu button:active{transform:scale(.97)}
+/* Plus menu grows from the + button side, not from nowhere. */
+.oae-plus-menu{transform-origin:bottom left;animation:oae-plus-morph .18s ease-out}
+@keyframes oae-plus-morph{from{opacity:0;transform:scale(.96) translateY(4px)}to{opacity:1;transform:scale(1) translateY(0)}}
+@media(prefers-reduced-motion:reduce){
+  .oae-plus-menu{animation:none}
+  .oae-tab,.oae-send,.oae-composer .oae-icon-button,.oae-brain-banner button,.oae-plus-menu button{transition:none}
+  .oae-tab:active,.oae-send:active,.oae-composer .oae-icon-button:active,.oae-brain-banner button:active,.oae-plus-menu button:active{transform:none}
+}
+@media(forced-colors:active){
+  .oae-brain-banner,.oae-brain-banner button{border:1px solid CanvasText;background:Canvas;color:CanvasText}
+}

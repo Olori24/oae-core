@@ -365,8 +365,20 @@ _NEGATED_BUILD_RE = re.compile(
     r"|\b(?:just|only)\s+(?:chat|talk|explain|discuss|answer)\b"
 )
 _QUESTION_PREFIX_RE = re.compile(
-    r"^(?:explain|describe|tell me about|what(?:'s| is| are| does| do| can (?:we|you|i))?|how (?:does|do|can i|is|are)|"
-    r"why|when|where|who|which|should (?:i|we)|difference between)\b"
+    r"^(?:explain|describe|tell me (?:about|how|what|why|when|where)|"
+    r"what(?:'s| is| are| does| do| can (?:we|you|i)| should)|"
+    r"how (?:does|do|can i|is|are|much|many|long)|"
+    r"why|when|where|who|which|should (?:i|we)|difference between|"
+    r"(?:is|are|was|were|do|does|did|can|could|would) (?:i|we|it|that|this|there)\b|"
+    r"i (?:want|need|would like) to (?:know|understand|learn|ask))\b"
+)
+# "Can you build me an app?" is a build request wearing a question mark;
+# "Can I build an app?" / "Is it better to build…?" are questions.
+_BUILD_REQUEST_RE = re.compile(
+    r"^(?:(?:hi+|hello|hey+|please)[,!\s]+)?"
+    r"(?:can|could|will|would) you (?:please )?"
+    r"(?:build|create|make|develop|launch|design|set up|code|generate|add|fix|change)\b"
+    r"|^(?:please )?(?:build|create|make|develop|launch|design|set up|code|generate)\b"
 )
 _BUILD_VERB_RE = re.compile(
     r"\b(?:build|create|make|develop|launch|design|set up|setup|code|generate)\b"
@@ -392,9 +404,23 @@ def chat_intent(text: str) -> ChatIntent:
         return "chat"
     if _NEGATED_BUILD_RE.search(normalized):
         return "negated"
+    # A greeting that carries no other ask is a greeting, even a long
+    # one ("hello there my friend, how are you today?") -- it must not
+    # fall through to engineering_task / question.
+    if _GREETING_RE.search(normalized) and not _BUILD_VERB_RE.search(normalized) \
+            and not re.search(r"\b(?:what|why|when|where|who|which|explain|how (?:do|does|can|is))\b",
+                              normalized) \
+            and len(normalized.split()) <= 10:
+        return "greeting"
+    if _BUILD_REQUEST_RE.search(normalized):
+        return "build"
     if _QUESTION_PREFIX_RE.search(normalized) and not re.search(
         r"\band (?:build|create|make|develop|launch)\b", normalized
     ):
+        return "question"
+    # A question mark on a non-imperative sentence is a question, even
+    # when it mentions building ("is it better to build an app?").
+    if "?" in normalized and not _EDIT_VERB_RE.search(normalized):
         return "question"
     if _BUILD_VERB_RE.search(normalized) or _EDIT_VERB_RE.search(normalized):
         return "build"
@@ -406,8 +432,6 @@ def chat_intent(text: str) -> ChatIntent:
         and not re.search(r"\b(?:what|why|when|where|who|which|explain)\b", normalized)
     ):
         return "greeting"
-    if "?" in normalized:
-        return "question"
     if _PRODUCT_NOUN_RE.search(normalized) and len(normalized.split()) >= 2:
         return "build"
     if _GREETING_RE.search(normalized) and len(normalized.split()) <= 8:
@@ -531,17 +555,106 @@ _HEURISTIC_TEXT: dict[str, dict[str, str]] = {
 }
 
 
-def _heuristic_reply(last: str, language: str) -> str:
+def _prior_user_messages(
+    last: str, history: list[dict[str, str]] | None,
+) -> list[str]:
+    """Earlier user turns, excluding the current message itself."""
+    prior = [str(m.get("content") or "").strip()
+             for m in (history or []) if m.get("role") == "user"]
+    prior = [p for p in prior if p]
+    if prior and prior[-1] == last.strip():
+        prior.pop()
+    return prior
+
+
+def _context_topic(prior: list[str]) -> str:
+    """The build idea already on the table, if any (for follow-ups)."""
+    for candidate in reversed(prior):
+        if chat_intent(candidate) == "build" and len(candidate.split()) >= 3:
+            topic = " ".join(candidate.split())
+            return topic[:110] + ("…" if len(topic) > 110 else "")
+    return ""
+
+
+def _heuristic_reply(
+    last: str, language: str, history: list[dict[str, str]] | None = None,
+) -> str:
     text = _HEURISTIC_TEXT.get(language, _HEURISTIC_TEXT["en"])
     intent = chat_intent(last)
+    prior = _prior_user_messages(last, history)
+    topic = _context_topic(prior)
+    normalized = " ".join(last.strip().lower().split())
+    # Short affirmations after a plan/brief mean "go ahead", not a new
+    # generic chat turn.
+    if language == "en" and re.fullmatch(
+            r"(?:yes|yeah|yep|ok|okay|sure|go ahead|proceed|approve|approved|"
+            r"do it|continue)[.! ]*", normalized):
+        if topic:
+            return (f"Great — for “{topic}”, approve the plan in Preview and "
+                    f"I will build and verify it. Nothing is generated before "
+                    f"your approval. {text['note']}")
+        return (f"Great. Tell me what you want to build in one simple "
+                f"sentence and I will plan it for your approval first. "
+                f"{text['note']}")
     if intent == "build" and len(last.split()) >= 3:
-        brief = heuristic_product_brief(last, language)
+        # An edit follow-up ("add delivery and WhatsApp ordering") only
+        # makes sense against the earlier idea; brief the combination so
+        # the domain/workflows of the original product survive.
+        brief_source = last
+        if topic and _EDIT_VERB_RE.search(normalized):
+            brief_source = f"{topic} — also: {last}"
+        brief = heuristic_product_brief(brief_source, language)
         if brief["core_workflows"]:
+            lead = text["brief_intro"]
+            if topic and _EDIT_VERB_RE.search(normalized) and language == "en":
+                lead = f"Updating “{topic}” — here is how I understand it now"
             return (
-                f"{text['brief_intro']}: {brief['product_name']} {text['for']} "
+                f"{lead}: {brief['product_name']} {text['for']} "
                 f"{', '.join(brief['users'][:3])}. {text['workflows']}: "
                 f"{'; '.join(brief['core_workflows'][:4])}. "
                 f"{text['brief_tail']} {text['note']}"
+            )
+    if language == "en" and intent in ("question", "greeting", "chat", "negated"):
+        # Honest heuristic, but never the identical canned paragraph for
+        # every turn: name the actual question / earlier idea so the
+        # reply is distinct and visibly uses the conversation history.
+        if intent == "question":
+            asked = " ".join(last.strip().split())[:110]
+            if topic:
+                return (
+                    f"On “{asked}” — in the context of “{topic}”, I still "
+                    f"can't answer general questions well without a model "
+                    f"connected. What I can do with that idea right now: "
+                    f"plan it, build a verified preview after your approval, "
+                    f"and apply corrections you prompt (add a feature, rename "
+                    f"it, change prices or colours). {text['note']}"
+                )
+            return (
+                f"On “{asked}” — I can't answer general questions well "
+                f"without a model connected. What I can do right now: turn "
+                f"one simple sentence about what you want to build into a "
+                f"product plan and a verified preview, with your approval "
+                f"first. {text['note']}"
+            )
+        if intent == "greeting" and topic:
+            return (
+                f"Hello again! We were talking about “{topic}”. Tell me a "
+                f"correction to apply, or approve the plan in Preview and I "
+                f"will build and verify it. {text['note']}"
+            )
+        if intent == "chat" and topic:
+            said = " ".join(last.strip().split())[:110]
+            return (
+                f"Noted: “{said}”. For “{topic}”, tell me a correction to "
+                f"apply (add a feature, rename it, change prices or colours) "
+                f"or approve the plan in Preview to build it. {text['note']}"
+            )
+        if intent == "negated" and topic:
+            return (
+                f"Understood — I won't build anything yet, including "
+                f"“{topic}”. Tell me what you'd like to discuss, or say the "
+                f"word when you're ready and I'll plan it for your approval "
+                f"first. {text['note']}"
             )
     return f"{text[intent]} {text['note']}"
 
@@ -564,7 +677,7 @@ def brain_chat(tenant_id: str, messages: list[dict[str, str]], *, system: str | 
         return result.content, "llm"
     except LLMUnavailable:
         last = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
-        return _heuristic_reply(last, language), "heuristic"
+        return _heuristic_reply(last, language, history=messages), "heuristic"
 
 
 def brain_tool_plan(tenant_id: str, prompt: str, tools: list[dict[str, Any]]) -> dict[str, Any]:

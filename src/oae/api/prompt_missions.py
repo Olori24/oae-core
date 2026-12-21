@@ -292,7 +292,11 @@ def _derive_name(prompt: str, brief: dict[str, Any]) -> str:
             "app", "application", "website", "platform", "system", "for", "me", "please",
         }
     ]
-    title = " ".join(words[:4]).strip().title()
+    title = " ".join(words[:4]).strip()
+    # Preserve owner casing (NSOS, McBakery); only title-case a name
+    # typed entirely in lowercase.
+    if title.islower():
+        title = title.title()
     return (title or "New OAE product")[:120]
 
 
@@ -401,7 +405,14 @@ def _public(
         result["current_version"] = versions[-1].get("version")
         result["versions"] = evidence["versions"]
     result["preview_url"] = None
-    if mission["status"] == "preview_ready":
+    # During an iterate rebuild (building/verifying/deploying/failed)
+    # the previous version is still live at the same URL: keep
+    # preview_url/live_url instead of nulling them until ready again.
+    _preview_evidence = evidence.get("preview") or {}
+    _had_preview = bool(
+        _preview_evidence.get("slug") or _preview_evidence.get("preview_path")
+        or versions)
+    if mission["status"] == "preview_ready" or _had_preview:
         path = preview_path(mission["id"])
         result["preview_url"] = str(request.base_url).rstrip("/") + path if request else path
         result["preview_path"] = path
@@ -1095,63 +1106,72 @@ def apply_correction(mission: dict[str, Any], prompt: str) -> str:
     """Fold a correction prompt into the brief; return a plain summary.
 
     Deterministic intents (rename, add/remove catalogue item, theme,
-    tagline, announcement) change the rendered app directly; anything
-    else is recorded as a visible update note so no correction is
-    silently dropped. With an LLM key the brain brief can enrich this,
-    but the loop must work honestly without one.
+    tagline, announcement) change the rendered app directly. The raw
+    correction prompt is private owner text: it is never stored in
+    update_notes and never rendered on the hosted page (only a plain
+    summary is). Names keep the casing the owner typed (NSOS, McBakery).
+    With an LLM key the brain brief can enrich this, but the loop must
+    work honestly without one.
     """
     brief = dict(mission.get("brief") or {})
     text = prompt.strip()
     low = text.lower()
-    summary = None
+    summaries: list[str] = []
     rename = re.search(
         r"(?:rename(?:\s+(?:it|the\s+\w+(?:\s+\w+)?|this(?:\s+\w+)?))?\s+to|call it|change (?:the )?name to|name it)\s+[\"']?([^\"'.,;]{2,60}?)(?:\s+and\s+|\s*,\s*|\s*$)",
         text, re.IGNORECASE)
     if rename:
-        mission["name"] = rename.group(1).strip().title()
+        mission["name"] = " ".join(rename.group(1).split()).strip(" .")
         brief["product_name"] = mission["name"]
-        summary = f"Renamed to {mission['name']}"
+        summaries.append(f"Renamed to {mission['name']}")
     adds = list(re.finditer(
         r"add\s+(?:an?\s+)?(?:item\s+|product\s+|service\s+)?([^,;]+?)\s+(?:for|at|@|priced)\s+₦?\s*([\d,]+)",
         text, re.IGNORECASE))
     add = adds[-1] if adds else None
     if "whatsapp" in low:
         brief["whatsapp_button"] = True
+        summaries.append("WhatsApp ordering button added")
     if add and "announcement" not in low:
         items = list(brief.get("custom_items") or [])
-        name = add.group(1).strip(" .").title()
+        name = " ".join(add.group(1).split()).strip(" .")
         price = int(add.group(2).replace(",", ""))
         items = [i for i in items if str(i.get("name", "")).lower() != name.lower()]
         items.append({"name": name, "price": price, "detail": "Added at your request"})
         brief["custom_items"] = items[-30:]
-        summary = f"Added {name} at ₦{price:,}"
+        summaries.append(f"Added {name} at ₦{price:,}")
     remove = re.search(r"(?:remove|delete)\s+(?:the\s+)?(.+?)(?:\s+from|\.|$)", text, re.IGNORECASE)
     if remove and brief.get("custom_items"):
-        target = remove.group(1).strip(" .").lower()
+        target = " ".join(remove.group(1).split()).strip(" .")
         kept = [i for i in brief["custom_items"]
                 if target not in str(i.get("name", "")).lower()]
         if len(kept) != len(brief["custom_items"]):
             brief["custom_items"] = kept
-            summary = f"Removed {target}"
+            summaries.append(f"Removed {target}")
     for colour, hex_value in _THEMES.items():
         if re.search(rf"\b{colour}\b", low) and any(
                 w in low for w in ("colour", "color", "theme", "make it", "change")):
             brief["theme_accent"] = hex_value
-            summary = summary or f"Theme accent changed to {colour}"
+            summaries.append(f"Theme accent changed to {colour}")
             break
+    def _copy_value(raw: str) -> str:
+        value = re.split(
+            r"\s+and\s+(?:rename|add|make|change|remove|delete|update)\b|\s*;\s*",
+            raw, flags=re.IGNORECASE)[0]
+        return value.strip(" \"'.")
     tagline = re.search(r"(?:tagline|subtitle|slogan)(?:\s+to|:)\s*[\"']?(.{3,140})", text, re.IGNORECASE)
-    if tagline:
-        brief["custom_tagline"] = tagline.group(1).strip(" \"'.")
-        summary = summary or "Tagline updated"
+    if tagline and _copy_value(tagline.group(1)):
+        brief["custom_tagline"] = _copy_value(tagline.group(1))
+        summaries.append("Tagline updated")
     announce = re.search(r"(?:announcement|banner)(?:\s+saying|\s+to|:)\s*[\"']?(.{3,180})", text, re.IGNORECASE)
-    if announce:
-        brief["announcement"] = announce.group(1).strip(" \"'.")
-        summary = summary or "Announcement updated"
+    if announce and _copy_value(announce.group(1)):
+        brief["announcement"] = _copy_value(announce.group(1))
+        summaries.append("Announcement updated")
+    summary = "; ".join(summaries) if summaries else "Update applied"
     notes = list(brief.get("update_notes") or [])
-    notes.append(text[:300])
+    notes.append(summary)
     brief["update_notes"] = notes[-20:]
     mission["brief"] = brief
-    return summary or f"Applied your update: {text[:120]}"
+    return summary
 
 
 def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
@@ -1511,12 +1531,10 @@ def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
     if brief.get("whatsapp_button"):
         announce_html += ('<p><a class="wa-btn" href="https://wa.me/" '
                           'target="_blank" rel="noopener">Order on WhatsApp</a></p>')
-    notes = [str(n) for n in (brief.get("update_notes") or [])][-5:]
+    # update_notes are owner-private correction summaries (legacy rows
+    # hold the raw prompt verbatim): never render them on the public
+    # hosted page.
     notes_html = ""
-    if notes:
-        items = "".join(f"<li>{html.escape(n, quote=False)}</li>" for n in notes)
-        notes_html = (f'<section class="card"><h2>Updates you asked for</h2>'
-                      f"<ul>{items}</ul></section>")
     custom = brief.get("custom_items") or []
     if spec.mode == "solar" and custom:
         rows = "".join(

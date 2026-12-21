@@ -426,12 +426,15 @@
       ${missing ? `<h4>Still missing before a full build</h4><ol>${missing}</ol>` : ""}`;
     $("oae-pm-gate").hidden = mission.status !== "awaiting_approval";
     const preview = $("oae-pm-preview");
-    if (mission.status === "preview_ready" && (mission.live_url || mission.preview_url)) {
+    // Keep the live link during an iterate rebuild: the previous
+    // version is still up at the same URL until the new one verifies.
+    if ((mission.live_url || mission.preview_url)
+        && (mission.status === "preview_ready" || mission.current_version)) {
       const build = (mission.evidence || {}).build || {};
       const verification = (mission.evidence || {}).verification || {};
       preview.hidden = false;
       preview.innerHTML = `
-        <div class="oae-pm-success"><svg class="oae-pm-success-check" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><path d="M12 21l6 6 11-12"/></svg><p class="oae-pm-kicker" style="margin:0">Done — your app is live${mission.current_version ? ` (version ${esc(mission.current_version)})` : ""}</p></div>
+        <div class="oae-pm-success"><svg class="oae-pm-success-check" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><path d="M12 21l6 6 11-12"/></svg><p class="oae-pm-kicker" style="margin:0">${mission.status === "preview_ready" ? "Done — your app is live" : "Updating — previous version still live"}${mission.current_version ? ` (version ${esc(mission.current_version)})` : ""}</p></div>
         <p><a class="oae-pm-preview-link" href="${esc((mission.live_url || mission.preview_url))}" target="_blank" rel="noopener">Open the generated app preview ↗</a></p>
         <p class="oae-pm-sub">Static preview of the generated scaffold — not a production deployment.
         Workspace <code>${esc(build.workspace_id || mission.workspace_id || "")}</code> ·

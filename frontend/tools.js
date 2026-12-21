@@ -74,7 +74,7 @@
           ${(c.scopes || []).length ? `<small>Scopes: ${esc(c.scopes.join(", "))}</small>` : ""}</div>
           <div class="tool-actions">
             <button class="button button-secondary" type="button" data-tool-test="${esc(c.id)}">Test &amp; discover</button>
-            ${c.status !== "disconnected" ? `<button class="button button-quiet" type="button" data-tool-disconnect="${esc(c.id)}">Disconnect</button>` : ""}
+            ${c.status !== "disconnected" ? `<button class="button button-quiet" type="button" data-tool-disconnect="${esc(c.id)}">Disconnect</button>` : `<button class="button button-secondary" type="button" data-tool-reconnect="${esc(c.id)}">Reconnect</button>`}
             <button class="button button-quiet" type="button" data-tool-delete="${esc(c.id)}">Remove</button>
           </div>
           <div class="tool-tools">${(c.tools || []).map((t) => `<span class="tool-chip" title="${esc(t.description || "")}">${esc(t.name)}${t.read_only ? "" : " · approval"}</span>`).join("")}</div>
@@ -128,17 +128,19 @@
       const reject = event.target.closest("[data-approval-reject]");
       const nav = event.target.closest('[data-panel="tools"]');
       const disconnect = event.target.closest("[data-tool-disconnect]");
+      const reconnect = event.target.closest("[data-tool-reconnect]");
       const oauthBtn = event.target.closest("[data-oauth-connect]");
       const pick = event.target.closest("[data-catalog-pick]");
-      const actionBtn = test || del || disconnect || oauthBtn || approve || reject;
-      const busyVerb = test ? "Testing…" : del ? "Removing…" : disconnect ? "Disconnecting…"
+      const actionBtn = test || del || disconnect || reconnect || oauthBtn || approve || reject;
+      const busyVerb = test ? "Testing…" : del ? "Removing…" : disconnect ? "Disconnecting…" : reconnect ? "Reconnecting…"
         : oauthBtn ? "Connecting…" : approve ? "Running…" : reject ? "Rejecting…" : "";
       if (actionBtn) { setButtonLoading(actionBtn, true, busyVerb); message(`${busyVerb} waiting for the tool to respond…`); }
       try {
         if (nav) refresh();
         if (test) { await api(`/v1/tool-connections/${test.dataset.toolTest}/test`, { method: "POST" }); message("Tools discovered.", "success"); refresh(); }
         if (del) { await api(`/v1/tool-connections/${del.dataset.toolDelete}`, { method: "DELETE" }); refresh(); }
-        if (disconnect) { await api(`/v1/tool-connections/${disconnect.dataset.toolDisconnect}/disconnect`, { method: "POST" }); message("Disconnected. Credential cleared.", "success"); refresh(); }
+        if (reconnect) { const r = await api(`/v1/tool-connections/${reconnect.dataset.toolReconnect}/reconnect`, { method: "POST", body: "{}" }); message(`Reconnected ✓ ${(r.tools || []).length} tools verified.`, "success"); refresh(); }
+        if (disconnect) { await api(`/v1/tool-connections/${disconnect.dataset.toolDisconnect}/disconnect`, { method: "POST" }); message("Disconnected. Credential kept for one-tap reconnect — Remove wipes it.", "success"); refresh(); }
         if (oauthBtn) { const r = await api(`/v1/tool-connections/oauth/${oauthBtn.dataset.oauthConnect}/start`, { method: "POST", body: JSON.stringify({ name: oauthBtn.dataset.oauthConnect }) }); window.location.href = r.authorize_url; }
         if (pick) { kind.value = pick.dataset.catalogPick; kind.dispatchEvent(new Event("change")); $("tool-name").focus(); }
         if (approve) { await api(`/v1/tool-call-approvals/${approve.dataset.approvalApprove}/approve`, { method: "POST", body: "{}" }); message("Approved and executed.", "success"); refresh(); }

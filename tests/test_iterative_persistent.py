@@ -42,7 +42,9 @@ def test_correction_intents_render():
     page = pm.render_preview_html(m, {"file_count": 3, "generation": {}})
     assert "Sourdough Loaf" in page and "₦4,500" in page
     assert "Sunrise Bakery" in page and "#b388ff" in page
-    assert "Updates you asked for" in page
+    # Raw correction prompts are owner-private: never on the hosted page.
+    assert "Updates you asked for" not in page
+    assert "Rename it to Sunrise Bakery" not in page
 
 
 def test_iterate_three_corrections_same_url_versions_rollback():

@@ -39,9 +39,13 @@ def test_assistant_reply_persisted_and_no_canned_ack(tmp_path, monkeypatch):
                        json={"content": "Hello there my friend", "mode": "ask"})
     assert sent.status_code == 200, sent.text
     messages = sent.json()["messages"]
-    # The canned engineering ack is gone; only welcome + user so far.
+    # POSTing a message answers it: welcome + user + persisted reply,
+    # no canned engineering ack. Greeting intent, not engineering_task.
     assert not any(m["message_type"] == "engineering_ack" for m in messages)
-    assert [m["role"] for m in messages] == ["assistant", "user"]
+    assert [m["role"] for m in messages] == ["assistant", "user", "assistant"]
+    assert messages[1]["metadata"]["objective"]["intent"] == "greeting"
+    assert sent.json()["assistant_reply"]["message_id"] == messages[2]["id"]
+    assert messages[2]["content"].startswith("Hello!")
 
     # Current frontend shape: no conversation_id, history from the conversation.
     history = [{"role": m["role"], "content": m["content"]} for m in messages]
