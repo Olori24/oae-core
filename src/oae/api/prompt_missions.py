@@ -153,6 +153,8 @@ _SQLITE_DDL = (
         id TEXT PRIMARY KEY, slug TEXT NOT NULL, mission_id TEXT NOT NULL,
         tenant_id TEXT NOT NULL, kind TEXT NOT NULL, customer_name TEXT NOT NULL,
         phone TEXT NOT NULL, items TEXT NOT NULL, total_ngn INTEGER NOT NULL DEFAULT 0,
+        subtotal_ngn INTEGER, shipping_ngn INTEGER NOT NULL DEFAULT 0,
+        vat_ngn INTEGER NOT NULL DEFAULT 0, shipping_zone TEXT,
         scheduled_date TEXT, status TEXT NOT NULL DEFAULT 'pending',
         idempotency_key TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         UNIQUE (slug, idempotency_key), UNIQUE (tenant_id, id)
@@ -184,6 +186,17 @@ def _ensure_tables() -> None:
         with db() as conn:
             for statement in _SQLITE_DDL:
                 conn.execute(statement)
+            # Heal pre-0111 dev databases: breakdown columns.
+            cols = {row[1] for row in conn.execute(
+                "PRAGMA table_info(hosted_submissions)").fetchall()}
+            for col, ddl in (
+                ("subtotal_ngn", "ALTER TABLE hosted_submissions ADD COLUMN subtotal_ngn INTEGER"),
+                ("shipping_ngn", "ALTER TABLE hosted_submissions ADD COLUMN shipping_ngn INTEGER NOT NULL DEFAULT 0"),
+                ("vat_ngn", "ALTER TABLE hosted_submissions ADD COLUMN vat_ngn INTEGER NOT NULL DEFAULT 0"),
+                ("shipping_zone", "ALTER TABLE hosted_submissions ADD COLUMN shipping_zone TEXT"),
+            ):
+                if col not in cols:
+                    conn.execute(ddl)
         _ENSURED.add(key)
 
 
@@ -469,13 +482,14 @@ def _public(
     if isinstance(preview_evidence, dict) and "submission_catalog" in preview_evidence:
         preview_evidence = dict(preview_evidence)
         preview_evidence.pop("submission_catalog", None)
+        preview_evidence.pop("submission_commerce", None)
         evidence["preview"] = preview_evidence
     versions = evidence.pop("versions", None) or []
     result["evidence"] = evidence
     if versions:
         result["current_version"] = versions[-1].get("version")
         result["versions"] = [
-            {k: v for k, v in item.items() if k not in {"html", "submission_catalog"}}
+            {k: v for k, v in item.items() if k not in {"html", "submission_catalog", "submission_commerce"}}
             for item in versions
         ]
     stages = result.get("stages")
@@ -936,7 +950,11 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
         }
     if settings.database_backend == "postgres":
         record, manifest, generation = WorkspaceManager().provision_greenfield_with_result(
-            tenant_id=mission["tenant_id"], name=name, description=description
+            tenant_id=mission["tenant_id"], name=name, description=description,
+            # Hosted artifact is static HTML; npm install+next build of
+            # the scaffold is evidence-only and can take minutes, so
+            # prompt missions verify the contract and label it skipped.
+            execute_frontend_build=False,
         )
         mission["workspace_id"] = record.id
         build_evidence = {
@@ -961,7 +979,8 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
         content_root = root / "prompt-missions" / mission["id"] / "content"
         content_root.mkdir(parents=True, exist_ok=True)
         generation = VerticalSliceMission().run(
-            content_root, name=name, description=description
+            content_root, name=name, description=description,
+            execute_frontend_build=False,
         )
         entries = _local_manifest(content_root)
         mission["workspace_id"] = workspace_id
@@ -1021,11 +1040,19 @@ def _run_build(mission: dict[str, Any]) -> dict[str, Any]:
 
 
 def _generation_evidence(generation: dict[str, Any]) -> dict[str, Any]:
+    verification = generation.get("verification") or {}
+    checks = verification.get("checks") or []
+    frontend = next(
+        (c for c in checks if isinstance(c, dict) and c.get("name") == "frontend build"),
+        {},
+    )
     return {
         "status": generation.get("status"),
         "verified": generation.get("verified") is True,
         "readiness_score": generation.get("readiness_score"),
         "blockers": generation.get("blockers") or [],
+        "frontend_build": frontend.get("status"),
+        "skipped": verification.get("skipped") or [],
     }
 
 
@@ -1189,6 +1216,15 @@ def _run_verify(mission: dict[str, Any]) -> dict[str, Any]:
             "verdict": "pass" if verified else "needs_iteration",
             "issues": [], "improvements": [],
         }
+    elif verified:
+        # Advisory critique cannot change a passing deterministic
+        # verdict (its improvements are only folded in on failure),
+        # so an LLM round-trip here only adds first-build latency.
+        critique = {
+            "brain_mode": "skipped_verified_checks",
+            "verdict": "pass",
+            "issues": [], "improvements": [],
+        }
     else:
         try:
             critique = brain_critique(
@@ -1295,7 +1331,8 @@ def _versions(mission: dict[str, Any]) -> list[dict[str, Any]]:
     return list((mission.get("evidence") or {}).get("versions") or [])
 
 
-def _record_version(mission: dict[str, Any], live_html: str, catalog: dict[str, int] | None = None) -> None:
+def _record_version(mission: dict[str, Any], live_html: str, catalog: dict[str, int] | None = None,
+                    commerce: dict[str, Any] | None = None) -> None:
     sha = hashlib.sha256(live_html.encode()).hexdigest()
     versions = _versions(mission)
     pending = (mission.get("evidence") or {}).pop("pending_iteration", None)
@@ -1308,6 +1345,7 @@ def _record_version(mission: dict[str, Any], live_html: str, catalog: dict[str, 
         "sha256": sha,
         "html": live_html,
         "submission_catalog": catalog,
+        "submission_commerce": commerce,
         "created_at": _now(),
     })
     mission["evidence"]["versions"] = versions[-20:]
@@ -1503,14 +1541,16 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
              hashlib.sha256(live_html.encode()).hexdigest(), "live", _now(), _now()),
         )
     catalog = _submission_catalog(mission)
-    _record_version(mission, live_html, catalog)
     commerce = _commerce_config(mission)
+    _record_version(mission, live_html, catalog,
+                    commerce_summary(commerce) if commerce else None)
     if commerce:
         mission["evidence"]["commerce"] = commerce_summary(commerce)
     mission["evidence"]["preview"] = {
         **({"commerce": commerce_summary(commerce)} if commerce else {}),
         "preview_path": path, "live_path": live, "slug": slug,
         "submission_catalog": catalog,
+        "submission_commerce": commerce_summary(commerce) if commerce else None,
         "kind": "hosted_live_app", "production_deployment": True,
         "hosting": "oae-hosted-static", "persistent": True,
         "already_deployed": already_deployed,
@@ -2129,7 +2169,8 @@ def _decide(
         # client must not error or double-build.
         gate0 = _stage(mission, "approval")
         if approved and gate0.get("status") == "completed" and mission["status"] in (
-                "building", "verifying", "deploying", "preview_ready"):
+                "building", "verifying", "deploying", "preview_ready",
+                "failed", "verification_failed"):
             return _public(mission, request)
         if not approved and mission["status"] == "rejected":
             return _public(mission, request)
@@ -2162,16 +2203,23 @@ def _decide(
         data=gate["evidence"],
     )
     if approved:
-        _emit(
-            mission,
-            "build.queued",
-            "Build job queued.",
-            stage="build",
-            data={"durable": _durable()},
-        )
-        _enqueue_stage(mission, "build")
         if _durable():
-            background_tasks.add_task(_drain_durable)
+            # First build inline, same machinery as fast iterate:
+            # queueing behind a lagging/scaled-to-zero worker was most
+            # of the 57-106s first-build time. Budget-checked between
+            # stages; anything unfinished falls back to the durable
+            # queue, and approve is idempotent if this response drops.
+            _run_inline_iterate(mission, background_tasks,
+                                budget_seconds=_inline_build_budget_seconds())
+        else:
+            _emit(
+                mission,
+                "build.queued",
+                "Build job queued.",
+                stage="build",
+                data={"durable": _durable()},
+            )
+            _enqueue_stage(mission, "build")
         mission = _get_mission(principal.tenant_id, mission_id) or mission
     return _public(mission, request)
 
@@ -2254,10 +2302,20 @@ def _fallback_enqueue_stage(
         background_tasks.add_task(_drain_durable)
 
 
+def _inline_build_budget_seconds() -> float:
+    try:
+        budget = float(os.getenv("OAE_INLINE_BUILD_BUDGET_SECONDS", "25"))
+    except ValueError:
+        budget = 25.0
+    return min(55.0, max(0.0, budget))
+
+
 def _run_inline_iterate(
-    mission: dict[str, Any], background_tasks: BackgroundTasks
+    mission: dict[str, Any], background_tasks: BackgroundTasks,
+    budget_seconds: float | None = None,
 ) -> None:
-    deadline = time.monotonic() + _inline_iterate_budget_seconds()
+    deadline = time.monotonic() + (
+        _inline_iterate_budget_seconds() if budget_seconds is None else budget_seconds)
     for index, stage in enumerate(JOB_STAGES):
         if index and time.monotonic() >= deadline:
             _fallback_enqueue_stage(mission, stage, background_tasks)
@@ -2377,8 +2435,11 @@ def rollback_prompt_mission(
     catalog = target.get("submission_catalog")
     preview = dict(mission["evidence"].get("preview") or {})
     preview["submission_catalog"] = catalog
+    preview["submission_commerce"] = target.get("submission_commerce")
     mission["evidence"]["preview"] = preview
-    _record_version(mission, live_html, catalog if isinstance(catalog, dict) else None)
+    _record_version(mission, live_html, catalog if isinstance(catalog, dict) else None,
+                    target.get("submission_commerce")
+                    if isinstance(target.get("submission_commerce"), dict) else None)
     mission["status"] = "preview_ready"
     _save_mission(mission)
     _emit(mission, "mission.rolled_back",
@@ -2613,11 +2674,15 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
             detail="Orders are paused for this version. Please contact the owner.",
         )
     try:
-        kind, items, total = price_submission(
+        kind, items, total, breakdown = price_submission(
             mission,
             spec,
             data,
             catalog=catalog if isinstance(catalog, dict) else None,
+            commerce=(preview.get("submission_commerce")
+                      if isinstance(preview, dict) and preview.get("submission_commerce")
+                      else (commerce_summary(_commerce_config(mission))
+                            if _commerce_config(mission) else None)),
             solar_pricing={
                 "panel": _SOLAR_PANEL_NGN,
                 "size_per_m2": _SOLAR_SIZE_NGN_PER_M2,
@@ -2635,6 +2700,7 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
         items=items,
         total_ngn=total,
         now=_now(),
+        breakdown=breakdown,
     )
     if created:
         _emit(
@@ -2642,17 +2708,25 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
             "hosted.submission_received",
             f"New {kind} received from the live app.",
             stage="deploy_preview",
-            data={"submission_id": submission["id"], "kind": kind, "total_ngn": total},
+            data={"submission_id": submission["id"], "kind": kind, "total_ngn": total,
+                  "subtotal_ngn": breakdown["subtotal_ngn"],
+                  "shipping_ngn": breakdown["shipping_ngn"],
+                  "vat_ngn": breakdown["vat_ngn"],
+                  "shipping_zone": breakdown["shipping_zone"]},
         )
     return {
         "id": submission["id"],
         "status": submission["status"],
-        "kind": kind,
-        "total_ngn": total,
+        "kind": submission["kind"],
+        "total_ngn": submission["total_ngn"],
+        "subtotal_ngn": submission["subtotal_ngn"],
+        "shipping_ngn": submission["shipping_ngn"],
+        "vat_ngn": submission["vat_ngn"],
+        "shipping_zone": submission["shipping_zone"],
         "created": created,
         "message": (
             "Order sent to the owner. Thank you."
-            if kind == "order"
+            if submission["kind"] == "order"
             else "Booking sent to the owner. Thank you."
         ),
     }

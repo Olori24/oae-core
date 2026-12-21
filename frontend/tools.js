@@ -6,7 +6,7 @@
   // must never masquerade as {} (that blanked lists and hid approvals);
   // it throws an ApiError with retryable=true instead. GETs retry up to
   // 3 times with backoff + jitter on network errors, truncated bodies
-  // and 502/503/504, honouring Retry-After. Writes never auto-retry.
+  // and 502/503/504, honouring Retry-After. Writes never auto-retry unless the caller marks retrySafe (server-idempotent).
   // The AbortController timeout covers reading the body, not just the
   // response headers.
   class ApiError extends Error {
@@ -35,7 +35,7 @@
   }
   async function api(path, options = {}) {
     const method = String(options.method || "GET").toUpperCase();
-    const maxAttempts = method === "GET" ? 4 : 1; // initial try + up to 3 retries
+    const maxAttempts = (method === "GET" || options.retrySafe) ? 4 : 1; // initial try + up to 3 retries
     let lastError = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) {
@@ -46,7 +46,7 @@
       const storedKey = window.localStorage.getItem("oae.api_key") || "";
       if (storedKey) headers.Authorization = `Bearer ${storedKey}`;
       if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-      const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
+      const { timeoutMs, signal: callerSignal, retrySafe, ...fetchOptions } = options;
       const controller = new AbortController();
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs ?? 25000);
@@ -67,7 +67,7 @@
           throw new ApiError(
             apiDetailText(payload, `Request failed (${response.status}).`),
             { status: response.status,
-              retryable: [502, 503, 504].includes(response.status),
+              retryable: [408, 425, 429, 500, 502, 503, 504].includes(response.status),
               retryAfterMs: apiRetryAfterMs(response) });
         }
         if (response.status === 204) return {};
@@ -86,7 +86,7 @@
                 ? "The service took too long to respond. Please try again."
                 : "Network error — check your connection and try again.",
               { retryable: true });
-        if (method !== "GET" || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
+        if ((method !== "GET" && !options.retrySafe) || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
       } finally {
         clearTimeout(timer);
         if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);

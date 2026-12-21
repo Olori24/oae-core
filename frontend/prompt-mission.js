@@ -43,7 +43,7 @@
   // must never masquerade as {} (that blanked lists and hid approvals);
   // it throws an ApiError with retryable=true instead. GETs retry up to
   // 3 times with backoff + jitter on network errors, truncated bodies
-  // and 502/503/504, honouring Retry-After. Writes never auto-retry.
+  // and 502/503/504, honouring Retry-After. Writes never auto-retry unless the caller marks retrySafe (server-idempotent: approve/reject/mark-done).
   // The AbortController timeout covers reading the body, not just the
   // response headers.
   class ApiError extends Error {
@@ -72,7 +72,7 @@
   }
   async function api(path, options = {}) {
     const method = String(options.method || "GET").toUpperCase();
-    const maxAttempts = method === "GET" ? 4 : 1; // initial try + up to 3 retries
+    const maxAttempts = (method === "GET" || options.retrySafe) ? 4 : 1; // initial try + up to 3 retries
     let lastError = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) {
@@ -82,7 +82,7 @@
       const headers = { ...(options.headers || {}) };
       headers.Authorization = `Bearer ${key()}`;
       if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-      const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
+      const { timeoutMs, signal: callerSignal, retrySafe, ...fetchOptions } = options;
       const controller = new AbortController();
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs ?? 25000);
@@ -103,7 +103,7 @@
           throw new ApiError(
             apiDetailText(payload, `Request failed (${response.status})`),
             { status: response.status,
-              retryable: [502, 503, 504].includes(response.status),
+              retryable: [408, 425, 429, 500, 502, 503, 504].includes(response.status),
               retryAfterMs: apiRetryAfterMs(response) });
         }
         if (response.status === 204) return {};
@@ -122,7 +122,7 @@
                 ? "The service took too long to respond. Please try again."
                 : "Network error — check your connection and try again.",
               { retryable: true });
-        if (method !== "GET" || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
+        if ((method !== "GET" && !options.retrySafe) || !lastError.retryable || attempt === maxAttempts - 1) throw lastError;
       } finally {
         clearTimeout(timer);
         if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
@@ -381,10 +381,13 @@
   async function decide(action) {
     if (!state.mission) return;
     setBusy(true, action === "approve" ? "oae-pm-approve" : "oae-pm-reject");
-    message(action === "approve" ? "Queued — build job is waiting for a worker…" : "Rejecting plan…");
+    message(action === "approve" ? "Building now…" : "Rejecting plan…");
     try {
+      // Approve builds inline server-side; give it room, and retry
+      // safely if the response drops (approve is idempotent).
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/${action}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+        retrySafe: true, timeoutMs: 60000,
       });
       render();
       poll();
@@ -695,7 +698,7 @@
       ${submissions.length ? submissions.slice(0, 20).map((item) => `
         <div class="oae-pm-submission">
           <span><strong>${esc(item.customer_name)}</strong> · ${esc(item.phone)}<br>
-          <span class="oae-pm-sub">${esc((item.items || []).map((x) => `${x.quantity} × ${x.name}`).join(", "))}${item.scheduled_date ? ` · ${esc(item.scheduled_date)}` : ""} · ₦${Number(item.total_ngn || 0).toLocaleString()} · ${esc(item.status)}</span></span>
+          <span class="oae-pm-sub">${esc((item.items || []).map((x) => `${x.quantity} × ${x.name}`).join(", "))}${item.scheduled_date ? ` · ${esc(item.scheduled_date)}` : ""} · ₦${Number(item.total_ngn || 0).toLocaleString()}${(item.shipping_ngn || item.vat_ngn) ? ` (items ₦${Number(item.subtotal_ngn || 0).toLocaleString()} + shipping ₦${Number(item.shipping_ngn || 0).toLocaleString()}${item.shipping_zone ? ` ${esc(item.shipping_zone)}` : ""} + VAT ₦${Number(item.vat_ngn || 0).toLocaleString()})` : ""} · ${esc(item.status)}</span></span>
           ${item.status === "pending" ? `<button type="button" class="oae-pm-secondary" data-submission-done="${esc(item.id)}">Mark done</button>` : ""}
         </div>`).join("") : '<p class="oae-pm-sub">No customer submissions yet. Share the live app link and orders will appear here.</p>'}`;
     box.querySelectorAll("[data-submission-done]").forEach((button) => {
@@ -705,7 +708,7 @@
         try {
           await api(`/v1/prompt-missions/${encodeURIComponent(mission.id)}/submissions/${encodeURIComponent(button.dataset.submissionDone)}`, {
             method: "PATCH", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "done" }),
+            body: JSON.stringify({ status: "done" }), retrySafe: true,
           });
           await refreshSubmissions(true);
         } catch (e) { message(`Could not update submission: ${e.message}`); }

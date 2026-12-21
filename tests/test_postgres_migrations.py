@@ -81,6 +81,7 @@ def test_postgres_migration_files_are_ordered_and_present():
         "0108_connector_metadata.sql",
         "0109_hosted_apps_worker_grants.sql",
         "0110_hosted_submissions.sql",
+        "0111_hosted_submission_breakdown.sql",
     ]
 
 

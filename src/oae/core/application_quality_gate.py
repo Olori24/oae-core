@@ -8,11 +8,11 @@ class ApplicationQualityGate:
     def __init__(self, verifier=None):
         self.verifier = verifier or ApplicationVerificationEngine()
 
-    def evaluate(self, root, specification: ProjectSpecification):
+    def evaluate(self, root, specification: ProjectSpecification, execute_frontend_build=True):
         result = self.verifier.verify(
             root,
             specification,
-            execute_frontend_build=True,
+            execute_frontend_build=execute_frontend_build,
         )
         blockers = [
             check["detail"]

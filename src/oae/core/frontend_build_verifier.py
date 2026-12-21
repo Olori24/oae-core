@@ -44,11 +44,18 @@ class FrontendBuildVerifier:
             }
 
         if not execute_build:
+            # Honest skip: contract present, build not executed. Never
+            # claim a pass for work that did not run.
             return {
                 "name": "frontend build",
-                "passed": True,
-                "status": "ready",
-                "detail": "Frontend build contract is present",
+                "passed": False,
+                "status": "skipped",
+                "optional": True,
+                "blocking": False,
+                "detail": (
+                    "Skipped: frontend build execution not requested; "
+                    "build contract is present but was not executed"
+                ),
                 "returncode": None,
             }
 

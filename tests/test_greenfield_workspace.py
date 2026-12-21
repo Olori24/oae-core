@@ -11,7 +11,7 @@ from oae.api.workspace_manager import WorkspaceManager as RealWorkspaceManager
 
 
 class FakeVerticalSliceMission:
-    def run(self, root, *, name, description, language, framework, database, testing_framework):
+    def run(self, root, *, name, description, language, framework, database, testing_framework, **_kwargs):
         generated = root / "src" / "main.py"
         generated.parent.mkdir(parents=True, exist_ok=True)
         generated.write_text("# generated integration fixture\nprint('ready')\n", encoding="utf-8")

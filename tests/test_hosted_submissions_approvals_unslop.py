@@ -53,7 +53,10 @@ def test_public_order_reaches_owner_server_priced_idempotent(tmp_path, monkeypat
     assert first.status_code == 201, first.text
     body = first.json()
     assert body["created"] is True and body["kind"] == "order"
-    assert body["total_ngn"] == 5000  # 2 x Chocolate cake slice ₦2,500, server catalogue
+    # 2 x ₦2,500 subtotal + Lagos shipping ₦2,500 + VAT 7.5% ₦375.
+    assert body["total_ngn"] == 7875
+    assert body["subtotal_ngn"] == 5000 and body["shipping_ngn"] == 2500
+    assert body["vat_ngn"] == 375 and body["shipping_zone"] == "lagos"
     assert "Adaeze" not in first.text and "800" not in first.text
 
     duplicate = client.post(f"/apps/{slug}/submissions", json=_order_payload())
@@ -66,7 +69,9 @@ def test_public_order_reaches_owner_server_priced_idempotent(tmp_path, monkeypat
     )
     assert listed.status_code == 200, listed.text
     data = listed.json()
-    assert data["pending_count"] == 1 and data["total_ngn"] == 5000
+    assert data["pending_count"] == 1 and data["total_ngn"] == 7875
+    stored = data["submissions"][0]
+    assert stored["subtotal_ngn"] + stored["shipping_ngn"] + stored["vat_ngn"] == 7875
     assert len(data["submissions"]) == 1
     assert data["submissions"][0]["customer_name"] == "Adaeze Test"
 
@@ -176,7 +181,7 @@ def test_unslop_glyph_layout_motion_sweep():
     assert "transition:background" not in COMMAND_CSS
     assert "transition: background" not in APP_CSS
     assert 'content:"✓"' not in APP_CSS
-    assert "oae-core-shell-v8" in (ROOT / "frontend/sw.js").read_text()
+    assert "oae-core-shell-v9" in (ROOT / "frontend/sw.js").read_text()
 
 
 def test_fast_iterate_reuses_verified_build_and_skips_critique(tmp_path, monkeypatch):
@@ -255,3 +260,29 @@ def test_execution_approval_waiting_row_has_no_self_approve():
     assert "oae:execution-approval" in COMMAND_JS
     assert "Execution approval waiting." in PROMPT_JS
     assert "Another approver must decide" in PROMPT_JS
+
+
+def test_commerce_zones_free_shipping_and_unknown_zone(tmp_path, monkeypatch):
+    client, _fake = _client(tmp_path, monkeypatch)
+    owner = _tenant(client)
+    mission = _live_bakery(client, owner)
+    slug = mission["live_path"].removeprefix("/apps/")
+
+    pickup = _order_payload("pickup-key-01")
+    pickup["details"] = {"shipping_zone": "pickup"}
+    body = client.post(f"/apps/{slug}/submissions", json=pickup).json()
+    assert body["total_ngn"] == 5375 and body["shipping_ngn"] == 0
+
+    nationwide = _order_payload("nation-key-01")
+    nationwide["details"] = {"shipping_zone": "nationwide"}
+    body = client.post(f"/apps/{slug}/submissions", json=nationwide).json()
+    assert body["total_ngn"] == 12875 and body["shipping_ngn"] == 7500
+
+    big = _order_payload("big-order-001", quantity=20)  # subtotal ₦50,000
+    body = client.post(f"/apps/{slug}/submissions", json=big).json()
+    assert body["subtotal_ngn"] == 50000 and body["shipping_ngn"] == 0
+    assert body["vat_ngn"] == 3750 and body["total_ngn"] == 53750
+
+    bad = _order_payload("bad-zone-0001")
+    bad["details"] = {"shipping_zone": "moon"}
+    assert client.post(f"/apps/{slug}/submissions", json=bad).status_code == 422

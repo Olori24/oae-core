@@ -10,7 +10,7 @@ class VerticalSliceMission:
     def __init__(self, executor=None):
         self.executor = executor or FullStackVerticalSlice()
 
-    def run(self, root, *, name, description, language="Python", framework="FastAPI", database="SQLite", testing_framework="pytest"):
+    def run(self, root, *, name, description, language="Python", framework="FastAPI", database="SQLite", testing_framework="pytest", execute_frontend_build=True):
         specification = ProjectSpecification(
             name=name,
             description=description,
@@ -19,7 +19,7 @@ class VerticalSliceMission:
             database=database,
             testing_framework=testing_framework,
         )
-        result = self.executor.execute(Path(root), specification)
+        result = self.executor.execute(Path(root), specification, execute_frontend_build=execute_frontend_build)
         return {
             "mission": name,
             "application": name,
