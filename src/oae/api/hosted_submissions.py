@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -55,9 +56,10 @@ class HostedSubmissionCreate(BaseModel):
             parsed = date.fromisoformat(value)
         except ValueError as exc:
             raise ValueError("Enter a valid date") from exc
-        if parsed < date.today() - timedelta(days=1):
+        today = datetime.now(ZoneInfo("Africa/Lagos")).date()
+        if parsed < today - timedelta(days=1):
             raise ValueError("Choose today or a future date")
-        if parsed > date.today() + timedelta(days=730):
+        if parsed > today + timedelta(days=730):
             raise ValueError("Choose a date within the next two years")
         return parsed.isoformat()
 
@@ -81,6 +83,7 @@ def price_submission(
     data: HostedSubmissionCreate,
     *,
     solar_pricing: dict[str, int],
+    catalog: dict[str, int] | None = None,
 ) -> tuple[str, list[dict[str, Any]], int]:
     """Validate against the domain catalogue; return kind, items, total."""
     if data.website:
@@ -113,7 +116,7 @@ def price_submission(
             total,
         )
 
-    catalogue = catalogue_for(mission, spec)
+    catalogue = catalog if catalog is not None else catalogue_for(mission, spec)
     items: list[dict[str, Any]] = []
     total = 0
     for requested in data.items:

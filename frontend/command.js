@@ -1142,6 +1142,7 @@
         appendLive("Execution approval requested. A separate authorized approver must approve this operation before OAE can mutate the workspace.", {
           authorization_id:gate.authorization_id, status:"pending approval"
         });
+        window.dispatchEvent(new CustomEvent("oae:execution-approval", {detail:{waiting:true}}));
         watchAuthorization(gate.authorization_id);
       }
       } catch (modeError) { toast(modeError.message); }
@@ -1210,6 +1211,7 @@
         const result=await api(`/v1/conversations/${state.conversation.id}/authorization`);
         const auth=result.authorization;
         if (auth?.id===authorizationId && auth.status==="approved") {
+          window.dispatchEvent(new CustomEvent("oae:execution-approval", {detail:{waiting:false}}));
           bubble.remove();
           appendLive("Execution approved. OAE can now start the governed engineering run.", {
             authorization_id:authorizationId, status:"approved",
@@ -1222,6 +1224,7 @@
           return;
         }
         if (auth?.id===authorizationId && ["rejected","revoked"].includes(auth.status)) {
+          window.dispatchEvent(new CustomEvent("oae:execution-approval", {detail:{waiting:false}}));
           setStatusBubble(bubble, `Execution approval ${auth.status}. No mutation was started.`);
           return;
         }

@@ -6,7 +6,7 @@
   // conversation screen stays free and calm.
   const KEY = "oae.api_key";
   const MISSION_KEY = "oae.active_prompt_mission";
-  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "", lastPrompt: "", toolApprovals: [], approvalsAt: 0, submissions: null, submissionsAt: 0, submissionsMission: "" };
+  const state = { mission: null, cursor: 0, polling: false, mounted: false, open: false, notifiedKey: "", lastPrompt: "", toolApprovals: [], approvalsAt: 0, executionApprovalWaiting: false, submissions: null, submissionsAt: 0, submissionsMission: "" };
   // Premium loaders (premium_css_loaders skill), same OAE family as
   // command.js: Skeleton shimmer rows for the stage list, Orbit dots
   // beside clear status text while a stage runs, Button loading state
@@ -159,6 +159,10 @@
     restore();
     refreshToolApprovals(true);
     window.addEventListener("focus", () => refreshToolApprovals(true));
+    window.addEventListener("oae:execution-approval", (event) => {
+      state.executionApprovalWaiting = !!event.detail?.waiting;
+      renderApprovals();
+    });
   }
 
   function setOpen(open) {
@@ -433,6 +437,9 @@
           <button type="button" class="oae-approval-quiet" data-approval-mission="review">Review</button>
           <button type="button" class="oae-approval-quiet" data-approval-mission="reject">Reject</button>
         </span></div>`);
+    }
+    if (state.executionApprovalWaiting) {
+      rows.push(`<div class="oae-approval-row"><span><strong>Execution approval waiting.</strong> Another approver must decide before OAE can mutate the workspace.</span></div>`);
     }
     (state.toolApprovals || []).slice(0, 3).forEach((approval) => {
       rows.push(`<div class="oae-approval-row">

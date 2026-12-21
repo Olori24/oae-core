@@ -637,6 +637,19 @@ def _durable() -> bool:
     return settings.database_backend == "postgres" and settings.durable_jobs_enabled
 
 
+def _iteration_epoch(mission: dict[str, Any]) -> int:
+    try:
+        return int((mission.get("evidence") or {}).get("iteration_epoch") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _next_iteration_epoch(mission: dict[str, Any]) -> int:
+    epoch = _iteration_epoch(mission) + 1
+    mission.setdefault("evidence", {})["iteration_epoch"] = epoch
+    return epoch
+
+
 def _enqueue_stage(mission: dict[str, Any], stage: str) -> str:
     """Enqueue one stage job; returns the job id.
 
@@ -651,7 +664,8 @@ def _enqueue_stage(mission: dict[str, Any], stage: str) -> str:
             tenant_id=mission["tenant_id"],
             operation="prompt_mission",
             payload=payload,
-            idempotency_key=f"prompt-mission:{mission['id']}:{stage}:{mission['attempts']}",
+            idempotency_key=(f"prompt-mission:{mission['id']}:{stage}:"
+                             f"{mission['attempts']}:{_iteration_epoch(mission)}"),
             priority=80,
             correlation_id=mission["id"],
         )
@@ -1172,7 +1186,7 @@ def _versions(mission: dict[str, Any]) -> list[dict[str, Any]]:
     return list((mission.get("evidence") or {}).get("versions") or [])
 
 
-def _record_version(mission: dict[str, Any], live_html: str) -> None:
+def _record_version(mission: dict[str, Any], live_html: str, catalog: dict[str, int] | None = None) -> None:
     sha = hashlib.sha256(live_html.encode()).hexdigest()
     versions = _versions(mission)
     if versions and versions[-1].get("sha256") == sha:
@@ -1184,6 +1198,7 @@ def _record_version(mission: dict[str, Any], live_html: str) -> None:
         "summary": (pending or {}).get("summary") or "Initial build",
         "sha256": sha,
         "html": live_html,
+        "submission_catalog": catalog,
         "created_at": _now(),
     })
     mission["evidence"]["versions"] = versions[-20:]
@@ -1307,18 +1322,22 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
         )
         conn.execute(
             "INSERT INTO hosted_apps(slug,mission_id,tenant_id,name,html,sha256,status,created_at,deployed_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET html=EXCLUDED.html,"
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET mission_id=EXCLUDED.mission_id,"
+            "tenant_id=EXCLUDED.tenant_id,name=EXCLUDED.name,html=EXCLUDED.html,"
             "sha256=EXCLUDED.sha256,status='live',deployed_at=EXCLUDED.deployed_at"
             if settings.database_backend == "postgres" else
             "INSERT INTO hosted_apps(slug,mission_id,tenant_id,name,html,sha256,status,created_at,deployed_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET html=excluded.html,"
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET mission_id=excluded.mission_id,"
+            "tenant_id=excluded.tenant_id,name=excluded.name,html=excluded.html,"
             "sha256=excluded.sha256,status='live',deployed_at=excluded.deployed_at",
             (slug, mission["id"], mission["tenant_id"], mission["name"], live_html,
              hashlib.sha256(live_html.encode()).hexdigest(), "live", _now(), _now()),
         )
-    _record_version(mission, live_html)
+    catalog = _submission_catalog(mission)
+    _record_version(mission, live_html, catalog)
     mission["evidence"]["preview"] = {
         "preview_path": path, "live_path": live, "slug": slug,
+        "submission_catalog": catalog,
         "kind": "hosted_live_app", "production_deployment": True,
         "hosting": "oae-hosted-static", "persistent": True,
         "already_deployed": already_deployed,
@@ -1353,6 +1372,16 @@ def _app_spec(mission: dict[str, Any]) -> DomainSpec:
         if brief_domain in DOMAIN_REGISTRY:
             return DOMAIN_REGISTRY[brief_domain]
     return spec
+
+
+def _submission_catalog(mission: dict[str, Any]) -> dict[str, int]:
+    spec = _app_spec(mission)
+    catalog = {str(name): int(price) for name, price, _detail in spec.items}
+    for item in (mission.get("brief") or {}).get("custom_items") or []:
+        name = str(item.get("name") or "").strip()
+        if name:
+            catalog[name] = int(item.get("price") or 0)
+    return catalog
 
 
 def _app_domain(mission: dict[str, Any]) -> str:
@@ -1917,6 +1946,7 @@ def iterate_prompt_mission(
         preview["slug"] = hosted_slug(mission)
         mission["evidence"]["preview"] = preview
     summary = apply_correction(mission, data.prompt)
+    _next_iteration_epoch(mission)
     mission["evidence"]["pending_iteration"] = {
         "prompt": data.prompt, "summary": summary, "at": _now(),
         "by": principal.principal_id,
@@ -1964,11 +1994,13 @@ def rollback_prompt_mission(
              _now(), mission_id, principal.tenant_id))
         conn.execute(
             "INSERT INTO hosted_apps(slug,mission_id,tenant_id,name,html,sha256,status,created_at,deployed_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET html=EXCLUDED.html,"
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET mission_id=EXCLUDED.mission_id,"
+            "tenant_id=EXCLUDED.tenant_id,name=EXCLUDED.name,html=EXCLUDED.html,"
             "sha256=EXCLUDED.sha256,status='live',deployed_at=EXCLUDED.deployed_at"
             if settings.database_backend == "postgres" else
             "INSERT INTO hosted_apps(slug,mission_id,tenant_id,name,html,sha256,status,created_at,deployed_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET html=excluded.html,"
+            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET mission_id=excluded.mission_id,"
+            "tenant_id=excluded.tenant_id,name=excluded.name,html=excluded.html,"
             "sha256=excluded.sha256,status='live',deployed_at=excluded.deployed_at",
             (slug, mission_id, principal.tenant_id, mission["name"], live_html,
              hashlib.sha256(live_html.encode()).hexdigest(), "live", _now(), _now()))
@@ -1977,7 +2009,11 @@ def rollback_prompt_mission(
         "summary": f"Rolled back to version {data.version}", "at": _now(),
         "by": principal.principal_id,
     }
-    _record_version(mission, live_html)
+    catalog = target.get("submission_catalog")
+    preview = dict(mission["evidence"].get("preview") or {})
+    preview["submission_catalog"] = catalog
+    mission["evidence"]["preview"] = preview
+    _record_version(mission, live_html, catalog if isinstance(catalog, dict) else None)
     mission["status"] = "preview_ready"
     _save_mission(mission)
     _emit(mission, "mission.rolled_back",
@@ -2102,7 +2138,7 @@ def poll_prompt_mission_events(
 
 
 def _require_submission_reader(principal: TenantPrincipal) -> TenantPrincipal:
-    if principal.role == "viewer":
+    if principal.role in {"viewer", "approver"}:
         raise HTTPException(status_code=403, detail="Customer submissions are owner-only")
     if principal.scopes is not None and "oae:read" not in principal.scopes:
         raise HTTPException(status_code=403, detail="Insufficient scope: oae:read required")
@@ -2146,6 +2182,7 @@ def update_mission_submission(
 
 
 def _hosted_mission_for_slug(slug: str) -> dict[str, Any] | None:
+    """Resolve a live hosted row only; artifact fallback never takes orders."""
     if not valid_slug(slug):
         return None
     _ensure_tables()
@@ -2156,19 +2193,7 @@ def _hosted_mission_for_slug(slug: str) -> dict[str, Any] | None:
         ).fetchone()
     if row and str(row[2]) == "live":
         return _get_mission(str(row[1]), str(row[0]))
-    suffix = slug.rsplit("-", 1)[-1].lower()
-    if len(suffix) != 8 or any(c not in "0123456789abcdef" for c in suffix):
-        return None
-    with db() as conn:
-        row = conn.execute(
-            "SELECT mission_id,tenant_id FROM prompt_preview_artifacts "
-            "WHERE mission_id LIKE ? AND status='deployed'",
-            (suffix + "%",),
-        ).fetchone()
-    if not row:
-        return None
-    return _get_mission(str(row[1]), str(row[0]))
-
+    return None
 
 @router.post("/apps/{slug}/submissions", status_code=201, include_in_schema=False)
 def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request):
@@ -2186,7 +2211,7 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
     client = forwarded or (request.client.host if request.client else "unknown")
     try:
         rate_limiter.enforce(
-            scope="hosted-submission-client", subject=f"{slug}:{client}", limit=20
+            scope="hosted-submission-client", subject=hashlib.sha256(f"{slug}:{client}".encode()).hexdigest(), limit=20
         )
         rate_limiter.enforce(scope="hosted-submission-app", subject=slug, limit=120)
     except RateLimitExceeded as exc:
@@ -2196,11 +2221,19 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
             headers={"Retry-After": "60"},
         ) from exc
     spec = _app_spec(mission)
+    preview = (mission.get("evidence") or {}).get("preview") or {}
+    catalog = preview.get("submission_catalog") if isinstance(preview, dict) else None
+    if isinstance(preview, dict) and "submission_catalog" in preview and catalog is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Orders are paused for this version. Please contact the owner.",
+        )
     try:
         kind, items, total = price_submission(
             mission,
             spec,
             data,
+            catalog=catalog if isinstance(catalog, dict) else None,
             solar_pricing={
                 "panel": _SOLAR_PANEL_NGN,
                 "size_per_m2": _SOLAR_SIZE_NGN_PER_M2,

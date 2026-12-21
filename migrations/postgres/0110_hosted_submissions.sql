@@ -34,18 +34,6 @@ CREATE POLICY hosted_submissions_tenant_isolation ON hosted_submissions
     USING (tenant_id = current_setting('oae.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('oae.tenant_id', true));
 
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oae_worker') THEN
-        RAISE NOTICE 'oae_worker role missing; skipping hosted-submissions grants';
-        RETURN;
-    END IF;
-    BEGIN
-        EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON hosted_submissions TO oae_worker';
-        EXECUTE 'DROP POLICY IF EXISTS oae_worker_access ON hosted_submissions';
-        EXECUTE 'CREATE POLICY oae_worker_access ON hosted_submissions '
-            'FOR ALL TO oae_worker USING (true) WITH CHECK (true)';
-    EXCEPTION WHEN insufficient_privilege THEN
-        RAISE WARNING 'could not grant hosted_submissions DML to oae_worker';
-    END;
-END $$;
+-- No oae_worker policy: the worker never needs customer PII. Table
+-- privilege alone is inert under FORCE RLS with no worker policy.
+-- Do not re-run old all-table worker policy loops over this table.

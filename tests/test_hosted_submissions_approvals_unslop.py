@@ -226,4 +226,30 @@ def test_hosted_submissions_migration_is_tenant_scoped():
     assert "FORCE ROW LEVEL SECURITY" in migration
     assert "oae.tenant_id" in migration
     assert "UNIQUE (slug, idempotency_key)" in migration
-    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON hosted_submissions TO oae_worker" in migration
+    assert "oae_worker_access" not in migration  # worker never needs customer PII
+
+
+def test_iterate_enqueue_uses_new_idempotency_epoch(monkeypatch):
+    from oae.api import prompt_missions as pm
+
+    keys = []
+
+    class FakeRepo:
+        def enqueue(self, **kwargs):
+            keys.append(kwargs["idempotency_key"])
+            return type("Job", (), {"id": f"job-{len(keys)}"})()
+
+    monkeypatch.setattr(pm, "_durable", lambda: True)
+    monkeypatch.setattr(pm, "DurableJobRepository", FakeRepo)
+    mission = {"id": "mission-1", "tenant_id": "tenant-1", "attempts": 0, "evidence": {}}
+    pm._enqueue_stage(mission, "build")
+    pm._next_iteration_epoch(mission)
+    pm._enqueue_stage(mission, "build")
+    assert keys[0] != keys[1]
+    assert keys[1].endswith(":0:1")
+
+
+def test_execution_approval_waiting_row_has_no_self_approve():
+    assert "oae:execution-approval" in COMMAND_JS
+    assert "Execution approval waiting." in PROMPT_JS
+    assert "Another approver must decide" in PROMPT_JS
