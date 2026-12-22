@@ -215,6 +215,8 @@ def test_expired_lease_recovery_schedules_retry_and_emits_event(monkeypatch, pos
     assert DurableJobRepository().recover_expired_leases() == 1
     assert connection.outbox_event_types == ["job.retry_scheduled"]
     assert any("UPDATE job_attempts SET status='abandoned'" in query for query, _ in connection.calls)
+    recovery_update = next(query for query, _ in connection.calls if "UPDATE jobs SET status=?" in query)
+    assert recovery_update.count("failure_code=") == 1
 
 
 def test_durable_worker_respects_max_attempts_without_hard_coded_limit():

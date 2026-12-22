@@ -346,7 +346,7 @@ class DurableJobRepository:
                 retry_at = None if terminal else datetime.now(timezone.utc)
                 changed = conn.execute(
                     """
-                    UPDATE jobs SET status=?,scheduled_at=COALESCE(?,scheduled_at),failure_code='lease_expired',worker_id=NULL,
+                    UPDATE jobs SET status=?,scheduled_at=COALESCE(?,scheduled_at),worker_id=NULL,
                         lease_token=NULL,lease_expires_at=NULL,failure_code='lease_expired',
                         completed_at=CASE WHEN ? THEN now() ELSE completed_at END,updated_at=now()
                     WHERE id=? AND tenant_id=? AND status='running' AND lease_expires_at < now()
