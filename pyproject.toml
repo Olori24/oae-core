@@ -72,6 +72,9 @@ oae-mcp = "oae.mcp.server:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+oae = ["skills_data/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = ["sandbox", "workspace", ".git", ".pytest_cache"]

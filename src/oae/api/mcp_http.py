@@ -253,6 +253,20 @@ class _InProcessOaeClient:
             return result
         return self._call(run)
 
+    def list_skills(self, query: str) -> Any:
+        from oae.api import skills as skills_mod
+        return self._call(lambda: skills_mod.list_skills(q=query, limit=50, principal=self._principal))
+
+    def install_skill(self, slug: str) -> Any:
+        from oae.api import skills as skills_mod
+        return self._call(lambda: skills_mod.install(slug, principal=self._principal))
+
+    def recommend_skills(self, prompt: str) -> Any:
+        from oae.api import skills as skills_mod
+        return self._call(lambda: skills_mod.recommend(
+            skills_mod.RecommendRequest(prompt=prompt, auto_install=True),
+            principal=self._principal))
+
     def revoke_authorization(self, authorization_id: str) -> Any:
         return self._call(
             lambda: routes.revoke_worker_authorization(

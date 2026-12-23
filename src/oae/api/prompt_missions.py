@@ -2107,10 +2107,15 @@ def create_prompt_mission(
         if existing is not None:
             return _public(existing, request)
     from oae.api.llm_brain import brain_brief
-
+    from oae.api.skills import auto_install_for_prompt
+    try:
+        skills_installed = auto_install_for_prompt(
+            principal.tenant_id, principal.principal_id, data.prompt)
+    except Exception:
+        skills_installed = []
     brief, brain_mode = brain_brief(principal.tenant_id, data.prompt)
     spec = detect_domain(data.prompt)
-    brief = {**brief, "brain_mode": brain_mode, "domain": spec.key,
+    brief = {**brief, "brain_mode": brain_mode, "skills_installed": skills_installed, "domain": spec.key,
              "tagline": spec.tagline}
     # Commerce defaults inferred, not blocking (Paystack NG test mode,
     # shipping zones, VAT 7.5%, NDPA/GDPR spec) whatever brief source ran.

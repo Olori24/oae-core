@@ -180,7 +180,7 @@ def test_full_flow_token_works_on_mcp():
 
     listed = rpc(client, tokens["access_token"], "tools/list")
     assert listed.status_code == 200
-    assert len(listed.json()["result"]["tools"]) == 17
+    assert len(listed.json()["result"]["tools"]) == 20
     health = rpc(client, tokens["access_token"], "tools/call",
                  {"name": "oae_health", "arguments": {}})
     assert health.status_code == 200

@@ -222,3 +222,13 @@ class OaeApiClient:
         tool = urllib.parse.quote(tool_name, safe="")
         return self.request("POST", f"/v1/tool-connections/{cid}/tools/{tool}/call",
                             body={"arguments": arguments})
+
+    def list_skills(self, query: str) -> Any:
+        q = urllib.parse.quote(query)
+        return self.request("GET", f"/v1/skills?q={q}&limit=50")
+
+    def install_skill(self, slug: str) -> Any:
+        return self.request("POST", f"/v1/skills/{urllib.parse.quote(slug, safe='')}/install", body={})
+
+    def recommend_skills(self, prompt: str) -> Any:
+        return self.request("POST", "/v1/skills/recommend", body={"prompt": prompt, "auto_install": True})
