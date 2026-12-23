@@ -1247,8 +1247,21 @@ def oauth_diagnose(kind: str, request: Request | None = None) -> dict:
     """
     config = oauth_config(kind)
     if not config:
+        provider = OAUTH_PROVIDERS.get(kind, {})
+        id_present = bool(os.getenv(provider.get("client_id_env", ""), "").strip().strip('"').strip("'").strip())
+        secret_present = bool(os.getenv(provider.get("client_secret_env", ""), "").strip().strip('"').strip("'").strip())
+        missing = [name for name, present in
+                   ((provider.get("client_id_env"), id_present),
+                    (provider.get("client_secret_env"), secret_present)) if not present]
         return {"kind": kind, "configured": False, "config_ok": False,
-                "reason": "One-click sign-in is not configured yet."}
+                "client_id_present": id_present,
+                "client_secret_present": secret_present,
+                "reason": ("One-click sign-in is not configured yet: "
+                           + ", ".join(m for m in missing if m)
+                           + " missing or empty in the API (oae) runtime. "
+                           "After setting it, a fresh deploy from main is "
+                           "required; redeploying an older deployment does "
+                           "not pick up new environment variables.")}
     cached = _OAUTH_PROBE_CACHE.get(kind)
     if cached and time.time() - cached[0] < 300:
         return dict(cached[1])
@@ -1274,7 +1287,7 @@ def oauth_diagnose(kind: str, request: Request | None = None) -> dict:
                       "reason": (f"OAE's {kind.title()} app secret on the server is incorrect. "
                                  f"The operator must generate a fresh secret in the {kind.title()} "
                                  f"OAuth app and update {OAUTH_PROVIDERS[kind]['client_secret_env']} "
-                                 "in both Enzonic projects (oae + oaebackground), then redeploy. "
+                                 "in the Enzonic oae project, then ship a fresh deploy from main. "
                                  "Token connect works today.")}
         elif error:
             result["reason"] = f"Provider probe returned: {error}"
@@ -1384,7 +1397,7 @@ def oauth_callback(kind: str, request: Request, code: str = "", state: str = "",
             _OAUTH_PROBE_CACHE.pop(kind, None)
             return _connect_error_redirect(
                 kind, f"OAE's {kind.title()} app secret on the server is incorrect — "
-                      "the operator must rotate it in both Enzonic projects. "
+                      "the operator must rotate it in the Enzonic oae project. "
                       "Use token connect today.")
         return _connect_error_redirect(kind, f"{kind.title()} sign-in did not complete: {reason}")
     try:

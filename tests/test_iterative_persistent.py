@@ -127,3 +127,15 @@ def test_github_diagnose_incorrect_secret_blocks_start(monkeypatch):
     r = client.get("/v1/tool-connections/oauth/github/diagnose", headers=headers)
     assert r.status_code == 200 and r.json()["config_ok"] is False
     tc._OAUTH_PROBE_CACHE.clear()
+
+
+def test_vercel_diagnose_names_missing_env_piece(monkeypatch):
+    from oae.api import tool_connections as tc
+    monkeypatch.setenv("VERCEL_OAUTH_CLIENT_ID", "cid")
+    monkeypatch.delenv("VERCEL_OAUTH_CLIENT_SECRET", raising=False)
+    diag = tc.oauth_diagnose("vercel")
+    assert diag["configured"] is False
+    assert diag["client_id_present"] is True
+    assert diag["client_secret_present"] is False
+    assert "VERCEL_OAUTH_CLIENT_SECRET" in diag["reason"]
+    assert "cid" not in diag["reason"]
