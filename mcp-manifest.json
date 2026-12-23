@@ -142,7 +142,7 @@
       "title": "Approve build authorization",
       "description": "Approve a pending build authorization. Consequential: this grants build authority. Requires an approver/owner key belonging to a different principal than the requester. Configure a separate MCP server entry with the approver key; never approve your own request.",
       "read_only": false,
-      "destructive": false
+      "destructive": true
     },
     {
       "name": "oae_revoke_authorization",
@@ -154,14 +154,35 @@
     {
       "name": "oae_list_connected_tools",
       "title": "List connected tools",
-      "description": "List connected tool sources and discovered tools; credentials never returned.",
+      "description": "List this tenant's connected tool sources (external MCP servers, GitHub, HTTP/API, web) and their discovered tools. Credentials are never returned.",
       "read_only": true,
       "destructive": false
     },
     {
       "name": "oae_call_connected_tool",
       "title": "Call a connected tool",
-      "description": "Call a connected tool; writes await human approval.",
+      "description": "Call a tool on a connected source. Read tools execute; write tools return awaiting_approval and only run after a human approver approves in OAE.",
+      "read_only": false,
+      "destructive": true
+    },
+    {
+      "name": "oae_list_skills",
+      "title": "List/search skills",
+      "description": "Search OAE's bundled governed skill registry (74 NSOS skills) and see which are installed for this workspace. Before a build or specialist task, search and install relevant skills first.",
+      "read_only": true,
+      "destructive": false
+    },
+    {
+      "name": "oae_install_skill",
+      "title": "Install skill",
+      "description": "Install (enable) a registry skill's guidance for this workspace by slug. Guidance only; skill scripts are never executed.",
+      "read_only": false,
+      "destructive": false
+    },
+    {
+      "name": "oae_recommend_skills",
+      "title": "Recommend and install skills for a task",
+      "description": "Given a task prompt, recommend and auto-install the relevant registry skills for this workspace. Call this before building.",
       "read_only": false,
       "destructive": false
     }
