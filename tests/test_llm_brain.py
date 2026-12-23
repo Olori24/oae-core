@@ -130,7 +130,7 @@ def test_cost_cap_and_chat_and_tool_plan(tmp_path, monkeypatch):
     chat = client.post("/v1/ai/respond", headers=headers,
                        json={"messages": [{"role": "user", "content": "What is a webhook?"}]})
     assert chat.json() == {"response": "Hello from brain", "model_backed": True, "brain_mode": "llm",
-                           "persisted": False, "conversation_id": None, "message_id": None}
+                           "persisted": False, "conversation_id": None, "message_id": None, "skills_installed": []}
 
     plan_json = json.dumps({"proposals": [
         {"connection_id": "c1", "tool": "send", "arguments": {}, "reason": "notify"},
