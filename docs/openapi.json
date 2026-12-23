@@ -1662,6 +1662,19 @@
       "PromptMissionCreate": {
         "additionalProperties": false,
         "properties": {
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
           "name": {
             "anyOf": [
               {
@@ -1711,6 +1724,19 @@
       "PromptMissionIterate": {
         "additionalProperties": false,
         "properties": {
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
           "prompt": {
             "maxLength": 2000,
             "minLength": 3,
