@@ -51,7 +51,7 @@ def test_llm_banner_and_free_presets_visible():
     assert "oae-brain-disconnect" in js
     html = (ROOT / "frontend" / "index.html").read_text()
     assert 'data-cfasync="false"' in html
-    assert "oae-core-shell-v9" in (ROOT / "frontend" / "sw.js").read_text()
+    assert "oae-core-shell-v10" in (ROOT / "frontend" / "sw.js").read_text()
 
 
 def test_brain_api_key_input_visible_above_connect():

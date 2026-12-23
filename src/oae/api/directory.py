@@ -14,7 +14,7 @@ import os
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
 from oae.api.auth import TenantPrincipal, require_principal
 from oae.api.db import db
@@ -22,6 +22,11 @@ from oae.api.db import db
 router = APIRouter(tags=["directory"])
 
 SUPPORT_EMAIL = "hello@nsos.top"
+# Cloudflare email-obfuscation markers: keep the support address readable
+# in raw HTML for directory reviewers and validators.
+_EMAIL_LINK = (
+    f'<!--email_off--><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a><!--/email_off-->'
+)
 EFFECTIVE = "18 December 2026"
 
 _LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#070b09"/><rect x="125" y="125" width="262" height="262" rx="83" fill="none" stroke="#63e6b1" stroke-width="18"/><circle cx="256" cy="256" r="112" fill="none" stroke="#63e6b1" stroke-width="18"/><path d="M192 315 324 187" stroke="#63e6b1" stroke-width="18" stroke-linecap="round"/><circle cx="338" cy="176" r="18" fill="#63e6b1"/></svg>"""
@@ -56,7 +61,7 @@ def privacy() -> HTMLResponse:
         "Privacy Policy",
         f"""
 <p>Effective {EFFECTIVE}. Operator: NSOS Technology, Nigeria.
-Privacy contact: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
+Privacy contact: {_EMAIL_LINK}.</p>
 <h2>What we process</h2><p>Workspace/tenant name; repository metadata you register
 (owner/repository, branch, pinned SHAs); mission payloads, status, results and
 evidence; authorization requests and decisions; connected-tool configurations
@@ -91,14 +96,31 @@ tenant-creation or key-minting capability.</p>
 kept for the life of the workspace for auditability, unless you request deletion.
 Workspace artifacts expire after 30 days by default. Revoke any connected client
 instantly in OAE (More → Connected clients) or via the API. For workspace
-deletion, email <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>; we respond
+deletion, email {_EMAIL_LINK}; we respond
 within 7 days and purge backups within 30 days.</p>
 <h2>Security</h2><p>HTTPS, hashed credentials, encrypted connected-tool secrets,
 tenant-scoped queries, least-privilege roles/scopes, separate-principal approval
 for build execution and write tools, SSRF guards, rate limits, audit events.</p>
+<h2>Processors &amp; transfers</h2><p>OAE runs on Enzonic hosting with Cloudflare
+in front of the public site (TLS, CDN and abuse protection). Data you direct to
+connected tools goes to those providers only for the call you approve — for
+example GitHub or Vercel for those connectors, the operator of an external MCP
+server or HTTP API you connect, public web pages for web fetch/search, and your
+chosen LLM provider if you connect one. Those providers process data under their
+own terms, which may involve processing outside Nigeria.</p>
+<h2>Cookies &amp; local storage</h2><p>The OAE web workspace stores your workspace
+key and UI preferences in your browser's local storage on your device so you can
+return to your workspace; treat that device like a password holder and sign out
+on shared devices. OAE does not use advertising cookies or sell data.</p>
+<h2>Your rights</h2><p>You may ask us to access, correct, export or delete your
+workspace data, or to restrict or object to processing, by emailing
+{_EMAIL_LINK}. We respond within 7 days. Hosted-app customers should contact the
+app owner first for their order/booking details; owners can ask us to delete
+submissions for their workspace. If you believe your data was mishandled you may
+also complain to the Nigeria Data Protection Commission.</p>
 <h2>Your choices</h2><p>Use least-privilege keys per client, keep approver keys
 separate, revoke unused clients/keys, and never submit secrets or personal data
-in mission payloads. Questions: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>""",
+in mission payloads. Questions: {_EMAIL_LINK}.</p>""",
     )
 
 
@@ -108,7 +130,7 @@ def terms() -> HTMLResponse:
         "Terms of Service",
         f"""
 <p>Effective {EFFECTIVE}. OAE is provided by NSOS Technology, Nigeria.
-Contact: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
+Contact: {_EMAIL_LINK}.</p>
 <h2>Service</h2><p>OAE is a governed engineering control plane: missions,
 repository analysis, verification, authorization workflows, connected tools and
 MCP access for AI clients. Features may change; we aim for honest status and
@@ -136,14 +158,35 @@ def support() -> HTMLResponse:
     return _page(
         "Support",
         f"""
-<div class="card"><p>Email <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>
+<div class="card"><p>Email {_EMAIL_LINK}
 — we aim to respond within 2 business days. Security reports: same address,
 subject “OAE security”.</p></div>
 <h2>Connect Claude / ChatGPT</h2><p>Add custom connector/plugin with server URL
 <code>https://oae.nsos.top/mcp</code>, approve on the OAE consent screen with
 your workspace key. Tools appear in chat after connection.</p>
 <h2>Revoke access</h2><p>In OAE: More → Connected clients → Revoke.
-Revocation is immediate for that client.</p>""",
+Revocation is immediate for that client.</p>
+<h2>Connected tools</h2><p>GitHub (one-click sign-in or token; public reads need
+no token), Vercel (token connect today — one-click Vercel sign-in is not set up
+yet, and the catalog says so honestly), Web fetch &amp; search (read-only),
+HTTP/API and external MCP servers. Read tools run straight away; write tools
+wait for approval by a different principal. A bad token is rejected on connect
+with a plain message — it is never stored as connected.</p>
+<h2>Troubleshooting</h2><ul>
+<li>Tools not showing in Claude/ChatGPT: disconnect and reconnect the connector,
+then approve on the OAE consent screen with your workspace key.</li>
+<li>Consent rejected: check the key belongs to the workspace you mean and has
+the role the scopes need (viewer = read, operator = missions, approver =
+authorization decisions).</li>
+<li>A mission looks stuck: open its status/evidence in OAE before retrying;
+retry with the same idempotency key so OAE does not queue a duplicate.</li>
+<li>Never paste workspace keys, provider tokens or secrets into chat or support
+email — support will never ask for them.</li></ul>
+<h2>Data requests</h2><p>Access, export or deletion of workspace data: email
+{_EMAIL_LINK} from an address you control and name the workspace; we respond
+within 7 days (see <a href="/privacy">Privacy</a>).</p>
+<h2>Status</h2><p>Service health: <a href="/health">/health</a> ·
+Documentation: <a href="/documentation">/documentation</a>.</p>""",
     )
 
 
@@ -174,12 +217,46 @@ any client instantly in OAE under More → Connected clients; revocation is
 immediate. Approving a build authorization and calling connected write tools
 are consequential actions: they require approval by a different principal, and
 self-approval is rejected.</p>
+<h2>Connected tools (inside OAE)</h2><table><thead><tr><th>Connector</th><th>Connect</th><th>Tools</th></tr></thead>
+<tbody>
+<tr><td>GitHub</td><td>One-click sign-in, token, or public-only with no token</td><td>whoami, list/get repositories, list issues (read); create issue (write, approval)</td></tr>
+<tr><td>Vercel</td><td>Token today; one-click sign-in not set up yet (catalog states this)</td><td>whoami, list projects/deployments, get deployment (read); create deployment (write, approval)</td></tr>
+<tr><td>Web fetch &amp; search</td><td>Direct</td><td>fetch_url, search_web (read-only)</td></tr>
+<tr><td>HTTP / API</td><td>Base URL + optional credential</td><td>request under the base URL; non-GET needs approval</td></tr>
+<tr><td>External MCP server</td><td>Streamable HTTP URL + optional credential</td><td>Discovered tools, governed by their read/write hints</td></tr>
+</tbody></table>
+<p>Every connector supports Connect / Test / Try / Disconnect / Reconnect in
+OAE. Disconnecting keeps the configuration so reconnect can re-verify it;
+reconnect only reports connected after a live check passes.</p>
 <h2>Scopes</h2><p><code>oae:read</code> read tools · <code>oae:write</code>
 missions/connected-tool calls · <code>oae:approve</code> authorization decisions.
 Scopes are capped by workspace key role (viewer/operator/approver/owner).</p>
 <h2>Safety model</h2><p>Self-approval is rejected; build missions and connected
 write tools require a different approver. No shell/filesystem/arbitrary-HTTP tools.</p>
 <p>API reference: <a href="/docs">/docs</a> · <a href="/support">Support</a></p>""",
+    )
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+def favicon() -> RedirectResponse:
+    return RedirectResponse("/logo.svg", status_code=302)
+
+
+@router.get("/robots.txt", include_in_schema=False)
+def robots() -> PlainTextResponse:
+    return PlainTextResponse(
+        "User-agent: *\nAllow: /privacy\nAllow: /terms\nAllow: /support\n"
+        "Allow: /documentation\nDisallow: /v1/\nDisallow: /oauth/\nDisallow: /mcp\n"
+    )
+
+
+@router.get("/.well-known/security.txt", include_in_schema=False)
+def security_txt() -> PlainTextResponse:
+    return PlainTextResponse(
+        f"Contact: mailto:{SUPPORT_EMAIL}\n"
+        "Preferred-Languages: en\n"
+        "Canonical: https://oae.nsos.top/.well-known/security.txt\n"
+        "Policy: https://oae.nsos.top/support\n"
     )
 
 

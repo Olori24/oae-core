@@ -983,5 +983,5 @@ def authorization_server_metadata(request: Request) -> JSONResponse:
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
         "scopes_supported": list(SCOPES),
-        "service_documentation": "https://github.com/Olori24/oae-core/blob/main/docs/MCP.md",
+        "service_documentation": f"{issuer}/documentation",
     })

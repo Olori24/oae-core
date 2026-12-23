@@ -14,8 +14,8 @@ risks rejection and user confusion.
 | Claude Code | stdio or Streamable HTTP | tenant API key (env/header) | **Ready** — `examples/mcp/claude-code.mcp.json`, `claude-code-remote.mcp.json` |
 | MCP Inspector / header-capable clients | Streamable HTTP `POST https://oae.nsos.top/mcp` | `Authorization: Bearer <tenant key>` | **Ready** |
 | OpenAI Responses API `mcp` tool | Streamable HTTP | `authorization` = tenant API key, `require_approval: "always"` | **Ready** — `examples/mcp/chatgpt-remote.example.json` |
-| ChatGPT app custom connector | Streamable HTTP | OAuth 2.1 (PKCE + dynamic registration) | **Ready to test** — authorization server shipped; live-flow proof in ChatGPT + directory assets remain |
-| Claude.ai custom connector | Streamable HTTP | OAuth 2.1 (PKCE + dynamic registration) | **Ready to test** — same |
+| ChatGPT app custom connector | Streamable HTTP | OAuth 2.1 (PKCE + dynamic registration) | **Live-proven** — connected 2026-12-18, 17 tools, health/whoami ok; directory submission gated (below) |
+| Claude.ai custom connector | Streamable HTTP | OAuth 2.1 (PKCE + dynamic registration) | **Live-proven** — connected 2026-12-18, 17 tools, health ok; directory submission gated (below) |
 
 What exists for OAuth: a full OAuth 2.1 authorization server in
 `src/oae/api/oauth.py` — RFC 9728 protected-resource metadata naming
@@ -56,11 +56,14 @@ keys keep working for header-capable clients.
 - [x] Refresh-token rotation with reuse detection, revocation,
       introspection, audit events.
 - [x] Authorization server published in protected-resource metadata.
-- [ ] Re-run the reviewer prompts through the real OAuth flow in
-      ChatGPT and Claude.ai on the deployed service (live proof).
-- [ ] Finalize [PRIVACY.md](PRIVACY.md) placeholders and publish it at a
-      stable public URL; add logo/icon and support contact.
-- [ ] Per-tenant connected-client list / self-serve revocation UI.
+- [x] Real OAuth flow proven in ChatGPT and Claude.ai on the deployed
+      service (2026-12-18, 17 tools each).
+- [x] Privacy/terms/support/documentation/logo published at stable URLs:
+      https://oae.nsos.top/{privacy,terms,support,documentation,logo.svg}
+      (support: hello@nsos.top). Legal/NDPA review still required before
+      submission — see CEO gates.
+- [x] Per-tenant connected-client list / self-serve revocation
+      (OAE More → Connected clients; `GET/DELETE /v1/oauth/clients`).
 
 ## Listing copy
 
@@ -78,11 +81,10 @@ keys keep working for header-capable clients.
 - **Category**: Developer tools / Engineering
 - **Homepage**: https://github.com/Olori24/oae-core
 - **Endpoint**: `https://oae.nsos.top/mcp` (Streamable HTTP, stateless)
-- **Documentation**: [MCP.md](MCP.md)
-- **Privacy**: [PRIVACY.md](PRIVACY.md) — draft; finalize placeholders
-  and publish at a stable URL before submitting.
-- **Support**: `[OPERATOR: monitored support email/URL]`
-- **Logo/icon**: `[OPERATOR: supply square logo asset]`
+- **Documentation**: https://oae.nsos.top/documentation ([MCP.md](MCP.md) in repo)
+- **Privacy**: https://oae.nsos.top/privacy · **Terms**: https://oae.nsos.top/terms
+- **Support**: hello@nsos.top · https://oae.nsos.top/support
+- **Logo/icon**: https://oae.nsos.top/logo.svg (square SVG; favicon redirects there)
 
 ## Tools (17)
 
@@ -149,14 +151,28 @@ Run in order; expected behaviour is the pass criterion.
 
 ## Pre-submission checklist
 
-- [ ] Endpoint live over HTTPS with `PUBLIC_BASE_URL` set; `tools/list`
+- [x] Endpoint live over HTTPS with `PUBLIC_BASE_URL` set; `tools/list`
       returns 17 tools; unauthenticated `POST /mcp` returns 401 +
-      `resource_metadata` challenge.
+      `resource_metadata` challenge (re-verified 2026-12-23, fresh
+      synthetic tenant; GitHub/Web/HTTP/MCP connector lifecycles pass,
+      Vercel/GitHub bad tokens rejected honestly).
 - [ ] Reviewer tenant + viewer/operator/approver keys provisioned
       out-of-band; prompts 1–7 pass on the target surface.
-- [ ] [PRIVACY.md](PRIVACY.md) placeholders replaced, legally reviewed,
-      published at a stable public URL.
-- [ ] Support contact and logo supplied; listing copy above reviewed.
-- [ ] For OAuth surfaces only: OAuth completion checklist above done
-      and verified through the real connector flow. **Until then, do
-      not submit to the ChatGPT app or Claude.ai connector directories.**
+- [x] Privacy/terms/support/documentation/logo published at stable URLs.
+- [ ] Legal/NDPA review of privacy/terms (CEO/legal gate).
+- [ ] Support mailbox hello@nsos.top verified monitored (CEO gate).
+
+## CEO gates before any directory submission (do not submit without CEO)
+
+- Claude: paid Claude plan for the submitter; confirm permanent slug
+  `oae`; accept Software Directory Terms/Policy; test every tool in
+  Claude (Test & launch); populated reviewer workspace shared only via
+  the reviewer channel. Pack: `docs/directory/CLAUDE_SUBMISSION.md`.
+- ChatGPT: OpenAI organization identity verification; org owner / Apps
+  Management Write role + global data-residency project; domain
+  challenge token → `OPENAI_APPS_CHALLENGE_TOKEN` env on Enzonic API
+  (served at `/.well-known/openai-apps-challenge`, currently 404 =
+  not configured); demo video; reviewer account (no MFA/email codes).
+  Pack: `docs/directory/CHATGPT_SUBMISSION.md`.
+- Both: legal/NDPA review, support-mailbox verification, reviewer
+  workspace. No submission, spending or secret handling without CEO.

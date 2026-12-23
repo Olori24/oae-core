@@ -49,7 +49,7 @@
     {
       "name": "oae_health",
       "title": "OAE health",
-      "description": "Check that the configured OAE API is reachable and its database is healthy. No API key required.",
+      "description": "Check that the configured OAE API is reachable and its database is healthy. Requires a connected workspace (OAuth or API key), like every MCP tool.",
       "read_only": true,
       "destructive": false
     },
