@@ -22,6 +22,7 @@ from oae.api.conversation_routes import (
 )
 from oae.api.llm_brain import brain_chat, brain_status, brain_tool_plan
 from oae.api.rate_limits import RateLimitExceeded, rate_limiter
+from oae.api.skills import auto_install_for_prompt, skill_guidance
 
 
 def _enforce_ai_rate(scope: str, tenant_id: str) -> None:
@@ -89,10 +90,26 @@ def ai_respond(
             "conversation_id": existing["conversation_id"],
             "message_id": existing["message_id"],
         }
+    skills_installed = []
+    if last_user and any(w in last_user.lower() for w in
+                         ("build", "create", "make", "skill", "install")):
+        try:
+            skills_installed = auto_install_for_prompt(
+                principal.tenant_id, principal.principal_id, last_user)
+        except Exception:
+            skills_installed = []
+    system = data.system
+    try:
+        guidance = skill_guidance(principal.tenant_id)
+        if guidance:
+            system = ((system or "You are OAE.") +
+                      "\nInstalled skill guidance (follow it):\n" + guidance)
+    except Exception:
+        pass
     response, brain_mode = brain_chat(
         principal.tenant_id,
         messages,
-        system=data.system,
+        system=system,
         language=data.language,
     )
     persisted = None
@@ -116,6 +133,7 @@ def ai_respond(
         "persisted": persisted is not None,
         "conversation_id": persisted["conversation_id"] if persisted else None,
         "message_id": persisted["message_id"] if persisted else None,
+        "skills_installed": skills_installed,
     }
 
 

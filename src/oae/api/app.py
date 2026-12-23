@@ -27,6 +27,7 @@ from oae.api.observability import configure_error_tracking
 from oae.api.product_routes import router as product_router
 from oae.api.prompt_missions import router as prompt_mission_router
 from oae.api.routes import router
+from oae.api.skills import router as skills_router
 from oae.api.tool_connections import router as tool_connection_router
 from oae.api.worker_routes import router as worker_router
 
@@ -197,6 +198,7 @@ app.include_router(oauth_router)
 app.include_router(tool_connection_router)
 app.include_router(brain_router)
 app.include_router(directory_router)
+app.include_router(skills_router)
 
 
 def _frontend_index() -> Path:

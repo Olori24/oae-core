@@ -277,6 +277,22 @@
       } catch (error) { message(`Failed: ${error.message} — tap the action again to retry.`); }
       finally { if (actionBtn) setButtonLoading(actionBtn, false); }
     });
+    const renderSkills = async (q = "") => {
+      const el = $("skills-list"); if (!el) return;
+      try {
+        const data = await api(`/v1/skills?limit=30${q ? `&q=${encodeURIComponent(q)}` : ""}`);
+        el.innerHTML = `<p class="muted">${data.installed_count} installed of ${data.count} skills</p>` +
+          data.skills.map((s) => `<div class="tool-connection"><div><strong>${esc(s.name)}</strong><small>${esc(s.description)}</small></div><div class="tool-actions">${s.installed ? '<span class="connector-connected">Installed ✓</span>' : `<button class="button button-primary" type="button" data-skill-install="${esc(s.slug)}" style="min-height:44px">Install</button>`}</div></div>`).join("");
+      } catch (e) { el.innerHTML = `<p class="muted">Skills failed to load: ${esc(e.message)}</p>`; }
+    };
+    $("skill-search")?.addEventListener("input", (e) => renderSkills(e.target.value.trim()));
+    document.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-skill-install]"); if (!b) return;
+      setButtonLoading(b, true, "Installing…");
+      try { await api(`/v1/skills/${b.dataset.skillInstall}/install`, { method: "POST", body: "{}" }); message("Skill installed ✓", "success"); renderSkills($("skill-search")?.value.trim() || ""); }
+      catch (err) { message(`Install failed: ${err.message}`); setButtonLoading(b, false); }
+    });
+    renderSkills();
     refresh();
   });
 })();

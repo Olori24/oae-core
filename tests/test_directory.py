@@ -11,7 +11,7 @@ def test_public_pages():
         ("/privacy", "Privacy"),
         ("/terms", "Terms"),
         ("/support", "hello@nsos.top"),
-        ("/documentation", "17 tools"),
+        ("/documentation", "20 tools"),
     ]:
         r = c.get(path)
         assert r.status_code == 200 and needle in r.text
@@ -33,7 +33,7 @@ def test_clients_requires_auth():
 
 
 def test_all_tools_directory_annotations():
-    assert len(TOOLS) == 17
+    assert len(TOOLS) == 20
     for t in TOOLS:
         assert t["title"] and len(t["name"]) <= 64
         a = t["annotations"]

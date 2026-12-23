@@ -50,6 +50,9 @@ class OaeToolClient(Protocol):
     def revoke_authorization(self, authorization_id: str) -> Any: ...
     def list_tool_connections(self) -> Any: ...
     def call_connected_tool(self, connection_id: str, tool_name: str, arguments: dict[str, Any]) -> Any: ...
+    def list_skills(self, query: str) -> Any: ...
+    def install_skill(self, slug: str) -> Any: ...
+    def recommend_skills(self, prompt: str) -> Any: ...
 
 
 class ToolInputError(ValueError):
@@ -321,6 +324,18 @@ TOOLS: list[dict[str, Any]] = [
             ["connection_id", "tool_name"]),
         "annotations": _annotations(read_only=False, destructive=True),
     },
+    {"name": "oae_list_skills", "title": "List/search skills",
+     "description": "Search OAE's bundled governed skill registry (74 NSOS skills) and see which are installed for this workspace. Before a build or specialist task, search and install relevant skills first.",
+     "inputSchema": _schema({"query": _string("Search words, e.g. mobile design security.", max_length=500)}),
+     "annotations": _annotations(read_only=True, idempotent=True, open_world=False)},
+    {"name": "oae_install_skill", "title": "Install skill",
+     "description": "Install (enable) a registry skill's guidance for this workspace by slug. Guidance only; skill scripts are never executed.",
+     "inputSchema": _schema({"slug": _string("Skill slug from oae_list_skills.", max_length=200)}, ["slug"]),
+     "annotations": _annotations(read_only=False, idempotent=True, open_world=False)},
+    {"name": "oae_recommend_skills", "title": "Recommend and install skills for a task",
+     "description": "Given a task prompt, recommend and auto-install the relevant registry skills for this workspace. Call this before building.",
+     "inputSchema": _schema({"prompt": _string("Task prompt.", max_length=4000)}, ["prompt"]),
+     "annotations": _annotations(read_only=False, idempotent=True, open_world=False)},
 ]
 
 TOOL_NAMES = tuple(tool["name"] for tool in TOOLS)
@@ -533,6 +548,12 @@ def call_tool(
             _required_str(args, "tool_name", max_length=128),
             _validate_payload(args.get("arguments")),
         )
+    if name == "oae_list_skills":
+        return client.list_skills(_optional_str(args, "query", max_length=500) or "")
+    if name == "oae_install_skill":
+        return client.install_skill(_required_str(args, "slug", max_length=200))
+    if name == "oae_recommend_skills":
+        return client.recommend_skills(_required_str(args, "prompt", max_length=4000))
     if name == "oae_revoke_authorization":
         return client.revoke_authorization(_required_str(args, "authorization_id", max_length=120))
     raise ToolInputError(f"Unknown tool: {name}")  # pragma: no cover - guarded above

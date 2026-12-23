@@ -284,7 +284,7 @@ def test_gzip_and_json_error_envelope():
     response = client.get("/documentation", headers={"Accept-Encoding": "gzip"})
     assert response.status_code == 200
     assert response.headers.get("content-encoding") == "gzip"
-    assert "17 tools" in response.text
+    assert "20 tools" in response.text
 
     if not getattr(app.state, "_gap2_boom_route", False):
         app.state._gap2_boom_route = True
