@@ -181,7 +181,7 @@ def test_unslop_glyph_layout_motion_sweep():
     assert "transition:background" not in COMMAND_CSS
     assert "transition: background" not in APP_CSS
     assert 'content:"✓"' not in APP_CSS
-    assert "oae-core-shell-v10" in (ROOT / "frontend/sw.js").read_text()
+    assert "oae-core-shell-v11" in (ROOT / "frontend/sw.js").read_text()
 
 
 def test_fast_iterate_reuses_verified_build_and_skips_critique(tmp_path, monkeypatch):
@@ -215,7 +215,7 @@ def test_fast_iterate_reuses_verified_build_and_skips_critique(tmp_path, monkeyp
 def test_events_poll_returns_mission_without_second_fetch():
     assert "result.mission" in PROMPT_JS
     source = (ROOT / "src/oae/api/prompt_missions.py").read_text()
-    assert "public = _public(fresh, watchdog=watchdog)" in source
+    assert "public = _public(mission, watchdog=watchdog)" in source
     assert '"mission": public' in source
 
 

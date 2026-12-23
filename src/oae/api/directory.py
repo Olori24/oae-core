@@ -246,7 +246,7 @@ def favicon() -> RedirectResponse:
 def robots() -> PlainTextResponse:
     return PlainTextResponse(
         "User-agent: *\nAllow: /privacy\nAllow: /terms\nAllow: /support\n"
-        "Allow: /documentation\nDisallow: /v1/\nDisallow: /oauth/\nDisallow: /mcp\n"
+        "Allow: /documentation\nAllow: /\nDisallow: /v1/\nDisallow: /oauth/\nDisallow: /mcp\n"
     )
 
 
@@ -257,6 +257,7 @@ def security_txt() -> PlainTextResponse:
         "Preferred-Languages: en\n"
         "Canonical: https://oae.nsos.top/.well-known/security.txt\n"
         "Policy: https://oae.nsos.top/support\n"
+        "Expires: 2027-12-23T00:00:00Z\n"
     )
 
 

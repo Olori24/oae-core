@@ -6379,7 +6379,7 @@
     },
     "/v1/prompt-missions/{mission_id}/events": {
       "get": {
-        "description": "Long-poll the mission timeline (same pattern as /v1/events/poll).\n\nThe poll is the client's heartbeat while a build is active, so it\nalso heals: watchdog lease-reclaim/requeue plus a throttled drain\nnudge (BackgroundTasks, so the poll response is never blocked).\nWithout this, a mission whose worker died sat in \"verifying\"\nwhile the client faithfully polled a timeline that never moved.",
+        "description": "Long-poll the mission timeline (same pattern as /v1/events/poll).\n\nThe poll is the client's heartbeat while a build is active, so it\nalso heals: watchdog lease-reclaim/requeue plus a throttled drain\nnudge (BackgroundTasks, so the poll response is never blocked).\nWithout this, a mission whose worker died sat in \"verifying\"\nwhile the client faithfully polled a timeline that never moved.\n\nLatency: mission + events are one snapshot transaction and the\nwatchdog runs once on the immediate path. The old shape paid six\ndb() transactions per active poll (get, job, re-get, events,\nre-get, job) -- each is set_config + query + commit round-trips.\nA second heal still runs after a long-poll wait, when staleness\nmay have developed, and a heal that changed stored state forces\none re-snapshot so its event is in this response.",
         "operationId": "poll_prompt_mission_events_v1_prompt_missions__mission_id__events_get",
         "parameters": [
           {
