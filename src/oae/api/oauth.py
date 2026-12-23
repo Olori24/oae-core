@@ -9,8 +9,8 @@ app's custom connectors) can connect to ``POST /mcp``:
 - RFC 7591 dynamic client registration at ``POST /oauth/register``
   (public clients with PKCE, or confidential clients with a secret);
 - authorization-code grant with **mandatory PKCE (S256)** at
-  ``GET/POST /oauth/authorize`` -- the consent screen authenticates with
-  the user's existing workspace API key (no new passwords) and binds the
+  ``GET/POST /oauth/authorize`` -- the consent screen uses the user's signed-in OAE session (or one-click
+  workspace creation on this device -- never an API-key paste) and binds the
   grant to that tenant/principal/role;
 - ``POST /oauth/token`` (code exchange + refresh-token rotation with
   reuse detection), ``POST /oauth/revoke`` (RFC 7009) and
@@ -134,6 +134,12 @@ _DDL = (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL,
         tenant_id TEXT, client_id TEXT, event_type TEXT NOT NULL,
         principal_id TEXT, detail TEXT NOT NULL, created_at TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS user_sessions (
+        id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE,
+        tenant_id TEXT NOT NULL, principal_id TEXT NOT NULL, role TEXT NOT NULL,
+        expires_at TEXT NOT NULL, revoked_at TEXT, created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_user_sessions_tenant ON user_sessions(tenant_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family ON oauth_tokens(family_id)",
     "CREATE INDEX IF NOT EXISTS idx_oauth_tokens_tenant ON oauth_tokens(tenant_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_oauth_events_tenant ON oauth_events(tenant_id, seq DESC)",
@@ -156,10 +162,10 @@ def ensure_oauth_tables() -> None:
         with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
             if backend == "postgres":
                 exists = conn.execute(
-                    "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() "
-                    "AND table_name = 'oauth_clients'"
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() "
+                    "AND table_name IN ('oauth_clients','user_sessions')"
                 ).fetchone()
-                if not exists:
+                if not exists or exists[0] < 2:
                     conn.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended('oae:oauth-server', 0))"
                     )
@@ -197,6 +203,69 @@ def _rate_limit(request: Request, scope: str, limit: int, conn=None) -> JSONResp
             headers={"Retry-After": "60"},
         )
     return None
+
+SESSION_COOKIE = "oae_session"
+SESSION_TTL_SECONDS = 30 * 24 * 3600
+
+def create_user_session(conn, *, tenant_id: str, principal_id: str, role: str) -> str:
+    """Create a signed-in browser session; only its HMAC hash is stored."""
+    token = "oae_sess_" + secrets.token_urlsafe(32)
+    now = _now()
+    conn.execute(
+        "INSERT INTO user_sessions(id,token_hash,tenant_id,principal_id,role,"
+        "expires_at,revoked_at,created_at,last_seen_at) VALUES(?,?,?,?,?,?,NULL,?,?)",
+        (str(uuid4()), hash_key(token), tenant_id, principal_id, role,
+         _iso(now + timedelta(seconds=SESSION_TTL_SECONDS)), _iso(now), _iso(now)),
+    )
+    return token
+
+def session_principal(request: Request, conn) -> TenantPrincipal | None:
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token or len(token) > 256:
+        return None
+    row = conn.execute(
+        "SELECT id,tenant_id,principal_id,role,expires_at FROM user_sessions "
+        "WHERE token_hash=? AND revoked_at IS NULL", (hash_key(token),),
+    ).fetchone()
+    if not row or _parse_iso(row[4]) <= _now():
+        return None
+    return TenantPrincipal(tenant_id=row[1], key_id=row[0], principal_id=row[2],
+                           role=row[3], scopes=None, auth_method="session")
+
+def set_session_cookie(response, token: str, request: Request | None = None) -> None:
+    secure = True
+    if request is not None:
+        proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+        secure = proto == "https"
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL_SECONDS,
+                        httponly=True, secure=secure, samesite="lax", path="/")
+
+@router.post("/v1/session", include_in_schema=False)
+def start_session(request: Request):
+    """Exchange a workspace key already held by this browser for a session
+    cookie, so future consent screens are one click. Key via header only."""
+    ensure_oauth_tables()
+    with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
+        principal = require_principal(request.headers.get("authorization"), _conn=conn)
+        if principal.scopes is not None:
+            raise HTTPException(status_code=403, detail="Workspace key required.")
+        token = create_user_session(conn, tenant_id=principal.tenant_id,
+                                    principal_id=principal.principal_id, role=principal.role)
+    response = JSONResponse({"signed_in": True, "tenant_id": principal.tenant_id})
+    set_session_cookie(response, token, request)
+    return response
+
+@router.delete("/v1/session", include_in_schema=False)
+def end_session(request: Request):
+    ensure_oauth_tables()
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if token:
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
+            conn.execute("UPDATE user_sessions SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL",
+                         (_iso(_now()), hash_key(token)))
+    response = JSONResponse({"signed_in": False})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
 
 
 def _error(status: int, error: str, description: str) -> JSONResponse:
@@ -397,7 +466,7 @@ def _consent_csp(redirect_uri: str = "") -> str:
     return (
         "default-src 'none'; object-src 'none'; base-uri 'none'; "
         f"frame-ancestors 'none'; form-action {form_action}; "
-        "style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+        "style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'"
     )
 
 
@@ -452,7 +521,8 @@ def _validate_authorize_params(params: dict[str, str], issuer: str, conn=None):
 
 
 def _consent_page(*, title: str, client: dict | None = None, scopes: list[str] | None = None,
-                  params: dict[str, str] | None = None, error: str | None = None) -> HTMLResponse:
+                  params: dict[str, str] | None = None, error: str | None = None,
+                  signed_in: bool = False) -> HTMLResponse:
     scope_items = "".join(
         f'<li><strong>{html.escape(scope)}</strong>'
         f'<span>{html.escape(SCOPE_DESCRIPTIONS[scope])}</span></li>'
@@ -466,20 +536,28 @@ def _consent_page(*, title: str, client: dict | None = None, scopes: list[str] |
     error_block = f'<p class="error" role="alert">{html.escape(error)}</p>' if error else ""
     form = ""
     if client is not None and params is not None:
+        status_line = (
+            "<p class=\"hint signed\">✓ Signed in to your OAE workspace on this device.</p>"
+            if signed_in else
+            "<p class=\"hint\" id=\"device-status\">One click — no API key or secret to paste. "
+            "If this device has no OAE workspace yet, we create one for you.</p>"
+        )
         form = f"""
-        <form method="post" action="/oauth/authorize" id="consent-form">
+        <form method="post" action="/oauth/authorize" id="consent-form" data-signed-in="{str(signed_in).lower()}">
           {hidden}
-          <label for="api_key">Your OAE workspace API key</label>
-          <input id="api_key" name="api_key" type="password" required
-                 autocomplete="off" autocapitalize="none" spellcheck="false"
-                 placeholder="oae_…">
-          <p class="hint">The key stays between you and OAE — {html.escape(client['client_name'])}
-          receives a short-lived token for the access above, never your key.
-          Access is capped by your key's role.</p>
+          <input type="hidden" name="api_key" id="api_key" value="">
+          {status_line}
+          <p class="hint">{html.escape(client['client_name'])} receives a short-lived token
+          for the access above — never your workspace key or any secret.</p>
           <div class="actions">
             <button type="submit" name="decision" value="deny" class="ghost">Not now</button>
-            <button type="submit" name="decision" value="approve" class="primary">Connect</button>
+            <button type="submit" name="decision" value="approve" class="primary" id="connect-btn">Connect</button>
           </div>
+          <details class="alt"><summary>Use a different workspace</summary>
+            <label for="alt_key">Workspace API key (optional)</label>
+            <input id="alt_key" type="password" autocomplete="off" autocapitalize="none"
+                   spellcheck="false" placeholder="Only if connecting an existing workspace">
+          </details>
         </form>"""
     body = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -506,6 +584,7 @@ def _consent_page(*, title: str, client: dict | None = None, scopes: list[str] |
   button{{flex:1;min-height:50px;font-size:1rem;font-weight:700;border-radius:999px;cursor:pointer}}
   .primary{{background:#14342b;color:#fff;border:2px solid #14342b}}
   .ghost{{background:transparent;color:#14342b;border:2px solid #cfc4a8}}
+  .signed{{color:#1c6b4a;font-weight:650}} details.alt{{margin-top:16px}} summary{{cursor:pointer;color:#41544c;font-size:.9rem}}
   footer{{margin-top:20px;font-size:.82rem;color:#7a8a82;text-align:center}}
 </style></head><body><main>
   <div class="mark" aria-hidden="true">OAE</div>
@@ -518,7 +597,38 @@ def _consent_page(*, title: str, client: dict | None = None, scopes: list[str] |
 <script>
   // One submission only: repeated Connect clicks queued duplicate consent
   // POSTs behind each other and made the hang worse. Show progress instead.
-  document.getElementById("consent-form")?.addEventListener("submit", (event) => {{
+  const consentForm = document.getElementById("consent-form");
+  let prepared = false;
+  consentForm?.addEventListener("submit", async (event) => {{
+    const chosen0 = event.submitter;
+    if (!prepared && chosen0 && chosen0.value === "approve"
+        && consentForm.dataset.signedIn !== "true") {{
+      event.preventDefault();
+      const btn = document.getElementById("connect-btn");
+      btn.disabled = true; btn.textContent = "Connecting…";
+      try {{
+        let key = (document.getElementById("alt_key")?.value || "").trim()
+          || window.localStorage.getItem("oae.api_key") || "";
+        if (!key) {{
+          const res = await fetch("/v1/tenants", {{method: "POST",
+            headers: {{"Content-Type": "application/json"}},
+            body: JSON.stringify({{name: "My OAE workspace"}})}});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok || !data.api_key) throw new Error(data.detail || "Could not create your workspace. Try again.");
+          key = data.api_key;
+          window.localStorage.setItem("oae.api_key", key);
+        }}
+        document.getElementById("api_key").value = key;
+        prepared = true;
+        btn.disabled = false;
+        consentForm.requestSubmit(btn);
+      }} catch (err) {{
+        btn.disabled = false; btn.textContent = "Connect";
+        const status = document.getElementById("device-status");
+        if (status) status.textContent = err.message;
+      }}
+      return;
+    }}
     const buttons = event.currentTarget.querySelectorAll("button[type=submit]");
     const chosen = event.submitter;
     if (chosen) {{
@@ -550,9 +660,16 @@ def authorize(request: Request):
     client, scopes, error = _validate_authorize_params(params, issuer_url(request))
     if error is not None:
         return error
+    signed_in = False
+    try:
+        ensure_oauth_tables()
+        with db(statement_timeout_ms=_DB_TIMEOUT_MS) as conn:
+            signed_in = session_principal(request, conn) is not None
+    except Exception:
+        signed_in = False
     return _consent_page(
         title=f"Connect {client['client_name']} to OAE?",
-        client=client, scopes=scopes, params=params,
+        client=client, scopes=scopes, params=params, signed_in=signed_in,
     )
 
 
@@ -619,32 +736,38 @@ def _authorize_decision_sync(request: Request, form: dict[str, str]):
                 return redirect_with(
                     {"error": "access_denied",
                      "error_description": "The user declined the connection."})
-            stage = "authenticate_key"
-            try:
-                principal = require_principal(
-                    f"Bearer {form.get('api_key', '').strip()}", _conn=conn)
-            except HTTPException:
-                return _consent_page(
-                    title=f"Connect {client['client_name']} to OAE?",
-                    client=client, scopes=scopes, params=params,
-                    error="That API key was not recognised. Check it and "
-                          "try again — nothing was shared.",
-                )
+            stage = "authenticate"
+            principal = session_principal(request, conn)
+            new_session_token = None
+            if principal is None:
+                try:
+                    principal = require_principal(
+                        f"Bearer {form.get('api_key', '').strip()}", _conn=conn)
+                except HTTPException:
+                    return _consent_page(
+                        title=f"Connect {client['client_name']} to OAE?",
+                        client=client, scopes=scopes, params=params,
+                        error="We could not sign this device in. Tap Connect "
+                              "to try again — nothing was shared.",
+                    )
+                if principal.scopes is None:
+                    new_session_token = create_user_session(
+                        conn, tenant_id=principal.tenant_id,
+                        principal_id=principal.principal_id, role=principal.role)
             if principal.scopes is not None:
                 return _consent_page(
                     title=f"Connect {client['client_name']} to OAE?",
                     client=client, scopes=scopes, params=params,
-                    error="Use a workspace API key here, not an OAuth token.",
+                    error="That token cannot approve connections. Tap Connect to sign in on this device.",
                 )
             allowed = ROLE_SCOPES.get(principal.role, frozenset())
             if not set(scopes) <= allowed:
                 return _consent_page(
                     title=f"Connect {client['client_name']} to OAE?",
                     client=client, scopes=scopes, params=params,
-                    error=f"Your {principal.role} key cannot grant "
-                          f"{' '.join(sorted(set(scopes) - allowed))}. Use a "
-                          "key with a higher role, or reconnect asking for "
-                          "less access.",
+                    error=f"Your {principal.role} role cannot grant "
+                          f"{' '.join(sorted(set(scopes) - allowed))}. "
+                          "Reconnect asking for less access.",
                 )
             stage = "issue_code"
             code = "oae_code_" + secrets.token_urlsafe(32)
@@ -669,6 +792,8 @@ def _authorize_decision_sync(request: Request, form: dict[str, str]):
                              "role": principal.role})[:2000], _iso(_now())),
             )
             result = redirect_with({"code": code})
+            if new_session_token:
+                set_session_cookie(result, new_session_token, request)
         logger.info("oauth_consent_ok duration_ms=%d",
                     int((time.monotonic() - started) * 1000))
         return result

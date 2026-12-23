@@ -237,7 +237,7 @@ def test_consent_deny_and_bad_key():
     assert parse_qs(urlparse(denied.headers["location"]).query)["error"] == ["access_denied"]
     bad = consent(client, params, "oae_not-a-real-key")
     assert bad.status_code == 200
-    assert "not recognised" in bad.text
+    assert "could not sign this device in" in bad.text
 
 
 def test_authorize_rejects_unregistered_redirect_and_missing_pkce():

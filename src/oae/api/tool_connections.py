@@ -114,7 +114,7 @@ OAUTH_PROVIDERS: dict[str, dict[str, Any]] = {
         "scope_labels": ["Read your profile", "Access repositories (writes still need OAE approval)"],
     },
     "vercel": {
-        "authorize_url": "https://vercel.com/oauth/authorize",
+        "authorize_url": "https://vercel.com/integrations/oae/new",  # documented external install flow
         "token_url": "https://api.vercel.com/v2/oauth/access_token",
         "client_id_env": "VERCEL_OAUTH_CLIENT_ID",
         "client_secret_env": "VERCEL_OAUTH_CLIENT_SECRET",
@@ -364,6 +364,7 @@ _SQLITE_DDL = (
         created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         auth_method TEXT NOT NULL DEFAULT 'token', account_label TEXT,
         scopes TEXT NOT NULL DEFAULT '[]', last_tested_at TEXT, last_error TEXT,
+        provider_metadata TEXT NOT NULL DEFAULT '{}',
         UNIQUE (tenant_id, id))""",
     """CREATE TABLE IF NOT EXISTS tool_call_approvals (
         id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, connection_id TEXT NOT NULL,
@@ -433,6 +434,7 @@ def _ensure_tables() -> None:
 _META_COLUMNS = {
     "auth_method": "TEXT NOT NULL DEFAULT 'token'", "account_label": "TEXT",
     "scopes": "TEXT NOT NULL DEFAULT '[]'", "last_tested_at": "TEXT", "last_error": "TEXT",
+    "provider_metadata": "TEXT NOT NULL DEFAULT '{}'",
 }
 
 def _add_missing_columns(conn, backend: str) -> None:
@@ -477,10 +479,11 @@ def _row_to_connection(row) -> dict[str, Any]:
         "auth_method": str(row[11] or "token"), "account_label": row[12],
         "scopes": _json(row[13], []), "last_tested_at": row[14], "last_error": row[15],
         "health": ("connected" if str(row[6]) == "connected" else str(row[6])),
+        "provider_metadata": _json(row[16], {}) if len(row) > 16 else {},
     }
 
 
-_COLS = "id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at,last_error"
+_COLS = "id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at,last_error,provider_metadata"
 
 
 def _get_connection(tenant_id: str, connection_id: str) -> dict[str, Any]:
@@ -719,7 +722,7 @@ def execute_tool(connection: dict, credential: str | None, tool_name: str, argum
         if not credential:
             raise HTTPException(422, "Vercel connection needs an API token credential.")
         headers = {"Authorization": f"Bearer {credential}", "User-Agent": "oae-core"}
-        team = str(arguments.get("team_id") or "")
+        team = str(arguments.get("team_id") or (connection.get("provider_metadata") or {}).get("team_id") or "")
         if team and not re.fullmatch(r"[\w-]+", team):
             raise HTTPException(422, "team_id is invalid.")
         suffix = f"?teamId={quote(team)}" if team else ""
@@ -1305,10 +1308,15 @@ def oauth_start(kind: str, body: OAuthStart, request: Request,
     state = _sign_state({"tenant_id": principal.tenant_id, "principal_id": principal.principal_id,
                          "kind": kind, "name": body.name or kind.title(),
                          "nonce": secrets.token_hex(8), "exp": int(time.time()) + 600})
-    params = {"client_id": config["client_id"], "redirect_uri": _redirect_uri(request, kind),
-              "state": state, "response_type": "code"}
-    if config["scopes"]:
-        params["scope"] = " ".join(config["scopes"])
+    if kind == "vercel":
+        # Documented external installation: Vercel opens our registered
+        # redirect URL with code/configurationId/teamId/next/state.
+        params = {"state": state, "source": "external"}
+    else:
+        params = {"client_id": config["client_id"], "redirect_uri": _redirect_uri(request, kind),
+                  "state": state, "response_type": "code"}
+        if config["scopes"]:
+            params["scope"] = " ".join(config["scopes"])
     return {"authorize_url": f"{config['authorize_url']}?{urlencode(params)}",
             "scopes": config["scope_labels"]}
 
@@ -1324,7 +1332,8 @@ def _connect_error_redirect(kind: str, reason: str) -> RedirectResponse:
 
 @router.get("/v1/tool-connections/oauth/{kind}/callback")
 def oauth_callback(kind: str, request: Request, code: str = "", state: str = "", error: str = "",
-                   error_description: str = ""):
+                   error_description: str = "", configurationId: str = "", teamId: str = "",
+                   next: str = ""):
     if error:
         return _connect_error_redirect(kind, error_description or error)
     try:
@@ -1386,6 +1395,14 @@ def oauth_callback(kind: str, request: Request, code: str = "", state: str = "",
         return _connect_error_redirect(
             kind, f"Could not verify the {kind.title()} connection ({type(exc).__name__}). Please retry.")
     _ensure_tables()
+    provider_metadata = {}
+    if kind == "vercel":
+        provider_metadata = {
+            "configuration_id": configurationId or str(token_payload.get("installation_id") or ""),
+            "team_id": teamId or str(token_payload.get("team_id") or ""),
+            "user_id": str(token_payload.get("user_id") or ""),
+        }
+        provider_metadata = {k: v for k, v in provider_metadata.items() if v}
     base_url = "https://api.github.com" if kind == "github" else "https://api.vercel.com"
     # Reconnecting the same account via OAuth refreshes its row instead of
     # stacking duplicates.
@@ -1400,23 +1417,29 @@ def oauth_callback(kind: str, request: Request, code: str = "", state: str = "",
         with db(tenant_id) as conn:
             conn.execute(
                 "UPDATE tool_connections SET credential_encrypted=?,status='connected',"
-                "scopes=?,last_tested_at=?,last_error=NULL,updated_at=? WHERE tenant_id=? AND id=?",
+                "scopes=?,last_tested_at=?,last_error=NULL,updated_at=?,provider_metadata=? "
+                "WHERE tenant_id=? AND id=?",
                 (encrypt_credential(tenant_id, token),
                  json.dumps(info.get("scopes") or OAUTH_PROVIDERS[kind]["scopes"]),
-                 _now(), _now(), tenant_id, connection_id))
+                 _now(), _now(), json.dumps(provider_metadata), tenant_id, connection_id))
     else:
         connection_id = str(uuid4())
         with db(tenant_id) as conn:
             conn.execute(
-                "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO tool_connections(id,tenant_id,kind,name,base_url,credential_encrypted,status,tools,created_by,created_at,updated_at,auth_method,account_label,scopes,last_tested_at,provider_metadata) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (connection_id, tenant_id, kind, str(payload.get("name") or kind.title()), base_url,
                  encrypt_credential(tenant_id, token), "connected",
                  json.dumps([dict(t) for t in BUILTIN_TOOLS[kind]]), str(payload["principal_id"]),
                  _now(), _now(), "oauth", info.get("account_label"),
-                 json.dumps(info.get("scopes") or OAUTH_PROVIDERS[kind]["scopes"]), _now()))
+                 json.dumps(info.get("scopes") or OAUTH_PROVIDERS[kind]["scopes"]), _now(),
+                 json.dumps(provider_metadata)))
     _audit(tenant_id, connection_id, "connection_created_oauth", str(payload["principal_id"]),
            {"kind": kind, "account_label": info.get("account_label")})
+    if kind == "vercel" and next:
+        parsed_next = urlparse(next)
+        if parsed_next.scheme == "https" and parsed_next.netloc in ("vercel.com", "www.vercel.com"):
+            return RedirectResponse(url=next, status_code=303)
     return RedirectResponse(url=f"/?connected={kind}", status_code=303)
 
 @router.post("/v1/tool-connections/{connection_id}/disconnect")

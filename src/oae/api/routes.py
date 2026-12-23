@@ -10,7 +10,6 @@ from fastapi.responses import StreamingResponse
 
 from oae.api.auth import (
     TenantPrincipal,
-    create_api_key,
     create_principal_api_key,
     require_approver_principal,
     require_owner_principal,
@@ -23,6 +22,7 @@ from oae.api.config import settings
 from oae.api.db import db
 from oae.api.durable_jobs import DurableJobRepository
 from oae.api.job_runner import JobRunner
+from oae.api.oauth import create_user_session, ensure_oauth_tables, set_session_cookie
 from oae.api.rate_limits import RateLimitExceeded, rate_limiter
 from oae.api.realtime_events import EventCursorExpired, RealtimeEvent, RealtimeEventStore
 from oae.api.schemas import (
@@ -215,7 +215,7 @@ def ready() -> dict[str, str]:
 
 
 @router.post("/v1/tenants", response_model=TenantCreated, status_code=201, tags=["tenants"])
-def create_tenant(data: TenantCreate, request: Request) -> TenantCreated:
+def create_tenant(data: TenantCreate, request: Request, response: Response) -> TenantCreated:
     _enforce_control_rate("tenant-create", request.client.host if request.client else "unknown", strict=True)
     tenant_id = str(uuid4())
     with db() as conn:
@@ -223,7 +223,18 @@ def create_tenant(data: TenantCreate, request: Request) -> TenantCreated:
             "INSERT INTO tenants(id,name,created_at) VALUES(?,?,?)",
             (tenant_id, data.name, _now()),
         )
-    return TenantCreated(tenant_id=tenant_id, api_key=create_api_key(tenant_id))
+    issued = create_principal_api_key(tenant_id, principal_role="owner")
+    # Sign this device in immediately: future Claude/ChatGPT/Muse consent
+    # screens are one click, with no key or secret to paste.
+    try:
+        ensure_oauth_tables()
+        with db() as conn:
+            token = create_user_session(conn, tenant_id=tenant_id,
+                                        principal_id=issued.principal_id, role="owner")
+        set_session_cookie(response, token, request)
+    except Exception:
+        pass  # workspace creation must not fail on session issuance
+    return TenantCreated(tenant_id=tenant_id, api_key=issued.api_key)
 
 
 @router.get("/v1/me", tags=["tenants"])

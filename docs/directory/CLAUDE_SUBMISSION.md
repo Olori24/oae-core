@@ -30,7 +30,7 @@ Requirements checked 2026-12-18 against Anthropic submission docs.
 - [ ] Accept Software Directory Terms/Policy (CEO/legal)
 
 ## Reviewer demo
-1. Add connector `https://oae.nsos.top/mcp`, Connect, paste reviewer workspace key on consent, approve.
+1. Add connector `https://oae.nsos.top/mcp`, Connect, tap Connect on consent (one click, no key paste; workspace auto-created if needed).
 2. Ask: "Use OAE to check health and list my missions" → oae_health ok, missions listed.
 3. Ask: "Analyze https://github.com/psf/requests with OAE" → mission queued; poll status/evidence.
 4. Negative: ask to approve your own authorization → rejected (different principal required).

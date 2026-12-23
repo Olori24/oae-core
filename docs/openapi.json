@@ -7935,6 +7935,36 @@
               "title": "Error Description",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "configurationId",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Configurationid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "teamId",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Teamid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "next",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Next",
+              "type": "string"
+            }
           }
         ],
         "responses": {

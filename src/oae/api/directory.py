@@ -162,8 +162,7 @@ def support() -> HTMLResponse:
 — we aim to respond within 2 business days. Security reports: same address,
 subject “OAE security”.</p></div>
 <h2>Connect Claude / ChatGPT</h2><p>Add custom connector/plugin with server URL
-<code>https://oae.nsos.top/mcp</code>, approve on the OAE consent screen with
-your workspace key. Tools appear in chat after connection.</p>
+<code>https://oae.nsos.top/mcp</code>, approve on the OAE consent screen — one click, no API key or secret to paste. Tools appear in chat after connection.</p>
 <h2>Revoke access</h2><p>In OAE: More → Connected clients → Revoke.
 Revocation is immediate for that client.</p>
 <h2>Connected tools</h2><p>GitHub (one-click sign-in or token; public reads need
@@ -174,7 +173,7 @@ wait for approval by a different principal. A bad token is rejected on connect
 with a plain message — it is never stored as connected.</p>
 <h2>Troubleshooting</h2><ul>
 <li>Tools not showing in Claude/ChatGPT: disconnect and reconnect the connector,
-then approve on the OAE consent screen with your workspace key.</li>
+then tap Connect on the OAE consent screen. No API key or secret to paste: if this device has no workspace yet, OAE creates one for you.</li>
 <li>Consent rejected: check the key belongs to the workspace you mean and has
 the role the scopes need (viewer = read, operator = missions, approver =
 authorization decisions).</li>
@@ -210,9 +209,9 @@ repositories, missions, workspaces, authorizations, connected tools.</p>
 <li>“Request OAE build authorization for this workspace.” (A different approver must approve it.)</li>
 </ul>
 <h2>Consent</h2><p>Connecting Claude, ChatGPT or another MCP client opens the OAE
-consent screen: you sign in with your workspace key, see the client name and the
+consent screen: you see the client name and the
 scopes it requests, and explicitly approve or deny. Nothing is granted before
-you approve. Scopes are capped by your workspace key role, and you can revoke
+you approve. Scopes are capped by your workspace role, and you can revoke
 any client instantly in OAE under More → Connected clients; revocation is
 immediate. Approving a build authorization and calling connected write tools
 are consequential actions: they require approval by a different principal, and
@@ -230,7 +229,7 @@ OAE. Disconnecting keeps the configuration so reconnect can re-verify it;
 reconnect only reports connected after a live check passes.</p>
 <h2>Scopes</h2><p><code>oae:read</code> read tools · <code>oae:write</code>
 missions/connected-tool calls · <code>oae:approve</code> authorization decisions.
-Scopes are capped by workspace key role (viewer/operator/approver/owner).</p>
+Scopes are capped by workspace role (viewer/operator/approver/owner).</p>
 <h2>Safety model</h2><p>Self-approval is rejected; build missions and connected
 write tools require a different approver. No shell/filesystem/arbitrary-HTTP tools.</p>
 <p>API reference: <a href="/docs">/docs</a> · <a href="/support">Support</a></p>""",
