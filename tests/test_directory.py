@@ -38,3 +38,32 @@ def test_all_tools_directory_annotations():
         assert t["title"] and len(t["name"]) <= 64
         a = t["annotations"]
         assert {"readOnlyHint", "destructiveHint", "openWorldHint"} <= set(a)
+
+
+def test_directory_discovery_and_homepage_links():
+    for path in ["/robots.txt", "/.well-known/security.txt"]:
+        r = c.get(path)
+        assert r.status_code == 200 and "hello@nsos.top" in r.text or "Disallow: /mcp" in r.text
+    r = c.get("/favicon.ico", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/logo.svg"
+    home = c.get("/")
+    for href in ["/privacy", "/terms", "/support", "/documentation"]:
+        assert f'href="{href}"' in home.text
+    # Support email stays readable in raw HTML (Cloudflare email_off).
+    assert "<!--email_off-->" in c.get("/support").text
+    assert "hello@nsos.top" in c.get("/privacy").text
+
+
+def test_oauth_metadata_points_at_live_pages():
+    r = c.get("/.well-known/oauth-protected-resource")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["resource_documentation"].endswith("/documentation")
+    assert body["resource_policy_uri"].endswith("/privacy")
+    r = c.get("/.well-known/oauth-authorization-server")
+    assert r.json()["service_documentation"].endswith("/documentation")
+
+
+def test_health_tool_description_is_honest_about_auth():
+    health = next(t for t in TOOLS if t["name"] == "oae_health")
+    assert "No API key required" not in health["description"]

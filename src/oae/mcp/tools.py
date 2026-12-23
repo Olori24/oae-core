@@ -104,7 +104,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "oae_health",
         "title": "OAE health",
-        "description": "Check that the configured OAE API is reachable and its database is healthy. No API key required.",
+        "description": "Check that the configured OAE API is reachable and its database is healthy. Requires a connected workspace (OAuth or API key), like every MCP tool.",
         "inputSchema": _schema({}),
         "annotations": _annotations(read_only=True, idempotent=True, open_world=False),
     },

@@ -394,7 +394,7 @@ def oauth_protected_resource(request: Request) -> JSONResponse:
             "bearer_methods_supported": ["header"],
             "scopes_supported": list(MCP_SCOPES),
             "resource_name": "OAE · Open Autonomous Engineer (MCP)",
-            "resource_documentation": "https://github.com/Olori24/oae-core/blob/main/docs/MCP.md",
-            "resource_policy_uri": "https://github.com/Olori24/oae-core/blob/main/docs/PRIVACY.md",
+            "resource_documentation": f"{base}/documentation",
+            "resource_policy_uri": f"{base}/privacy",
         }
     )
