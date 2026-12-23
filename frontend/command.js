@@ -409,7 +409,7 @@
     return `${name} ${tool} worked: ${JSON.stringify(r).slice(0, 220)}`;
   }
   const TRY_CALLS = {
-    github: ["whoami", {}], vercel: ["whoami", {}], web: ["search_web", {query: "Nigeria schools"}],
+    github: ["whoami", {}], vercel: ["whoami", {}], web: ["search_web", {query: "small business software"}],
     http_api: ["request", {method: "GET", path: "/"}], mcp_http: null,
   };
   // Catalog order is client-side so the one-tap connectors lead:

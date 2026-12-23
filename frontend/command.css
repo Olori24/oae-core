@@ -144,7 +144,7 @@
 .oae-continuity-bar p{font-size:12px}
 @media(max-width:760px){
   .oae-examples button{min-height:44px}
-  .oae-session-actions button{width:34px;height:36px}
+  .oae-session-actions button{width:44px;height:44px}
   .oae-signout{min-height:44px}
 }
 @media(max-width:520px){
@@ -167,7 +167,7 @@
   .oae-icon-button{width:44px;height:44px;flex:0 0 44px}
   .oae-send{height:44px;min-width:64px}
   .oae-run-action{min-height:44px;padding:10px 14px}
-  .oae-attachment-chip button{min-width:36px;min-height:36px}
+  .oae-attachment-chip button{min-width:44px;min-height:44px}
   .oae-command-sidebar{padding-bottom:max(16px,env(safe-area-inset-bottom))}
 }
 @media(max-width:430px){

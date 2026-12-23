@@ -665,6 +665,17 @@ def detect_domain(prompt: str) -> DomainSpec:
         rank = (score, -(first_pos or 0), -order)
         if best_rank is None or rank > best_rank:
             best, best_rank = spec, rank
+    # Generic "shop" must not outvote a specific trade: "online shop for
+    # my fashion business" is a fashion store, not electronics commerce.
+    if best is not None and best.key == "shop":
+        specific = [
+            spec for spec in DOMAIN_REGISTRY.values()
+            if spec.key not in ("shop", "booking")
+            and any(p.search(text) for p, w in _KEYWORD_PATTERNS[spec.key] if w >= 3)
+        ]
+        if specific:
+            return max(specific, key=lambda sp: sum(
+                w for pat, w in _KEYWORD_PATTERNS[sp.key] if pat.search(text)))
     return best or DOMAIN_REGISTRY["booking"]
 
 

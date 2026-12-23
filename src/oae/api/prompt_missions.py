@@ -272,6 +272,49 @@ def _get_mission(tenant_id: str, mission_id: str) -> dict[str, Any] | None:
     return _row_to_mission(row) if row else None
 
 
+def _events_on(conn: Any, tenant_id: str, mission_id: str, after: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT seq,id,event_type,stage,message,data,created_at "
+        "FROM prompt_mission_events WHERE tenant_id=? AND mission_id=? AND seq>? "
+        "ORDER BY seq ASC LIMIT 200",
+        (tenant_id, mission_id, after),
+    ).fetchall()
+    return [
+        {
+            "seq": int(row[0]), "id": str(row[1]), "event_type": str(row[2]),
+            "stage": row[3], "message": str(row[4]), "data": _json(row[5]),
+            "created_at": str(row[6]),
+        }
+        for row in rows
+    ]
+
+
+def _mission_and_events(
+    tenant_id: str, mission_id: str, after: int
+) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+    """Mission + timeline in ONE transaction.
+
+    Each db() block costs set_config + query + commit round-trips
+    against the pooler; the poll used to pay that six times per
+    request (get, watchdog job, re-get, events, re-get, watchdog job).
+    """
+    _ensure_tables()
+    with db(tenant_id) as conn:
+        row = conn.execute(
+            f"SELECT {_COLUMNS} FROM prompt_missions WHERE id=? AND tenant_id=?",
+            (mission_id, tenant_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return _row_to_mission(row), _events_on(conn, tenant_id, mission_id, after)
+
+
+def _heal_changed(mission: dict[str, Any], before: tuple[Any, Any], info: dict[str, Any]) -> bool:
+    """True when a watchdog heal changed stored state (requeue, lease
+    reclaim, gave-up), so a pre-heal snapshot is no longer current."""
+    return bool(info.get("healed")) or (mission["status"], mission["attempts"]) != before
+
+
 def _save_mission(mission: dict[str, Any], conn: Any = None) -> None:
     mission["updated_at"] = _now()
     if conn is not None:
@@ -335,6 +378,18 @@ def _emit_on(conn: Any, mission, event_type, message, *, stage=None, data=None) 
             _now(),
         ),
     )
+
+
+def _save_and_emit(mission, event_type, message, *, stage=None, data=None) -> None:
+    """Persist mission + timeline event in ONE transaction.
+
+    Live, each separate db() round-trip costs a few hundred ms;
+    a build did save+emit as two transactions at every stage
+    boundary, which was seconds of held approve/iterate requests.
+    """
+    with db(mission["tenant_id"]) as conn:
+        _save_mission(mission, conn=conn)
+        _emit(mission, event_type, message, stage=stage, data=data, conn=conn)
 
 
 def _derive_name(prompt: str, brief: dict[str, Any]) -> str:
@@ -686,8 +741,7 @@ def _watchdog(mission: dict[str, Any], *, heal: bool = False) -> dict[str, Any]:
                         healed="requeued", message="Watchdog requeued the stuck build.")
         elif mission["attempts"] >= WATCHDOG_MAX_REQUEUES:
             mission["status"] = "failed"
-            _save_mission(mission)
-            _emit(mission, "watchdog.gave_up",
+            _save_and_emit(mission, "watchdog.gave_up",
                   "Watchdog stopped requeueing after repeated failures; manual retry is available.")
             info.update(state="failed", retry_available=True,
                         message="Build kept failing; use Retry mission.")
@@ -713,8 +767,7 @@ def _requeue_watchdog(mission: dict[str, Any]) -> bool:
         record.update(status="pending", started_at=None, completed_at=None, detail=None)
     mission["status"] = {"build": "building", "verify": "verifying",
                          "deploy_preview": "deploying"}[next_stage]
-    _save_mission(mission)
-    _emit(mission, "watchdog.requeued",
+    _save_and_emit(mission, "watchdog.requeued",
           f"Watchdog requeued {STAGE_TITLES[next_stage]} (attempt {mission['attempts']}).",
           stage=next_stage, data={"attempts": mission["attempts"]})
     _enqueue_stage(mission, next_stage)
@@ -835,8 +888,7 @@ def execute_stage(
         "verify": "verifying",
         "deploy_preview": "deploying",
     }[stage]
-    _save_mission(mission)
-    _emit(mission, f"stage.{stage}.started", f"{STAGE_TITLES[stage]} started.", stage=stage)
+    _save_and_emit(mission, f"stage.{stage}.started", f"{STAGE_TITLES[stage]} started.", stage=stage)
     try:
         handler = {
             "build": _run_build,
@@ -853,8 +905,7 @@ def execute_stage(
             else "Something went wrong on our side. Tap Retry — your plan and app are saved."
         )[:500]
         mission["status"] = "failed"
-        _save_mission(mission)
-        _emit(
+        _save_and_emit(
             mission,
             f"stage.{stage}.failed",
             f"{STAGE_TITLES[stage]} failed: {record['detail']}",
@@ -867,8 +918,7 @@ def execute_stage(
     record["completed_at"] = _now()
     record["evidence"] = evidence
     record["detail"] = evidence.get("summary")
-    _save_mission(mission)
-    _emit(
+    _save_and_emit(
         mission,
         f"stage.{stage}.completed",
         str(evidence.get("summary") or f"{STAGE_TITLES[stage]} completed."),
@@ -895,8 +945,7 @@ def _advance(mission: dict[str, Any], completed_stage: str) -> None:
             deploy = _stage(fresh, "deploy_preview")
             deploy["status"] = "blocked"
             deploy["detail"] = "Preview deploy blocked: verification did not pass."
-            _save_mission(fresh)
-            _emit(
+            _save_and_emit(
                 fresh,
                 "mission.verification_failed",
                 "Verification did not pass; preview was not deployed.",
@@ -904,8 +953,7 @@ def _advance(mission: dict[str, Any], completed_stage: str) -> None:
             )
     elif completed_stage == "deploy_preview":
         fresh["status"] = "preview_ready"
-        _save_mission(fresh)
-        _emit(
+        _save_and_emit(
             fresh,
             "mission.preview_ready",
             "Preview deployed. Open the preview URL to see the generated app.",
@@ -1514,35 +1562,35 @@ def _run_deploy_preview(mission: dict[str, Any]) -> dict[str, Any]:
     path = preview_path(mission["id"])  # raises in production without a signing secret
     slug = hosted_slug(mission)
     live = hosted_path(mission)
+    # One transaction for artifact flip + hosted upsert: three separate
+    # db() blocks paid set_config+commit round-trips each, and a crash
+    # between them left a deployed artifact with no hosted row.
     with db(mission["tenant_id"]) as conn:
         row = conn.execute(
             "SELECT html,status FROM prompt_preview_artifacts "
             "WHERE mission_id=? AND tenant_id=?",
             (mission["id"], mission["tenant_id"]),
         ).fetchone()
-    if not row:
-        raise ValueError("Preview artifact is missing.")
-    already_deployed = str(row[1]) == "deployed"
-    if not already_deployed:
-        with db(mission["tenant_id"]) as conn:
+        if not row:
+            raise ValueError("Preview artifact is missing.")
+        already_deployed = str(row[1]) == "deployed"
+        if not already_deployed:
             changed = conn.execute(
                 "UPDATE prompt_preview_artifacts SET status='deployed',deployed_at=? "
                 "WHERE mission_id=? AND tenant_id=? AND status='built'",
                 (_now(), mission["id"], mission["tenant_id"]),
             ).rowcount
-        if changed != 1:
-            # Lost a race with a concurrent deploy: success if it landed.
-            with db(mission["tenant_id"]) as conn:
+            if changed != 1:
+                # Lost a race with a concurrent deploy: success if it landed.
                 status_row = conn.execute(
                     "SELECT status FROM prompt_preview_artifacts "
                     "WHERE mission_id=? AND tenant_id=?",
                     (mission["id"], mission["tenant_id"]),
                 ).fetchone()
-            if not status_row or str(status_row[0]) != "deployed":
-                raise ValueError("Preview artifact is missing or not built.")
-            already_deployed = True
-    live_html = _hosted_live_html(str(row[0]))
-    with db(mission["tenant_id"]) as conn:
+                if not status_row or str(status_row[0]) != "deployed":
+                    raise ValueError("Preview artifact is missing or not built.")
+                already_deployed = True
+        live_html = _hosted_live_html(str(row[0]))
         # A renamed mission gets a new slug; drop its stale hosted row so
         # the mission_id uniqueness cannot reject the upsert below.
         conn.execute(
@@ -2181,6 +2229,7 @@ def get_prompt_mission(
     mission = _get_mission(principal.tenant_id, mission_id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
+    before = (mission["status"], mission["attempts"])
     watchdog = _watchdog(mission, heal=True)
     if _durable() and mission["status"] in ("building", "verifying", "deploying"):
         # Poll-driven progress + watchdog: serverless may kill the approve
@@ -2188,7 +2237,8 @@ def get_prompt_mission(
         # reclaims expired leases (in _watchdog) and nudges the
         # prompt-mission queue (operation-filtered, lease-fenced).
         background_tasks.add_task(_drain_durable)
-        mission = _get_mission(principal.tenant_id, mission_id) or mission
+        if _heal_changed(mission, before, watchdog):
+            mission = _get_mission(principal.tenant_id, mission_id) or mission
     return _public(mission, request, watchdog)
 
 
@@ -2235,8 +2285,7 @@ def _decide(
     )
     mission["approved_by"] = principal.principal_id if approved else None
     mission["status"] = "building" if approved else "rejected"
-    _save_mission(mission)
-    _emit(
+    _save_and_emit(
         mission,
         "approval.approved" if approved else "approval.rejected",
         gate["detail"],
@@ -2334,8 +2383,7 @@ def _fallback_enqueue_stage(
     record = _stage(fresh, stage)
     record.update(status="pending", started_at=None, completed_at=None, detail=None)
     fresh["status"] = _STAGE_ACTIVE_STATUS[stage]
-    _save_mission(fresh)
-    _emit(fresh, "mission.iteration_fallback",
+    _save_and_emit(fresh, "mission.iteration_fallback",
           f"Inline update handed to the queue at {STAGE_TITLES[stage]}.",
           stage=stage, data={"durable": _durable()})
     _enqueue_stage(fresh, stage)
@@ -2426,8 +2474,7 @@ def iterate_prompt_mission(
         _stage(mission, stage_id).update(
             status="pending", started_at=None, completed_at=None, detail=None)
     mission["status"] = "building"
-    _save_mission(mission)
-    _emit(mission, "mission.iteration_requested",
+    _save_and_emit(mission, "mission.iteration_requested",
           f"Correction prompted: {summary}. Rebuilding the same app at the same URL.",
           stage="build", data={"summary": summary})
     if _inline_iterate_eligible(mission):
@@ -2491,8 +2538,7 @@ def rollback_prompt_mission(
                     target.get("submission_commerce")
                     if isinstance(target.get("submission_commerce"), dict) else None)
     mission["status"] = "preview_ready"
-    _save_mission(mission)
-    _emit(mission, "mission.rolled_back",
+    _save_and_emit(mission, "mission.rolled_back",
           f"Rolled back to version {data.version} at the same live URL.",
           stage="deploy_preview", data={"version": data.version})
     return _public(mission, request)
@@ -2538,8 +2584,7 @@ def retry_prompt_mission(
             record.update(status="pending", started_at=None, completed_at=None, detail=None)
         mission["evidence"].pop("verification", None)
     mission["status"] = "building"
-    _save_mission(mission)
-    _emit(
+    _save_and_emit(
         mission,
         "mission.retry_requested",
         f"Retry {mission['attempts']} requested by {principal.principal_id}.",
@@ -2578,60 +2623,64 @@ def poll_prompt_mission_events(
     nudge (BackgroundTasks, so the poll response is never blocked).
     Without this, a mission whose worker died sat in "verifying"
     while the client faithfully polled a timeline that never moved.
+
+    Latency: mission + events are one snapshot transaction and the
+    watchdog runs once on the immediate path. The old shape paid six
+    db() transactions per active poll (get, job, re-get, events,
+    re-get, job) -- each is set_config + query + commit round-trips.
+    A second heal still runs after a long-poll wait, when staleness
+    may have developed, and a heal that changed stored state forces
+    one re-snapshot so its event is in this response.
     """
-    mission = _get_mission(principal.tenant_id, mission_id)
-    if mission is None:
+    snapshot = _mission_and_events(principal.tenant_id, mission_id, after)
+    if snapshot is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
+    mission, events = snapshot
+    watchdog: dict[str, Any] | None = None
     if mission["status"] in _ACTIVE_STATUSES:
-        _watchdog(mission, heal=True)
+        before = (mission["status"], mission["attempts"])
+        watchdog = _watchdog(mission, heal=True)
         if _durable():
             last = _EVENTS_DRAIN_LAST.get(mission_id, 0.0)
             if time.monotonic() - last >= _EVENTS_DRAIN_THROTTLE_SECONDS:
                 _EVENTS_DRAIN_LAST[mission_id] = time.monotonic()
                 background_tasks.add_task(_drain_durable)
-        mission = _get_mission(principal.tenant_id, mission_id) or mission
+        if _heal_changed(mission, before, watchdog):
+            snapshot = _mission_and_events(principal.tenant_id, mission_id, after)
+            if snapshot is not None:
+                mission, events = snapshot
+            # Recompute against the healed state; if this heal also
+            # changes state its event rides the next poll, as before.
+            watchdog = _watchdog(mission, heal=True)
     deadline = time.monotonic() + timeout
-    while True:
-        with db(principal.tenant_id) as conn:
-            rows = conn.execute(
-                "SELECT seq,id,event_type,stage,message,data,created_at "
-                "FROM prompt_mission_events WHERE tenant_id=? AND mission_id=? AND seq>? "
-                "ORDER BY seq ASC LIMIT 200",
-                (principal.tenant_id, mission_id, after),
-            ).fetchall()
-        events = [
-            {
-                "seq": int(row[0]),
-                "id": str(row[1]),
-                "event_type": str(row[2]),
-                "stage": row[3],
-                "message": str(row[4]),
-                "data": _json(row[5]),
-                "created_at": str(row[6]),
-            }
-            for row in rows
-        ]
-        if events or time.monotonic() >= deadline:
-            fresh = _get_mission(principal.tenant_id, mission_id) or mission
-            watchdog = _watchdog(fresh, heal=fresh["status"] in _ACTIVE_STATUSES)
-            public = _public(fresh, watchdog=watchdog)
-            return {
-                "events": events,
-                "cursor": events[-1]["seq"] if events else after,
-                "next_after": events[-1]["seq"] if events else after,
-                "status": fresh["status"],
-                "terminal": public["terminal"],
-                "watchdog": watchdog,
-                # Slim stages (same shape as mission.stages): raw stage
-                # evidence duplicated checks/manifest in every poll.
-                "stages": public["stages"],
-                # Full mission in the poll response: the UI no longer
-                # needs a second GET after every long-poll round-trip.
-                "mission": public,
-            }
+    waited = False
+    while not events and time.monotonic() < deadline:
         # 1.5s between event queries: each poll round-trip is a DB
         # transaction; 0.5s hammered the pool while builds ran.
         time.sleep(min(1.5, max(deadline - time.monotonic(), 0)))
+        waited = True
+        with db(principal.tenant_id) as conn:
+            events = _events_on(conn, principal.tenant_id, mission_id, after)
+    if waited:
+        mission = _get_mission(principal.tenant_id, mission_id) or mission
+        watchdog = _watchdog(mission, heal=mission["status"] in _ACTIVE_STATUSES)
+    elif watchdog is None:
+        watchdog = _watchdog(mission, heal=False)
+    public = _public(mission, watchdog=watchdog)
+    return {
+        "events": events,
+        "cursor": events[-1]["seq"] if events else after,
+        "next_after": events[-1]["seq"] if events else after,
+        "status": mission["status"],
+        "terminal": public["terminal"],
+        "watchdog": watchdog,
+        # Slim stages (same shape as mission.stages): raw stage
+        # evidence duplicated checks/manifest in every poll.
+        "stages": public["stages"],
+        # Full mission in the poll response: the UI no longer
+        # needs a second GET after every long-poll round-trip.
+        "mission": public,
+    }
 
 
 def _require_submission_reader(principal: TenantPrincipal) -> TenantPrincipal:
