@@ -29,7 +29,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -88,11 +88,17 @@ class PromptMissionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     prompt: str = Field(min_length=10, max_length=4000)
     name: str | None = Field(default=None, min_length=2, max_length=120)
+    # Client-generated per user action; retries of a dropped create
+    # response reuse it and get the same mission back, never a duplicate.
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=80)
 
 
 class PromptMissionIterate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     prompt: str = Field(min_length=3, max_length=2000)
+    # Same contract as create: a dropped correction response retried
+    # with the same key returns current state, never double-applies.
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=80)
 
 
 class PromptMissionRollback(BaseModel):
@@ -266,28 +272,35 @@ def _get_mission(tenant_id: str, mission_id: str) -> dict[str, Any] | None:
     return _row_to_mission(row) if row else None
 
 
-def _save_mission(mission: dict[str, Any]) -> None:
+def _save_mission(mission: dict[str, Any], conn: Any = None) -> None:
     mission["updated_at"] = _now()
-    with db(mission["tenant_id"]) as conn:
-        conn.execute(
-            "UPDATE prompt_missions SET name=?,status=?,stages=?,brief=?,plan=?,"
-            "evidence=?,workspace_id=?,approved_by=?,attempts=?,updated_at=? "
-            "WHERE id=? AND tenant_id=?",
-            (
-                mission["name"],
-                mission["status"],
-                json.dumps(mission["stages"]),
-                json.dumps(mission["brief"]),
-                json.dumps(mission["plan"]),
-                json.dumps(mission["evidence"]),
-                mission["workspace_id"],
-                mission["approved_by"],
-                mission["attempts"],
-                mission["updated_at"],
-                mission["id"],
-                mission["tenant_id"],
-            ),
-        )
+    if conn is not None:
+        _save_mission_on(conn, mission)
+        return
+    with db(mission["tenant_id"]) as owned:
+        _save_mission_on(owned, mission)
+
+
+def _save_mission_on(conn: Any, mission: dict[str, Any]) -> None:
+    conn.execute(
+        "UPDATE prompt_missions SET name=?,status=?,stages=?,brief=?,plan=?,"
+        "evidence=?,workspace_id=?,approved_by=?,attempts=?,updated_at=? "
+        "WHERE id=? AND tenant_id=?",
+        (
+            mission["name"],
+            mission["status"],
+            json.dumps(mission["stages"]),
+            json.dumps(mission["brief"]),
+            json.dumps(mission["plan"]),
+            json.dumps(mission["evidence"]),
+            mission["workspace_id"],
+            mission["approved_by"],
+            mission["attempts"],
+            mission["updated_at"],
+            mission["id"],
+            mission["tenant_id"],
+        ),
+    )
 
 
 def _emit(
@@ -297,23 +310,31 @@ def _emit(
     *,
     stage: str | None = None,
     data: dict[str, Any] | None = None,
+    conn: Any = None,
 ) -> None:
-    with db(mission["tenant_id"]) as conn:
-        conn.execute(
-            "INSERT INTO prompt_mission_events"
-            "(id,tenant_id,mission_id,event_type,stage,message,data,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (
-                str(uuid4()),
-                mission["tenant_id"],
-                mission["id"],
-                event_type,
-                stage,
-                message,
-                json.dumps(data or {}),
-                _now(),
-            ),
-        )
+    if conn is not None:
+        _emit_on(conn, mission, event_type, message, stage=stage, data=data)
+        return
+    with db(mission["tenant_id"]) as owned:
+        _emit_on(owned, mission, event_type, message, stage=stage, data=data)
+
+
+def _emit_on(conn: Any, mission, event_type, message, *, stage=None, data=None) -> None:
+    conn.execute(
+        "INSERT INTO prompt_mission_events"
+        "(id,tenant_id,mission_id,event_type,stage,message,data,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (
+            str(uuid4()),
+            mission["tenant_id"],
+            mission["id"],
+            event_type,
+            stage,
+            message,
+            json.dumps(data or {}),
+            _now(),
+        ),
+    )
 
 
 def _derive_name(prompt: str, brief: dict[str, Any]) -> str:
@@ -484,6 +505,7 @@ def _public(
         preview_evidence.pop("submission_catalog", None)
         preview_evidence.pop("submission_commerce", None)
         evidence["preview"] = preview_evidence
+    evidence.pop("last_iterate_key", None)
     versions = evidence.pop("versions", None) or []
     result["evidence"] = evidence
     if versions:
@@ -2026,6 +2048,16 @@ def create_prompt_mission(
 ):
     principal = require_requester_principal(principal)
     _ensure_tables()
+    mission_id = str(uuid4())
+    if data.idempotency_key:
+        # Deterministic id: a retry after a dropped response finds the
+        # mission the first attempt created instead of duplicating it.
+        mission_id = str(uuid5(
+            NAMESPACE_URL,
+            f"oae-mission:{principal.tenant_id}:{data.idempotency_key}"))
+        existing = _get_mission(principal.tenant_id, mission_id)
+        if existing is not None:
+            return _public(existing, request)
     from oae.api.llm_brain import brain_brief
 
     brief, brain_mode = brain_brief(principal.tenant_id, data.prompt)
@@ -2060,7 +2092,7 @@ def create_prompt_mission(
     )
     stages[1].update(status="awaiting", started_at=now, detail="Waiting for an approver.")
     mission = {
-        "id": str(uuid4()),
+        "id": mission_id,
         "tenant_id": principal.tenant_id,
         "prompt": data.prompt,
         "name": name,
@@ -2077,11 +2109,12 @@ def create_prompt_mission(
         "updated_at": now,
     }
     with db(principal.tenant_id) as conn:
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO prompt_missions"
             "(id,tenant_id,prompt,name,status,stages,brief,plan,evidence,workspace_id,"
             "created_by,approved_by,attempts,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,NULL,?,NULL,0,?,?)",
+            "VALUES(?,?,?,?,?,?,?,?,?,NULL,?,NULL,0,?,?) "
+            "ON CONFLICT(id) DO NOTHING",
             (
                 mission["id"],
                 mission["tenant_id"],
@@ -2097,20 +2130,28 @@ def create_prompt_mission(
                 now,
             ),
         )
-    _emit(mission, "mission.created", f"Mission created from prompt for {name}.", stage="plan")
-    _emit(
-        mission,
-        "plan.ready",
-        "Plan ready. No code has been generated yet; approval is required to build.",
-        stage="plan",
-        data={"missing": brief.get("missing") or []},
-    )
-    _emit(
-        mission,
-        "approval.requested",
-        "Approval gate open: an approver must approve the plan before build starts.",
-        stage="approval",
-    )
+        if getattr(cursor, "rowcount", 1) == 0:
+            # Concurrent retry won the insert; return its mission.
+            existing = _get_mission(principal.tenant_id, mission_id)
+            return _public(existing or mission, request)
+        # One transaction for insert + timeline: four separate DB
+        # round-trips here were seconds of create latency live.
+        _emit(mission, "mission.created", f"Mission created from prompt for {name}.", stage="plan", conn=conn)
+        _emit(
+            mission,
+            "plan.ready",
+            "Plan ready. No code has been generated yet; approval is required to build.",
+            stage="plan",
+            data={"missing": brief.get("missing") or []},
+            conn=conn,
+        )
+        _emit(
+            mission,
+            "approval.requested",
+            "Approval gate open: an approver must approve the plan before build starts.",
+            stage="approval",
+            conn=conn,
+        )
     return _public(mission, request)
 
 
@@ -2274,9 +2315,9 @@ def _inline_iterate_eligible(mission: dict[str, Any]) -> bool:
 
 def _inline_iterate_budget_seconds() -> float:
     try:
-        budget = float(os.getenv("OAE_INLINE_ITERATE_BUDGET_SECONDS", "20"))
+        budget = float(os.getenv("OAE_INLINE_ITERATE_BUDGET_SECONDS", "10"))
     except ValueError:
-        budget = 20.0
+        budget = 10.0
     return min(55.0, max(0.0, budget))
 
 
@@ -2304,9 +2345,9 @@ def _fallback_enqueue_stage(
 
 def _inline_build_budget_seconds() -> float:
     try:
-        budget = float(os.getenv("OAE_INLINE_BUILD_BUDGET_SECONDS", "25"))
+        budget = float(os.getenv("OAE_INLINE_BUILD_BUDGET_SECONDS", "12"))
     except ValueError:
-        budget = 25.0
+        budget = 12.0
     return min(55.0, max(0.0, budget))
 
 
@@ -2355,6 +2396,13 @@ def iterate_prompt_mission(
     mission = _get_mission(principal.tenant_id, mission_id)
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
+    if data.idempotency_key and (
+        (mission.get("evidence") or {}).get("last_iterate_key")
+        == data.idempotency_key
+    ):
+        # Dropped-response retry of the same correction: already
+        # applied (building or ready); never apply it twice.
+        return _public(mission, request)
     if mission["status"] not in {"preview_ready", "failed", "verification_failed"}:
         raise HTTPException(
             status_code=409,
@@ -2371,6 +2419,8 @@ def iterate_prompt_mission(
         "prompt": data.prompt, "summary": summary, "at": _now(),
         "by": principal.principal_id,
     }
+    if data.idempotency_key:
+        mission["evidence"]["last_iterate_key"] = data.idempotency_key
     mission["evidence"].pop("verification", None)
     for stage_id in JOB_STAGES:
         _stage(mission, stage_id).update(
@@ -2579,7 +2629,9 @@ def poll_prompt_mission_events(
                 # needs a second GET after every long-poll round-trip.
                 "mission": public,
             }
-        time.sleep(min(0.5, max(deadline - time.monotonic(), 0)))
+        # 1.5s between event queries: each poll round-trip is a DB
+        # transaction; 0.5s hammered the pool while builds ran.
+        time.sleep(min(1.5, max(deadline - time.monotonic(), 0)))
 
 
 def _require_submission_reader(principal: TenantPrincipal) -> TenantPrincipal:

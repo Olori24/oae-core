@@ -56,6 +56,12 @@
     }
   }
   const apiSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  // Per-action idempotency key: auto-retries of a dropped create /
+  // correction response reuse it, so the server returns the same
+  // mission instead of duplicating the build or the correction.
+  const idempotencyKey = () =>
+    (window.crypto?.randomUUID ? window.crypto.randomUUID()
+      : `k-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`);
   function apiRetryAfterMs(response) {
     const raw = response.headers?.get?.("Retry-After");
     if (!raw) return 0;
@@ -354,7 +360,8 @@
     try {
       state.mission = await api("/v1/prompt-missions", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, idempotency_key: idempotencyKey() }),
+        retrySafe: true, timeoutMs: 60000,
       });
       state.cursor = 0;
       $("oae-pm-timeline").innerHTML = "";
@@ -414,9 +421,14 @@
     setBusy(true);
     message("Queued — applying your correction to the same app…");
     try {
+      // Corrections rebuild inline server-side (20-40s live): the old
+      // 25s default aborted healthy corrections and reported failure
+      // for work that had actually applied. Idempotency key makes
+      // auto-retry after a dropped response safe.
       state.mission = await api(`/v1/prompt-missions/${encodeURIComponent(state.mission.id)}/iterate`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, idempotency_key: idempotencyKey() }),
+        retrySafe: true, timeoutMs: 90000,
       });
       message("Correction queued — same live URL, new version when verified.");
       render(); setOpen(true); poll();
