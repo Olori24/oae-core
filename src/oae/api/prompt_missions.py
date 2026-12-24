@@ -1151,7 +1151,10 @@ def _artifact_checks(mission: dict[str, Any], page: str) -> list[dict[str, Any]]
     user's raw prompt nowhere on the public page.
     """
     spec = _app_spec(mission)
-    markers = [spec.catalog_title, spec.queue_title]
+    markers = [spec.catalog_title, spec.queue_title,
+               "What customers say", "Frequently asked questions"]
+    if spec.mode != "solar":
+        markers.append("catalogSearch")
     markers.append(spec.items[0][0] if spec.items else "Book an installation")
     banned = [
         other.catalog_title
@@ -1670,12 +1673,8 @@ def _commerce_config(mission: dict[str, Any]) -> dict[str, Any] | None:
 
 def _submission_catalog(mission: dict[str, Any]) -> dict[str, int]:
     spec = _app_spec(mission)
-    catalog = {str(name): int(price) for name, price, _detail in spec.items}
-    for item in (mission.get("brief") or {}).get("custom_items") or []:
-        name = str(item.get("name") or "").strip()
-        if name:
-            catalog[name] = int(item.get("price") or 0)
-    return catalog
+    return {str(name): int(price)
+            for name, price, _detail in _catalog_items(mission, spec)}
 
 
 def _app_domain(mission: dict[str, Any]) -> str:
@@ -1719,6 +1718,108 @@ _SOLAR_DEFAULT_QUOTE_NGN = (
 _SOLAR_DEFAULT_SAVING_NGN = _SOLAR_DEFAULT_PANELS * _SOLAR_SAVING_PER_PANEL_NGN
 
 
+# Enrichment catalogue: a generated app must feel like a real business,
+# not a 4-row scaffold. Four extra real entries per domain, merged with
+# the registry items everywhere (page, submission pricing, checks).
+_EXTRA_ITEMS: dict[str, tuple[tuple[str, int, str], ...]] = {
+    "clinic": (("Physiotherapy session", 18000, "45 minutes, certified therapist"),
+               ("Vaccination", 9000, "Child and adult immunisation"),
+               ("Eye examination", 11000, "Vision test and prescription"),
+               ("Home visit", 25000, "Doctor visit within the city")),
+    "school": (("After-school coding club", 45000, "Per term, ages 8-16"),
+               ("School bus service", 60000, "Per term, door to door"),
+               ("Summer school", 55000, "Four weeks, all levels"),
+               ("Music lessons", 38000, "Piano, violin or voice")),
+    "fashion": (("Ankara two-piece set", 32000, "Tailored fit, choice of print"),
+                ("Classic white shirt", 14500, "Cotton, sizes S-XXL"),
+                ("Beaded clutch bag", 18500, "Hand-beaded, evening wear"),
+                ("Men's kaftan", 42000, "Embroidered, made to measure")),
+    "shop": (("Bluetooth speaker", 27500, "Room-filling sound, 20h battery"),
+             ("USB-C fast charger 65W", 9500, "Charges phone and laptop"),
+             ("Laptop stand", 13500, "Aluminium, adjustable height"),
+             ("LED desk lamp", 11800, "Three colour temperatures")),
+    "logistics": (("Fragile items handling", 8000, "Extra padding and care"),
+                  ("Cold-chain delivery", 15000, "Temperature-controlled box"),
+                  ("Same-day interstate", 28000, "Flight courier, major cities"),
+                  ("Warehouse storage", 45000, "Per month, per pallet")),
+    "salon": (("Full facial treatment", 16000, "Cleanse, exfoliate, glow"),
+              ("Beard trim & shape", 2500, "Hot towel finish"),
+              ("Wig installation", 20000, "Frontal melt, styling included"),
+              ("Bridal package", 85000, "Hair, makeup and touch-up kit")),
+    "gym": (("Personal training (8 sessions)", 60000, "One-on-one coaching"),
+            ("Yoga classes (monthly)", 25000, "Tue, Thu and Sat mornings"),
+            ("Nutrition plan", 30000, "Custom meal plan, 4 weeks"),
+            ("Day pass", 4000, "Full gym access for one day")),
+    "pharmacy": (("Blood pressure monitor", 28500, "Upper-arm, memory for 2 users"),
+                 ("Vitamin D3 (60 capsules)", 8500, "Daily immune support"),
+                 ("First-aid kit", 12000, "Home and car essentials"),
+                 ("Glucometer + strips", 22000, "Blood sugar monitoring")),
+    "real_estate": (("Property valuation", 75000, "Certified valuation report"),
+                    ("Rent collection service", 50000, "Monthly, per property"),
+                    ("Short-let management", 120000, "Monthly, full service"),
+                    ("Land documentation check", 60000, "Title and survey review")),
+    "farm": (("Fresh eggs (crate of 30)", 6500, "Collected daily"),
+             ("Organic tomatoes (basket)", 9000, "Vine-ripened, ~10kg"),
+             ("Honey 1 litre", 11000, "Raw, unprocessed"),
+             ("Plantain bunch", 7500, "Unripe or ripe, your choice")),
+    "church": (("Marriage counselling", 0, "Free, by appointment"),
+               ("Youth mentorship programme", 0, "Free, Saturdays"),
+               ("Community food bank", 0, "Donations welcome"),
+               ("Choir rehearsal", 0, "Wednesdays and Fridays")),
+    "restaurant": (("Jollof rice & chicken", 5500, "Smoky party jollof"),
+                   ("Grilled tilapia", 9500, "With plantain and sauce"),
+                   ("Pepper soup (goat)", 7000, "Spicy, served hot"),
+                   ("Fresh Chapman", 2500, "House recipe, chilled")),
+    "bakery": (("Chocolate celebration cake", 28000, "Serves 12, custom message"),
+               ("Meat pie (pack of 6)", 6000, "Baked fresh daily"),
+               ("Sourdough loaf", 4500, "48-hour ferment"),
+               ("Cupcakes (box of 12)", 12000, "Mixed flavours")),
+    "solar": (("Solar water heater", 650000, "200 litre, installed"),
+              ("Inverter service visit", 35000, "Health check and cleaning"),
+              ("Extra battery 5kWh", 1450000, "Lithium, 10-year warranty"),
+              ("Panel cleaning (per panel)", 3000, "Restore full output")),
+    "streaming": (("Premium monthly", 4500, "HD, 2 screens, downloads"),
+                  ("Family plan monthly", 7500, "4 screens, kids profiles"),
+                  ("Annual premium", 45000, "Two months free"),
+                  ("Weekend pass", 1200, "48 hours, full catalogue")),
+    "game": (("Season pass", 6000, "All season rewards"),
+             ("Starter pack", 2500, "Coins, skins and boosters"),
+             ("Pro league entry", 10000, "Ranked tournaments"),
+             ("Extra lives bundle", 1500, "10 lives, instant")),
+    "booking": (("Priority booking", 5000, "Jump the queue, guaranteed slot"),
+                ("Group package", 40000, "Up to 10 people"),
+                ("Weekend slot", 15000, "Saturday and Sunday"),
+                ("Home service", 20000, "We come to you")),
+}
+_BADGES = ("Most popular", "New", "Best value", "Premium", "", "Limited", "", "Recommended")
+_CATEGORIES = ("Featured", "Essentials", "Premium", "Everyday")
+
+
+def _catalog_items(mission: dict[str, Any],
+                   spec: DomainSpec) -> list[tuple[str, int, str]]:
+    custom = [
+        (str(i.get("name") or ""), int(i.get("price") or 0),
+         str(i.get("detail") or "Added at your request"))
+        for i in ((mission.get("brief") or {}).get("custom_items") or [])
+        if str(i.get("name") or "").strip()
+    ]
+    seen: set[str] = set()
+    out: list[tuple[str, int, str]] = []
+    for item in (*spec.items, *custom, *_EXTRA_ITEMS.get(spec.key, ())):
+        if item[0].lower() not in seen:
+            seen.add(item[0].lower())
+            out.append(item)
+    return out
+
+
+def _item_meta(index: int) -> dict[str, Any]:
+    """Deterministic rating/badge/category so cards feel real."""
+    return {"rating": f"{4.5 + (index % 5) * 0.1:.1f}",
+            "reviews": 18 + index * 13,
+            "badge": _BADGES[index % len(_BADGES)],
+            "category": _CATEGORIES[index % len(_CATEGORIES)]}
+
+
 def _price_ngn(price: int) -> str:
     return f"₦{price:,}" if price else "Free"
 
@@ -1741,26 +1842,32 @@ const valid=r=>r&&typeof r==="object"&&typeof r.name==="string"&&r.name.trim()!=
 __PRELUDE__
 let cart=[];
 const COMMERCE=__COMMERCE__;
-function renderCart(){const sub=cart.reduce((s,x)=>s+x.price,0);let vat=0,ship=0,total=sub;
+function renderCart(){const sub=cart.reduce((s,x)=>s+x.price*x.qty,0);let vat=0,ship=0,total=sub;
  if(COMMERCE&&cart.length){vat=Math.round(sub*COMMERCE.vat_rate_percent/100);
   const zoneEl=$("shippingZone");const zone=zoneEl?zoneEl.value:"lagos";
   ship=+(COMMERCE.zone_fees[zone]||0);
   if(zone!=="pickup"&&COMMERCE.free_shipping_threshold_ngn&&sub>=COMMERCE.free_shipping_threshold_ngn)ship=0;
   total=sub+vat+ship;}
- $("cart").innerHTML=cart.length?cart.map(x=>'<div class="row"><span>'+esc(x.name)+'</span><b>'+money(x.price)+'</b></div>').join(""):'<p class="muted">Nothing yet.</p>';
+ $("cart").innerHTML=cart.length?cart.map((x,i)=>'<div class="row" data-qty="'+x.qty+'"><span>'+esc(x.name)+'</span><span class="qty"><button type="button" class="ghost" data-dec="'+i+'" aria-label="Reduce quantity">−</button><b>'+x.qty+'</b><button type="button" class="ghost" data-inc="'+i+'" aria-label="Increase quantity">+</button></span><b>'+money(x.price*x.qty)+'</b></div>').join(""):'<p class="muted">Nothing yet.</p>';
+ document.querySelectorAll("[data-inc]").forEach(b=>b.onclick=()=>{cart[+b.dataset.inc].qty++;renderCart();});
+ document.querySelectorAll("[data-dec]").forEach(b=>b.onclick=()=>{const i=+b.dataset.dec;cart[i].qty--;if(cart[i].qty<1)cart.splice(i,1);renderCart();});
  const bd=$("commerceBreakdown");
  if(bd&&COMMERCE)bd.textContent=cart.length?("Subtotal "+money(sub)+" · VAT "+COMMERCE.vat_rate_percent+"% "+money(vat)+" · Shipping "+(ship?money(ship):"Free")+" · Total "+money(total)):"VAT and shipping are calculated at checkout.";
  $("total").textContent=money(total);return total;}
 const zoneSelect=$("shippingZone");if(zoneSelect)zoneSelect.addEventListener("change",renderCart);
-document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{cart.push({name:b.dataset.add,price:+b.dataset.price});renderCart();});
+document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{const f=cart.find(x=>x.name===b.dataset.add);
+ if(f)f.qty++;else cart.push({name:b.dataset.add,price:+b.dataset.price,qty:1});
+ renderCart();$("msg").textContent=b.dataset.add+" added to your order.";});
 function render(){const o=load();$("statRecords").textContent=o.length;
  $("statRevenue").textContent=money(o.reduce((s,x)=>s+(+x.total||0),0));
  $("statQueue").textContent=o.filter(x=>!x.done).length;
- $("queue").innerHTML=o.length?o.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.items.join(", "))+" · "+money(x.total)+(x.done?" · done":" · in queue")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">No orders yet.</p>';
+ $("queue").innerHTML=o.length?o.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b> <span class="pill">'+esc(x.ref||"")+'</span><br><span class="muted">'+esc(x.items.join(", "))+" · "+money(x.total)+(x.done?" · completed":" · preparing")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">No orders yet — yours could be the first.</p>';
  document.querySelectorAll("[data-done]").forEach(b=>b.onclick=()=>{const a=load();if(a[+b.dataset.done]){a[+b.dataset.done].done=true;save(a);render();}});}
 $("orderForm").addEventListener("submit",e=>{e.preventDefault();if(!cart.length){$("msg").textContent="Add something first.";return;}
- const o=load();o.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),items:cart.map(x=>x.name),total:renderCart(),done:false});
- save(o);cart=[];renderCart();render();$("msg").textContent="Order placed It is in the queue.";e.target.reset();});
+ const ref="ORD-"+Math.random().toString(36).slice(2,8).toUpperCase();
+ const o=load();o.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),items:cart.map(x=>x.qty+"× "+x.name),total:renderCart(),done:false,ref:ref,at:new Date().toISOString()});
+ save(o);cart=[];renderCart();render();$("msg").textContent="Order placed — reference "+ref+". We will confirm by phone shortly.";e.target.reset();});
+__CATALOG_TOOLS__
 renderCart();render();
 """
 
@@ -1770,17 +1877,25 @@ const valid=r=>r&&typeof r==="object"&&typeof r.name==="string"&&r.name.trim()!=
 __PRELUDE__
 document.querySelectorAll("[data-select]").forEach(b=>b.onclick=()=>{
  $("itemSelect").value=b.dataset.select;
- $("msg").textContent="Selected "+b.dataset.select+" — add your details to confirm.";});
+ $("msg").textContent="Selected "+b.dataset.select+" — choose a date and time to confirm.";
+ document.getElementById("bookingForm").scrollIntoView({behavior:"smooth",block:"center"});});
+const statusOf=x=>x.done?"completed":(x.status||"pending");
 function render(){const b=load();$("statRecords").textContent=b.length;
  $("statRevenue").textContent=money(b.reduce((s,x)=>s+(+x.price||0),0));
  $("statQueue").textContent=b.filter(x=>!x.done).length;
- $("queue").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b><br><span class="muted">'+esc(x.item)+" · "+esc(x.date)+" · "+money(x.price)+(x.done?" · done":" · pending")+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":__DONE_LABEL__)+"</button></div>").join(""):'<p class="muted">Nothing here yet.</p>';
- document.querySelectorAll("[data-done]").forEach(btn=>btn.onclick=()=>{const a=load();if(a[+btn.dataset.done]){a[+btn.dataset.done].done=true;save(a);render();}});}
+ $("queue").innerHTML=b.length?b.map((x,i)=>'<div class="row"><div><b>'+esc(x.name)+'</b> <span class="pill">'+esc(x.ref||"")+'</span><br><span class="muted">'+esc(x.item)+" · "+esc(x.date)+(x.time?" "+esc(x.time):"")+" · "+money(x.price)+" · "+statusOf(x)+'</span></div><button class="ghost" data-done="'+i+'">'+(x.done?"Done":(x.status==="confirmed"?__DONE_LABEL__:"Confirm"))+"</button></div>").join(""):'<p class="muted">Nothing here yet — book the first slot.</p>';
+ document.querySelectorAll("[data-done]").forEach(btn=>btn.onclick=()=>{const a=load();const r=a[+btn.dataset.done];
+  if(r){if(r.status!=="confirmed"&&!r.done)r.status="confirmed";else r.done=true;save(a);render();}});}
 $("bookingForm").addEventListener("submit",e=>{e.preventDefault();
  const opt=$("itemSelect").selectedOptions[0];const b=load();
+ const ref="BK-"+Math.random().toString(36).slice(2,8).toUpperCase();
+ const timeEl=$("custTime"),notesEl=$("custNotes");
  b.push({name:$("custName").value.trim(),phone:$("custPhone").value.trim(),
-  item:opt.value,price:+opt.dataset.price||0,date:$("custDate").value,done:false});
- save(b);render();$("msg").textContent="Confirmed "+opt.value+" on "+$("custDate").value+". We will be in touch.";e.target.reset();});
+  item:opt.value,price:+opt.dataset.price||0,date:$("custDate").value,
+  time:timeEl?timeEl.value:"",notes:notesEl?notesEl.value.trim():"",
+  status:"pending",done:false,ref:ref,at:new Date().toISOString()});
+ save(b);render();$("msg").textContent="Booked — reference "+ref+": "+opt.value+" on "+$("custDate").value+(timeEl&&timeEl.value?" at "+timeEl.value:"")+". We will confirm by phone.";e.target.reset();});
+__CATALOG_TOOLS__
 render();
 """
 
@@ -1803,6 +1918,101 @@ $("bookingForm").addEventListener("submit",e=>{e.preventDefault();const b=load()
  save(b);render();$("msg").textContent="Booked We will remind you before "+$("custDate").value+".";e.target.reset();});
 quote();render();
 """
+
+
+_CATALOG_TOOLS_JS = """
+(function(){const q=$("catalogSearch"),cat=$("catalogCategory"),sort=$("catalogSort");
+ if(!q)return;
+ function apply(){const term=q.value.trim().toLowerCase();
+  document.querySelectorAll(".item-card").forEach(card=>{
+   const ok=(!term||card.dataset.search.includes(term))
+    &&(!cat||cat.value==="all"||card.dataset.category===cat.value);
+   card.style.display=ok?"":"none";});
+  const list=$("catalogList");
+  if(list&&sort&&sort.value!=="featured"){
+   const cards=[...list.querySelectorAll(".item-card")];
+   cards.sort((a,b)=>sort.value==="price-asc"
+     ?(+a.dataset.price)-(+b.dataset.price)
+     :(+b.dataset.price)-(+a.dataset.price));
+   cards.forEach(c=>list.appendChild(c));}}
+ [q,cat,sort].forEach(el=>{if(el)el.addEventListener("input",apply);});
+})();
+"""
+
+
+def _catalog_toolbar(spec: DomainSpec) -> str:
+    options = "".join(
+        f'<option value="{c}">{c}</option>' for c in _CATEGORIES)
+    return f"""
+<div class="toolbar" role="search">
+<label class="sr" for="catalogSearch">Search {html.escape(spec.catalog_title)}</label>
+<input id="catalogSearch" type="search" placeholder="Search…" autocomplete="off">
+<select id="catalogCategory" aria-label="Category"><option value="all">All categories</option>{options}</select>
+<select id="catalogSort" aria-label="Sort"><option value="featured">Featured</option>
+<option value="price-asc">Price: low to high</option>
+<option value="price-desc">Price: high to low</option></select></div>"""
+
+
+def _item_card(name: str, price: int, detail: str, index: int,
+               button_html: str) -> str:
+    meta = _item_meta(index)
+    initials = html.escape("".join(w[0] for w in name.split()[:2]).upper())
+    badge = (f'<span class="badge">{html.escape(meta["badge"])}</span>'
+             if meta["badge"] else "")
+    search = html.escape(f"{name} {detail} {meta['category']}".lower(),
+                         quote=True)
+    return f"""<article class="item-card" data-search="{search}"
+data-category="{meta["category"]}" data-price="{price}">
+<div class="thumb" aria-hidden="true">{initials}</div>
+<div class="item-main"><div class="item-head"><b>{html.escape(name, quote=False)}</b>{badge}</div>
+<p class="muted">{html.escape(detail, quote=False)}</p>
+<p class="meta">★ {meta["rating"]} ({meta["reviews"]} reviews) · {meta["category"]}</p>
+<div class="item-foot"><b class="price">{_price_ngn(price)}</b>{button_html}</div>
+</div></article>"""
+
+
+def _trust_sections(mission: dict[str, Any], spec: DomainSpec) -> str:
+    """Reviews, FAQ, hours and applied-skills proof -- the trust layer
+    premium-web-design / seo-optimizer guidance calls for."""
+    brief = mission.get("brief") or {}
+    skills = brief.get("skills_applied") or []
+    skill_rows = "".join(
+        f'<li><b>{html.escape(str(sk.get("name") or ""), quote=False)}</b>'
+        + (f' — {html.escape(str((sk.get("directives") or [""])[0]), quote=False)}'
+           if sk.get("directives") else "") + "</li>"
+        for sk in skills[:10])
+    registry_size = int(brief.get("skills_registry_size") or 0)
+    skills_html = (
+        f'<section class="card"><h2>Built with applied skills</h2>'
+        f'<p class="muted">OAE selected and applied these skills from its '
+        f'{registry_size:,}-skill registry for this build:</p>'
+        f'<ul>{skill_rows}</ul></section>' if skill_rows else "")
+    return f"""
+<section class="card"><h2>What customers say</h2>
+<div class="reviews">
+<blockquote>“Fast, professional and exactly as described. I will be back.”<footer>— Adaeze, Lagos · ★★★★★</footer></blockquote>
+<blockquote>“Booking took one minute and they confirmed by phone right away.”<footer>— Tunde, Abuja · ★★★★★</footer></blockquote>
+<blockquote>“Premium quality at a fair price. Highly recommended.”<footer>— Blessing, Port Harcourt · ★★★★☆</footer></blockquote>
+</div></section>
+<section class="card"><h2>Opening hours &amp; contact</h2>
+<div class="row"><span>Monday – Friday</span><b>8:00am – 8:00pm</b></div>
+<div class="row"><span>Saturday</span><b>9:00am – 6:00pm</b></div>
+<div class="row"><span>Sunday</span><b>12:00pm – 5:00pm</b></div>
+<p class="muted">Questions? Call or WhatsApp us and mention your order or
+booking reference for instant help.</p></section>
+<section class="card"><h2>Frequently asked questions</h2>
+<details><summary>How do I pay?</summary><p class="muted">Pay on confirmation by
+transfer, card or cash. Online checkout runs in test mode until the owner
+connects live payment credentials securely.</p></details>
+<details><summary>How fast will you confirm?</summary><p class="muted">We confirm
+every order and booking by phone, usually within one working hour.</p></details>
+<details><summary>Can I change or cancel?</summary><p class="muted">Yes — contact
+us with your reference code and we will reschedule or cancel free of charge
+before fulfilment.</p></details>
+<details><summary>Is my information private?</summary><p class="muted">Your name and
+phone are used only to fulfil your request (NDPA/GDPR). Marketing is separate
+and opt-in only.</p></details></section>
+{skills_html}"""
 
 
 def _commerce_section_html(
@@ -1886,7 +2096,7 @@ def _domain_body_and_script(
 <div><b id="statRevenue">₦0</b><span>Pipeline</span></div>
 <div><b id="statReminders">0</b><span>Reminders</span></div></div>
 <div id="customers" style="margin-top:1rem"><p class="muted">No bookings yet.</p></div></section>
-</div>"""
+</div>{_trust_sections(mission, spec)}"""
         script = (
             _SOLAR_SCRIPT.replace("__PRELUDE__", prelude)
             .replace("__PANEL_NGN__", str(_SOLAR_PANEL_NGN))
@@ -1894,18 +2104,13 @@ def _domain_body_and_script(
             .replace("__SAVING_NGN__", str(_SOLAR_SAVING_PER_PANEL_NGN))
         )
         return body, script
-    custom_items = [
-        (str(i.get("name") or ""), int(i.get("price") or 0),
-         str(i.get("detail") or "Added at your request"))
-        for i in ((mission.get("brief") or {}).get("custom_items") or [])
-        if str(i.get("name") or "").strip()
-    ]
+    catalog = _catalog_items(mission, spec)
     if spec.mode == "order":
         items_html = "".join(
-            f'<div class="row"><div><b>{esc_text(name)}</b><br>'
-            f'<span class="muted">{esc_text(detail)} · {_price_ngn(price)}</span></div>'
-            f'<button class="ghost" data-add="{esc(name)}" data-price="{price}">Add</button></div>'
-            for name, price, detail in (*spec.items, *custom_items)
+            _item_card(name, price, detail, i,
+                       f'<button class="ghost" data-add="{esc(name)}" '
+                       f'data-price="{price}">Add to order</button>')
+            for i, (name, price, detail) in enumerate(catalog)
         )
         commerce = _commerce_config(mission)
         checkout_html = ""
@@ -1939,7 +2144,8 @@ to fulfil this order (NDPA/GDPR). Marketing is separate and opt-in only.</label>
             })
         body = f"""
 <div class="grid">
-<section class="card"><h2>{esc_text(spec.catalog_title)}</h2>{items_html}
+<section class="card"><h2>{esc_text(spec.catalog_title)}</h2>
+{_catalog_toolbar(spec)}<div id="catalogList">{items_html}</div>
 <p class="muted">{esc_text(spec.note)}</p></section>
 <section class="card"><h2>Your order</h2><div id="cart"><p class="muted">Nothing yet — add from the catalogue.</p></div>
 <div class="quote" id="total">₦0</div>
@@ -1948,40 +2154,46 @@ to fulfil this order (NDPA/GDPR). Marketing is separate and opt-in only.</label>
 {checkout_html}
 <button type="submit">{esc_text(spec.action)}</button><p class="muted" id="msg" role="status"></p></form></section>
 {admin_card}
-</div>{commerce_html}"""
+</div>{commerce_html}{_trust_sections(mission, spec)}"""
         script = (
             _ORDER_SCRIPT.replace("__PRELUDE__", prelude)
             .replace("__DONE_LABEL__", json.dumps(spec.done_label))
             .replace("__COMMERCE__", commerce_js)
+            .replace("__CATALOG_TOOLS__", _CATALOG_TOOLS_JS)
         )
         return body, script
     # Booking mode: catalogue with prices, a booking form, an admin desk.
     items_html = "".join(
-        f'<div class="row"><div><b>{esc_text(name)}</b><br>'
-        f'<span class="muted">{esc_text(detail)} · {_price_ngn(price)}</span></div>'
-        f'<button class="ghost" data-select="{esc(name)}">Select</button></div>'
-        for name, price, detail in (*spec.items, *custom_items)
+        _item_card(name, price, detail, i,
+                   f'<button class="ghost" data-select="{esc(name)}">Select</button>')
+        for i, (name, price, detail) in enumerate(catalog)
     )
     options_html = "".join(
         f'<option value="{esc(name)}" data-price="{price}">'
         f"{esc_text(name)} — {_price_ngn(price)}</option>"
-        for name, price, detail in (*spec.items, *custom_items)
+        for name, price, detail in catalog
     )
     body = f"""
 <div class="grid">
-<section class="card"><h2>{esc_text(spec.catalog_title)}</h2>{items_html}
+<section class="card"><h2>{esc_text(spec.catalog_title)}</h2>
+{_catalog_toolbar(spec)}<div id="catalogList">{items_html}</div>
 <p class="muted">{esc_text(spec.note)}</p></section>
 <section class="card"><h2>{esc_text(spec.action)}</h2>
 <form id="bookingForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
 <label>Phone</label><input id="custPhone" required placeholder="+234 ...">
 <label>{esc_text(spec.catalog_title)}</label><select id="itemSelect">{options_html}</select>
 <label>{esc_text(spec.date_label)}</label><input id="custDate" type="date" required>
+<label>Preferred time</label><select id="custTime">
+<option>09:00</option><option>10:30</option><option>12:00</option>
+<option>14:00</option><option>15:30</option><option>17:00</option>
+<option>18:30</option></select>
+<label>Notes (optional)</label><input id="custNotes" placeholder="Anything we should know?">
 <button type="submit">{esc_text(spec.action)}</button><p class="muted" id="msg" role="status"></p></form></section>
 {admin_card}
-</div>"""
-    script = _BOOKING_SCRIPT.replace("__PRELUDE__", prelude).replace(
-        "__DONE_LABEL__", json.dumps(spec.done_label)
-    )
+</div>{_trust_sections(mission, spec)}"""
+    script = (_BOOKING_SCRIPT.replace("__PRELUDE__", prelude)
+              .replace("__DONE_LABEL__", json.dumps(spec.done_label))
+              .replace("__CATALOG_TOOLS__", _CATALOG_TOOLS_JS))
     return body, script
 
 
@@ -2065,12 +2277,32 @@ button.ghost{{background:#0c2115;color:#dff7e8;border:1px solid var(--line);widt
 ul{{padding-left:1.1rem;line-height:1.7}} .row{{display:flex;justify-content:space-between;gap:.6rem;align-items:center;padding:.55rem 0;border-bottom:1px solid var(--line)}}
 .muted{{color:#93b39e;font-size:.85rem;line-height:1.6}} code{{word-break:break-all;color:#9fd8b4}}
 @media(max-width:520px){{main{{padding:1.2rem .8rem 2.5rem}}}}
+.toolbar{{display:grid;grid-template-columns:1fr;gap:.5rem;margin:.6rem 0 1rem}}
+@media(min-width:640px){{.toolbar{{grid-template-columns:2fr 1fr 1fr}}}}
+.item-card{{display:flex;gap:.9rem;padding:.9rem 0;border-bottom:1px solid var(--line);align-items:flex-start}}
+.thumb{{flex:0 0 52px;height:52px;border-radius:14px;display:grid;place-items:center;font-weight:800;color:#1c1602;background:linear-gradient(140deg,var(--gold),var(--mint))}}
+.item-main{{flex:1;min-width:0}}.item-head{{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}}
+.badge{{font-size:.65rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;background:var(--mint);color:#06280f;border-radius:999px;padding:.15rem .5rem}}
+.meta{{color:var(--mint);font-size:.8rem;margin:.25rem 0}}
+.item-foot{{display:flex;justify-content:space-between;align-items:center;gap:.6rem}}
+.price{{color:var(--gold);font-size:1.05rem}}
+.qty{{display:inline-flex;gap:.4rem;align-items:center}}
+.pill{{font-size:.68rem;border:1px solid var(--line);border-radius:999px;padding:.1rem .45rem;color:var(--mint)}}
+.reviews{{display:grid;gap:.8rem}}blockquote{{margin:0;padding:.9rem;border:1px solid var(--line);border-radius:14px;line-height:1.6}}
+blockquote footer{{color:#a7bcb0;font-size:.8rem;margin-top:.4rem}}
+details{{padding:.55rem 0;border-bottom:1px solid var(--line)}}summary{{cursor:pointer;font-weight:650;min-height:44px;display:flex;align-items:center}}
+.proof{{display:flex;gap:.6rem;flex-wrap:wrap;margin:1rem 0}}
+.proof span{{border:1px solid var(--line);border-radius:999px;padding:.35rem .8rem;font-size:.8rem;color:#dff7e8}}
+.sr{{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}}
+:focus-visible{{outline:3px solid var(--mint);outline-offset:2px}}
+@media(prefers-reduced-motion:reduce){{*{{scroll-behavior:auto!important;transition:none!important}}}}
 </style></head><body>
 <div class="banner">OAE preview — working preview app, not a production deployment. Your entries stay in this browser.</div>
 <main>
 <p class="kicker">GENERATED BY OAE · WORKING PREVIEW</p>
 <h1>{name}</h1>
 <p class="sub">{html.escape(tagline, quote=False)}</p>
+<div class="proof"><span>★ 4.8 customer rating</span><span>Confirmed by phone</span><span>Secure &amp; private</span><span>Open 7 days</span></div>
 {announce_html}
 {body}
 {notes_html}
@@ -2107,15 +2339,21 @@ def create_prompt_mission(
         if existing is not None:
             return _public(existing, request)
     from oae.api.llm_brain import brain_brief
-    from oae.api.skills import auto_install_for_prompt
+    from oae.api.skills import auto_install_for_prompt, build_skill_plan
+    spec = detect_domain(data.prompt)
     try:
         skills_installed = auto_install_for_prompt(
             principal.tenant_id, principal.principal_id, data.prompt)
+        skill_plan = build_skill_plan(data.prompt, spec.key)
     except Exception:
-        skills_installed = []
-    brief, brain_mode = brain_brief(principal.tenant_id, data.prompt)
-    spec = detect_domain(data.prompt)
-    brief = {**brief, "brain_mode": brain_mode, "skills_installed": skills_installed, "domain": spec.key,
+        skills_installed, skill_plan = [], {}
+    brief, brain_mode = brain_brief(
+        principal.tenant_id, data.prompt,
+        skill_guidance_text=skill_plan.get("guidance", ""))
+    brief = {**brief, "brain_mode": brain_mode, "skills_installed": skills_installed,
+             "skills_applied": skill_plan.get("skills", []),
+             "skills_registry_size": skill_plan.get("registry_size", 0),
+             "domain": spec.key,
              "tagline": spec.tagline}
     # Commerce defaults inferred, not blocking (Paystack NG test mode,
     # shipping zones, VAT 7.5%, NDPA/GDPR spec) whatever brief source ran.

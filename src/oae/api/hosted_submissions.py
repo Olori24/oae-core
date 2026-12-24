@@ -329,9 +329,10 @@ HOSTED_SUBMISSION_BRIDGE = """
       const details = {};
       if (form.id === "orderForm") {
         const counts = {};
-        document.querySelectorAll("#cart .row span").forEach((el) => {
-          const name = el.textContent.trim();
-          if (name) counts[name] = (counts[name] || 0) + 1;
+        document.querySelectorAll("#cart .row").forEach((row) => {
+          const name = (row.querySelector("span")?.textContent || "").trim();
+          const qty = Math.max(1, Number(row.dataset.qty || 1) || 1);
+          if (name) counts[name] = (counts[name] || 0) + qty;
         });
         items = Object.entries(counts).map(([name, quantity]) => ({name, quantity}));
         if (!items.length) { if (msg) msg.textContent = "Add something first."; return; }
@@ -345,6 +346,10 @@ HOSTED_SUBMISSION_BRIDGE = """
       }
       const zoneEl = document.getElementById("shippingZone");
       if (zoneEl) details.shipping_zone = zoneEl.value;
+      const timeEl = document.getElementById("custTime");
+      if (timeEl && timeEl.value) details.preferred_time = timeEl.value;
+      const notesEl = document.getElementById("custNotes");
+      if (notesEl && notesEl.value.trim()) details.notes = notesEl.value.trim().slice(0, 500);
       if (button) { button.disabled = true; button.textContent = "Sending…"; }
       // One idempotency key per submit, reused on retry: a dropped or
       // truncated response retries safely and can never double-order.

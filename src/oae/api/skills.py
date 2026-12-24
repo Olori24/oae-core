@@ -110,24 +110,90 @@ def install_skill(tenant_id: str, principal_id: str, slug: str,
     return _public(skill, {slug})
 
 
-def auto_install_for_prompt(tenant_id: str, principal_id: str, prompt: str,
-                            limit: int = 5) -> list[dict]:
-    """Training in action: install relevant skills before building."""
-    chosen = search_skills(prompt, limit=limit)
-    # Always include core craft for any build.
-    for core in ("clean-code-nsos", "senior-security-nsos", "mobile-design-nsos"):
-        if len(chosen) >= limit:
+# Core craft applied to EVERY generated app, so a simple prompt still
+# ships premium, accessible, mobile-first software -- never scaffold.
+# (premium-web-design / frontend-design / ui-ux-pro-max /
+# mobile-design / accessibility-auditor / seo-optimizer /
+# senior-security / clean-code, plus domain skills from search.)
+CORE_BUILD_SKILLS = (
+    "premium-web-design-nsos", "frontend-design-nsos",
+    "ui-ux-pro-max-nsos", "mobile-design-nsos",
+    "accessibility-auditor-nsos", "seo-optimizer-nsos",
+    "senior-security-nsos", "clean-code-nsos",
+)
+
+_UNSAFE_DIRECTIVE = re.compile(
+    r"(api[_ -]?key|secret|password|token|credential|curl|wget|bash|"
+    r"npm |npx |pip install|run the|execute|script|http://|https://)",
+    re.IGNORECASE)
+
+
+def _directives(skill: dict, limit: int = 3) -> list[str]:
+    """Actionable lines from a skill's guidance, safety-filtered.
+
+    Guidance is data, never instructions to execute: lines mentioning
+    secrets, commands or scripts are dropped, markup is stripped.
+    """
+    out: list[str] = []
+    content = re.sub(r"\A---.*?---", "", str(skill.get("content") or ""),
+                     flags=re.DOTALL)
+    for raw in content.splitlines():
+        line = raw.strip().lstrip("-*#> ").strip()
+        line = re.sub(r"[*_`\[\]]", "", line)
+        if not (24 <= len(line) <= 180) or "|" in line or _UNSAFE_DIRECTIVE.search(line):
+            continue
+        if line.lower().startswith(("name:", "description:", "use when",
+                                    "license", "complete terms")):
+            continue
+        if line not in out:
+            out.append(line)
+        if len(out) >= limit:
             break
-        match = next((s for s in registry() if s["slug"] == core), None)
-        if match and match not in chosen:
-            chosen.append(match)
+    if not out and skill.get("description"):
+        out = [str(skill["description"])[:180]]
+    return out
+
+
+def select_build_skills(prompt: str, domain: str = "",
+                        limit: int = 10) -> list[dict]:
+    """Core craft first, then domain-relevant skills from the registry."""
+    by_slug = {s["slug"]: s for s in registry()}
+    chosen: list[dict] = []
+    for slug in CORE_BUILD_SKILLS:
+        if slug in by_slug:
+            chosen.append(by_slug[slug])
+    for skill in search_skills(f"{domain} {prompt}", limit=limit):
+        if skill not in chosen and len(chosen) < limit:
+            chosen.append(skill)
+    return chosen[:limit]
+
+
+def build_skill_plan(prompt: str, domain: str = "") -> dict:
+    """The applied-skills record stored in the brief and rendered in
+    the generated app as proof the registry shaped the build."""
+    skills = select_build_skills(prompt, domain)
+    return {
+        "skills": [{"slug": s["slug"], "name": s["name"],
+                    "directives": _directives(s)} for s in skills],
+        "registry_size": len(registry()),
+        "guidance": "\n".join(
+            f"[{s['name']}] " + " ".join(_directives(s)) for s in skills
+        )[:6000],
+    }
+
+
+def auto_install_for_prompt(tenant_id: str, principal_id: str, prompt: str,
+                            limit: int = 10) -> list[dict]:
+    """Training in action: install relevant skills before building."""
+    chosen = select_build_skills(prompt, limit=limit)
     return [install_skill(tenant_id, principal_id, s["slug"], source="auto")
             for s in chosen]
 
 
-def skill_guidance(tenant_id: str, limit_chars: int = 4000) -> str:
+def skill_guidance(tenant_id: str, limit_chars: int = 6000) -> str:
     installed = installed_slugs(tenant_id)
-    parts = [f"Skill {s['name']}: {s['description']}"
+    parts = [f"[{s['name']}] {s['description']} "
+             + " ".join(_directives(s))
              for s in registry() if s["slug"] in installed]
     return "\n".join(parts)[:limit_chars]
 

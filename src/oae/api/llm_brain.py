@@ -291,13 +291,19 @@ def _parse_json_object(raw: str) -> Any:
 
 
 def brain_brief(tenant_id: str, prompt: str, *, mission_id: str | None = None,
-                language: str = "en") -> tuple[dict[str, Any], str]:
+                language: str = "en",
+                skill_guidance_text: str = "") -> tuple[dict[str, Any], str]:
     """Simple prompt -> structured brief. Returns (brief, brain_mode)."""
     system = (
         "You are OAE's product brain. Infer a premium, complete product from a simple prompt: "
         "users, core workflows, screens, entities, auth, integrations. Return ONLY valid JSON "
         f"matching this schema: {_BRIEF_SCHEMA}. Never claim anything was built or deployed. "
-        f"Write all human-readable values in language: {language}."
+        f"Write all human-readable values in language: {language}. "
+        "Design a premium, real, functional product -- rich catalogue, "
+        "search/filter, cart or booking workflow with status tracking, "
+        "trust content (reviews, FAQ, hours) -- never a scaffold. "
+        + ("Apply this installed-skill guidance:\n" + skill_guidance_text
+           if skill_guidance_text else "")
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
     for attempt in range(2):  # one schema-repair iteration
