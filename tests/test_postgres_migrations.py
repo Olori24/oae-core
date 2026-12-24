@@ -85,6 +85,7 @@ def test_postgres_migration_files_are_ordered_and_present():
         "0112_user_sessions.sql",
         "0113_tenant_skills.sql",
         "0114_identity_data_rights.sql",
+        "0115_submission_status_lifecycle.sql",
     ]
 
 
