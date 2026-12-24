@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # must be stable and must not depend on a spoofable Host header or a
     # TLS-terminating proxy. Empty = derive from the request (dev only).
     public_base_url: str = ""
+    # Operator email for magic-link sign-in (Resend). Empty = honest 503.
+    resend_api_key: str = ""
+    auth_email_from: str = ""
     # Optional Origin allowlist for POST /mcp (MCP_ALLOWED_ORIGINS).
     # Empty = any Origin may present a bearer key (remote MCP clients are
     # server-side and send varying/no Origin; there is no cookie/ambient

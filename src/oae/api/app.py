@@ -20,6 +20,7 @@ from oae.api.conversation_routes import router as conversation_router
 from oae.api.directory import router as directory_router
 from oae.api.engineering_routes import router as engineering_router
 from oae.api.history_routes import router as history_router
+from oae.api.identity_data import router as identity_data_router
 from oae.api.llm_brain import router as brain_router
 from oae.api.mcp_http import router as mcp_router
 from oae.api.oauth import router as oauth_router
@@ -199,6 +200,7 @@ app.include_router(tool_connection_router)
 app.include_router(brain_router)
 app.include_router(directory_router)
 app.include_router(skills_router)
+app.include_router(identity_data_router)
 
 
 def _frontend_index() -> Path:

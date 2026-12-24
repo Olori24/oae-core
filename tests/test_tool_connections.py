@@ -140,6 +140,7 @@ def test_ssrf_and_validation(tmp_path, monkeypatch):
     catalog = client.get("/v1/tool-connections/catalog", headers=headers)
     assert {item["kind"] for item in catalog.json()["catalog"]} == {
         "mcp_http", "github", "vercel", "http_api", "web"}
+    client.cookies.clear()
     unauthenticated = client.get("/v1/tool-connections")
     assert unauthenticated.status_code == 401
 

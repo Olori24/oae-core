@@ -78,7 +78,7 @@ def test_frontend_iterate_and_create_are_retry_safe_with_room():
     assert "idempotency_key: idempotencyKey()" in js
     assert "retrySafe: true, timeoutMs: 90000" in js  # iterate
     assert "retrySafe: true, timeoutMs: 60000" in js  # create/approve
-    assert "oae-core-shell-v13" in Path("frontend/sw.js").read_text(encoding="utf-8")
+    assert "oae-core-shell-v14" in Path("frontend/sw.js").read_text(encoding="utf-8")
 
 
 def test_inline_budgets_return_before_client_timeouts(monkeypatch):

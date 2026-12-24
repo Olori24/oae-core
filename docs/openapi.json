@@ -793,6 +793,20 @@
         "title": "ConversationUpdate",
         "type": "object"
       },
+      "DeleteWorkspace": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "title": "Confirm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "DeleteWorkspace",
+        "type": "object"
+      },
       "EngineeringPlanRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1142,6 +1156,38 @@
           "updated_at"
         ],
         "title": "JobResponse",
+        "type": "object"
+      },
+      "MagicLinkRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "MagicLinkRequest",
+        "type": "object"
+      },
+      "MagicLinkVerify": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "maxLength": 200,
+            "minLength": 20,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "MagicLinkVerify",
         "type": "object"
       },
       "MemoryCreate": {
@@ -5321,6 +5367,109 @@
         ]
       }
     },
+    "/v1/identity": {
+      "get": {
+        "operationId": "identity_status_v1_identity_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Identity Status",
+        "tags": [
+          "identity-data"
+        ]
+      }
+    },
+    "/v1/identity/magic-link": {
+      "post": {
+        "description": "Claim (signed-in owner) or recover (verified email) a workspace.\n\nEnumeration-safe: the response never reveals whether an email is\nknown. Without operator email config, honestly 503.",
+        "operationId": "request_magic_link_v1_identity_magic_link_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MagicLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Request Magic Link",
+        "tags": [
+          "identity-data"
+        ]
+      }
+    },
+    "/v1/identity/magic-link/verify": {
+      "post": {
+        "operationId": "verify_magic_link_v1_identity_magic_link_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MagicLinkVerify"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify Magic Link",
+        "tags": [
+          "identity-data"
+        ]
+      }
+    },
     "/v1/jobs": {
       "get": {
         "operationId": "list_jobs_v1_jobs_get",
@@ -8934,6 +9083,76 @@
         "summary": "Worker Tick",
         "tags": [
           "worker"
+        ]
+      }
+    },
+    "/v1/workspace": {
+      "delete": {
+        "description": "Owner-only, confirmation-gated deletion of this workspace's data.",
+        "operationId": "delete_workspace_v1_workspace_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteWorkspace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Workspace",
+        "tags": [
+          "identity-data"
+        ]
+      }
+    },
+    "/v1/workspace/export": {
+      "get": {
+        "description": "Self-serve export of this workspace only; secrets redacted.",
+        "operationId": "export_workspace_v1_workspace_export_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Export Workspace",
+        "tags": [
+          "identity-data"
         ]
       }
     },
