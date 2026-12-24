@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from oae.api.auth import (
     TenantPrincipal,
+    create_principal_api_key,
     hash_key,
     require_owner_principal,
     require_principal,
@@ -187,7 +188,10 @@ def verify_magic_link(body: MagicLinkVerify, request: Request):
             (_now().isoformat(), row[1], row[2]))
         token = create_user_session(conn, tenant_id=row[1],
                                     principal_id=row[3], role=row[4])
-    response = JSONResponse({"signed_in": True, "tenant_id": row[1]})
+    issued = create_principal_api_key(row[1], principal_id=row[3],
+                                      principal_role=row[4])
+    response = JSONResponse({"signed_in": True, "tenant_id": row[1],
+                             "api_key": issued.api_key})
     set_session_cookie(response, token, request)
     return response
 

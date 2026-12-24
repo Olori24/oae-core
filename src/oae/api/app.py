@@ -20,6 +20,7 @@ from oae.api.conversation_routes import router as conversation_router
 from oae.api.directory import router as directory_router
 from oae.api.engineering_routes import router as engineering_router
 from oae.api.history_routes import router as history_router
+from oae.api.identity_data import router as identity_data_router
 from oae.api.llm_brain import router as brain_router
 from oae.api.mcp_http import router as mcp_router
 from oae.api.oauth import router as oauth_router
@@ -27,7 +28,6 @@ from oae.api.observability import configure_error_tracking
 from oae.api.product_routes import router as product_router
 from oae.api.prompt_missions import router as prompt_mission_router
 from oae.api.routes import router
-from oae.api.identity_data import router as identity_data_router
 from oae.api.skills import router as skills_router
 from oae.api.tool_connections import router as tool_connection_router
 from oae.api.worker_routes import router as worker_router

@@ -37,8 +37,9 @@ def test_magic_link_claim_verify_single_use_and_session(tmp_path, monkeypatch):
         v = client.post("/v1/identity/magic-link/verify", json={"token": token})
         assert v.status_code == 200, v.text
         assert v.json()["tenant_id"] == tenant_id
-        # session cookie now authenticates /v1/me with no key paste
-        me = client.get("/v1/me")
+        # issued key (stored by browser, never pasted) authenticates
+        me = client.get("/v1/me", headers={
+            "Authorization": f"Bearer {v.json()['api_key']}"})
         assert me.status_code == 200, me.text
         # single use
         again = client.post("/v1/identity/magic-link/verify", json={"token": token})
