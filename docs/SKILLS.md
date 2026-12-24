@@ -1,6 +1,6 @@
 # OAE Skill Registry
 
-All 74 NSOS custom skills (58 folders) are bundled into OAE at
+All 1,105 NSOS custom skills (1,067 folders, incl. Oyindamola batches 1-11, 6-skill, 2-skill and premium web design packages accepted 24 Dec 2026) are bundled into OAE at
 `src/oae/skills_data/skills.json` (SKILL.md guidance text, name,
 description, provenance, SHA-256). Skill scripts/assets are **not**
 bundled and are **never auto-executed**; installing a skill only enables
