@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -103,6 +103,9 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
+    # Isolate the workspace origin: no cross-origin opener/resource sharing.
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     # microphone=(self): the composer's voice input (SpeechRecognition)
     # needs mic access on our own origin; microphone=() silently killed it.
     response.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=(), payment=(), usb=()"
@@ -247,19 +250,29 @@ def service_worker_file():
     return FileResponse(path, media_type="application/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
 
-@app.get("/", include_in_schema=False)
-def landing_page():
-    """Serve the OAE evidence-first workspace from the repository frontend bundle."""
-    if not _FRONTEND.is_file():
-        return HTMLResponse(
-            "<h1>OAE frontend unavailable</h1><p>frontend/index.html is missing.</p>",
-            status_code=503,
-        )
-    html = _FRONTEND.read_text(encoding="utf-8")
-    # Cache-busting: the platform static layer serves /assets/* with a
-    # multi-hour max-age and bypasses our no-cache middleware, so unversioned
-    # asset URLs keep stale UI fixes from reaching returning browsers.
-    # Version each asset URL by content hash; index itself is no-cache.
+_LANDING_CACHE: dict = {}
+
+
+def _landing_html() -> tuple[str, str]:
+    """Versioned landing HTML, cached until index or any asset changes.
+
+    Previously every GET / re-read index.html and re-hashed every CSS/JS
+    asset (~350 KiB of disk reads) — pure latency on the first mobile
+    paint. Cache keyed by (mtime_ns, size) of index + referenced assets.
+    """
+    raw = _FRONTEND.read_text(encoding="utf-8")
+    refs = sorted(set(re.findall(r'(/assets/[A-Za-z0-9_./-]+\.(?:css|js))"', raw)))
+    stamp = []
+    for path in [_FRONTEND] + [_FRONTEND.parent / r.removeprefix("/assets/") for r in refs]:
+        try:
+            st = path.stat()
+            stamp.append((str(path), st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append((str(path), 0, 0))
+    key = tuple(stamp)
+    cached = _LANDING_CACHE.get("entry")
+    if cached and cached[0] == key:
+        return cached[1], cached[2]
     def _versioned(match: re.Match) -> str:
         rel = match.group(1)
         asset = _FRONTEND.parent / rel.removeprefix("/assets/")
@@ -268,8 +281,24 @@ def landing_page():
         except OSError:
             return rel
         return f"{rel}?v={digest}"
-    html = re.sub(r'(/assets/[A-Za-z0-9_./-]+\.(?:css|js))"', lambda m: _versioned(m) + '"', html)
-    return HTMLResponse(html)
+    html = re.sub(r'(/assets/[A-Za-z0-9_./-]+\.(?:css|js))"', lambda m: _versioned(m) + '"', raw)
+    etag = '"' + hashlib.sha256(html.encode()).hexdigest()[:32] + '"'
+    _LANDING_CACHE["entry"] = (key, html, etag)
+    return html, etag
+
+
+@app.get("/", include_in_schema=False)
+def landing_page(request: Request):
+    """Serve the OAE evidence-first workspace from the repository frontend bundle."""
+    if not _FRONTEND.is_file():
+        return HTMLResponse(
+            "<h1>OAE frontend unavailable</h1><p>frontend/index.html is missing.</p>",
+            status_code=503,
+        )
+    html, etag = _landing_html()
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    return HTMLResponse(html, headers={"ETag": etag})
 
 
 def main() -> None:
