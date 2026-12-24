@@ -1,4 +1,4 @@
-const CACHE_NAME = "oae-core-shell-v15";
+const CACHE_NAME = "oae-core-shell-v16";
 const SHELL = ["/", "/manifest.webmanifest", "/assets/app.css", "/assets/app.js", "/assets/command.css", "/assets/command.js", "/assets/prompt-mission.css", "/assets/prompt-mission.js", "/assets/tools.css", "/assets/tools.js", "/assets/i18n.js", "/assets/multilingual.css", "/assets/multilingual-runtime.js", "/assets/icons/icon-192.svg", "/assets/icons/icon-512.svg"];
 
 // API, MCP, OAuth, hosted-app and preview traffic is network-only: never

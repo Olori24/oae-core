@@ -29,6 +29,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
@@ -51,7 +52,9 @@ from oae.api.hosted_submissions import (
     list_submissions,
     price_submission,
     set_submission_status,
+    submission_analytics,
     valid_slug,
+    whatsapp_link,
 )
 from oae.api.rate_limits import RateLimitExceeded, rate_limiter
 from oae.api.workspace_manager import WorkspaceManager
@@ -113,7 +116,7 @@ class PromptMissionDecision(BaseModel):
 
 class HostedSubmissionStatus(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    status: str = Field(pattern="^(pending|done)$")
+    status: str = Field(pattern="^(pending|confirmed|done|cancelled)$")
 
 
 def _now() -> str:
@@ -2945,10 +2948,26 @@ def get_mission_submissions(
     if mission is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
     submissions = list_submissions(principal.tenant_id, mission_id, limit=limit)
+    for item in submissions:
+        item["whatsapp_url"] = whatsapp_link(
+            item["phone"],
+            f"Hello {item['customer_name']}, thanks for your "
+            f"{item['kind']} (\u20a6{item['total_ngn']:,}). "
+            "We are on it and will confirm shortly.",
+        )
+    analytics = submission_analytics(submissions)
+    live_path = hosted_path(mission)
+    share_text = f"Order from {mission.get('name') or 'our shop'}: {{url}}"
     return {
         "submissions": submissions,
-        "pending_count": sum(1 for item in submissions if item["status"] == "pending"),
-        "total_ngn": sum(item["total_ngn"] for item in submissions),
+        "pending_count": analytics["pending_count"],
+        "total_ngn": analytics["revenue_total_ngn"],
+        "analytics": analytics,
+        "share": {
+            "live_path": live_path,
+            "whatsapp_share_url": "https://wa.me/?text=" + quote(share_text.replace("{url}", live_path)),
+            "share_text": share_text,
+        },
     }
 
 

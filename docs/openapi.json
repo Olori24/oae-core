@@ -1016,7 +1016,7 @@
         "additionalProperties": false,
         "properties": {
           "status": {
-            "pattern": "^(pending|done)$",
+            "pattern": "^(pending|confirmed|done|cancelled)$",
             "title": "Status",
             "type": "string"
           }

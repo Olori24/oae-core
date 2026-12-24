@@ -68,7 +68,7 @@ def test_index_assets_are_content_versioned():
     for asset in ("app.css", "command.css", "command.js", "i18n.js", "app.js"):
         assert f"/assets/{asset}?v=" in html, asset
     sw = (ROOT / "frontend/sw.js").read_text()
-    assert "oae-core-shell-v15" in sw
+    assert "oae-core-shell-v16" in sw
     # Explicit saved mode wins over restored conversation mode; GET retries.
     assert "localStorage.getItem(MODE_KEY) ? savedMode()" in COMMAND_JS
     assert "[408, 425, 429, 500, 502, 503, 504].includes(response.status)" in COMMAND_JS

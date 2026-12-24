@@ -399,3 +399,68 @@ HOSTED_SUBMISSION_BRIDGE = """
 })();
 </script>
 """
+
+
+def whatsapp_link(phone: str, text: str = "") -> str | None:
+    """wa.me link for a customer phone; Nigerian 0-prefixed -> 234."""
+    digits = re.sub(r"\D", "", phone or "")
+    if digits.startswith("0") and len(digits) == 11:
+        digits = "234" + digits[1:]
+    if not 10 <= len(digits) <= 15:
+        return None
+    from urllib.parse import quote
+
+    return f"https://wa.me/{digits}" + (f"?text={quote(text)}" if text else "")
+
+
+def submission_analytics(
+    submissions: list[dict[str, Any]], *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Owner dashboard numbers from real submissions (cancelled excluded
+    from revenue). Pure function: tenant scoping happens in the query."""
+    moment = now or datetime.now(ZoneInfo("Africa/Lagos"))
+    today = moment.date()
+    week_start = today - timedelta(days=6)
+    active = [s for s in submissions if s.get("status") != "cancelled"]
+
+    def _day(s: dict[str, Any]) -> date | None:
+        try:
+            return datetime.fromisoformat(str(s.get("created_at"))).date()
+        except ValueError:
+            return None
+
+    def _revenue(rows: list[dict[str, Any]]) -> int:
+        return sum(int(s.get("total_ngn") or 0) for s in rows)
+
+    today_rows = [s for s in active if _day(s) == today]
+    week_rows = [s for s in active if (_day(s) or today) >= week_start]
+    by_status: dict[str, int] = {}
+    by_kind: dict[str, int] = {}
+    item_counts: dict[str, int] = {}
+    for s in submissions:
+        by_status[str(s.get("status"))] = by_status.get(str(s.get("status")), 0) + 1
+        by_kind[str(s.get("kind"))] = by_kind.get(str(s.get("kind")), 0) + 1
+    for s in active:
+        for item in s.get("items") or []:
+            name = str(item.get("name") or "")
+            if name:
+                item_counts[name] = item_counts.get(name, 0) + int(item.get("quantity") or 1)
+    top_items = [
+        {"name": name, "quantity": qty}
+        for name, qty in sorted(item_counts.items(), key=lambda kv: -kv[1])[:5]
+    ]
+    return {
+        "total_count": len(submissions),
+        "pending_count": by_status.get("pending", 0),
+        "confirmed_count": by_status.get("confirmed", 0),
+        "done_count": by_status.get("done", 0),
+        "cancelled_count": by_status.get("cancelled", 0),
+        "orders_count": by_kind.get("order", 0),
+        "bookings_count": by_kind.get("booking", 0),
+        "revenue_total_ngn": _revenue(active),
+        "revenue_today_ngn": _revenue(today_rows),
+        "revenue_7d_ngn": _revenue(week_rows),
+        "today_count": len(today_rows),
+        "avg_value_ngn": (_revenue(active) // len(active)) if active else 0,
+        "top_items": top_items,
+    }
