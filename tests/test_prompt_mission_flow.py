@@ -224,6 +224,7 @@ def test_tenant_isolation_and_auth(tmp_path, monkeypatch):
         f"/v1/prompt-missions/{mission['id']}/approve", headers=second, json={}
     ).status_code == 404
     assert client.get("/v1/prompt-missions", headers=second).json() == []
+    client.cookies.clear()
     assert client.post(
         "/v1/prompt-missions", json={"prompt": "Build something without a key please"}
     ).status_code == 401

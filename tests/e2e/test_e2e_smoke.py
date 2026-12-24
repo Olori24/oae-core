@@ -54,6 +54,7 @@ def test_e2e_core_flows_on_sqlite(tmp_path, monkeypatch):
     tenant = _tenant(client, "E2E Tenant")
     owner = _headers(tenant["api_key"])
     assert client.get("/v1/me", headers=owner).json()["name"] == "E2E Tenant"
+    client.cookies.clear()  # tenant creation sets session cookie
     assert client.get("/v1/me").status_code == 401
     other = _headers(_tenant(client, "E2E Other")["api_key"])
 
