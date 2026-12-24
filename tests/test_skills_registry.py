@@ -4,7 +4,7 @@ from oae.mcp.tools import TOOLS
 
 def test_all_skills_bundled_guidance_only():
     skills = registry()
-    assert len(skills) >= 74
+    assert len(skills) >= 1105
     assert all(s["scripts_bundled"] is False for s in skills)
     assert all(s["sha256"] and s["provenance"] for s in skills)
 
@@ -39,7 +39,7 @@ def test_skills_api_install_and_auto(tmp_path, monkeypatch):
     with TestClient(app) as client:
         listed = client.get("/v1/skills?q=mobile", headers=h)
         assert listed.status_code == 200, listed.text
-        assert listed.json()["count"] >= 74
+        assert listed.json()["count"] >= 1105
         rec = client.post("/v1/skills/recommend", headers=h, json={
             "prompt": "Build an online shop for my fashion business"})
         assert rec.status_code == 200, rec.text
