@@ -75,3 +75,25 @@ def test_export_redacts_and_delete_requires_confirmation(tmp_path, monkeypatch):
         assert ok.json()["deleted"] is True
         me = client.get("/v1/me", headers=h)
         assert me.status_code == 401
+
+
+def test_magic_link_recovery_and_enumeration_safe(tmp_path, monkeypatch):
+    client, h, tenant_id, sent = _setup(tmp_path, monkeypatch)
+    with client:
+        # unknown email: same 202, no email sent
+        r = client.post("/v1/identity/magic-link",
+                        json={"email": "nobody@example.com"})
+        assert r.status_code == 202 and "link" not in sent
+        # claim + verify, then recovery without auth sends a fresh link
+        client.post("/v1/identity/magic-link", headers=h,
+                    json={"email": "owner@example.com"})
+        token = sent["link"].split("magic=")[1]
+        assert client.post("/v1/identity/magic-link/verify",
+                           json={"token": token}).status_code == 200
+        sent.clear()
+        r = client.post("/v1/identity/magic-link",
+                        json={"email": "owner@example.com"})
+        assert r.status_code == 202 and "link" in sent
+        bad = client.post("/v1/identity/magic-link", headers=h,
+                          json={"email": "not-an-email"})
+        assert bad.status_code == 422
