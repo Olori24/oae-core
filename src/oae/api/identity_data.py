@@ -139,7 +139,7 @@ def request_magic_link(body: MagicLinkRequest, request: Request):
             detail="Email sign-in is not set up on this server yet.")
     try:
         rate_limiter.enforce(scope="magic_link",
-                             subject=request.client.host if request.client else "?",
+                             subject=f"{email}:{(request.client.host if request.client else '?')}",
                              limit=5)
     except RateLimitExceeded:
         raise HTTPException(status_code=429, detail="Too many requests. Retry shortly.")
