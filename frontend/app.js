@@ -1,3 +1,8 @@
+// Magic-link sign-in: verify token, session cookie authenticates API.
+(async()=>{try{const m=new URLSearchParams(location.search).get('magic');if(!m)return;
+history.replaceState(null,'',location.pathname);
+const r=await fetch('/v1/identity/magic-link/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:m})});
+if(r.ok){location.reload();}}catch(e){}})();
 (() => {
   const POLL_INTERVAL = 3500;
   const state = { key: "", jobs: [], tenant: null, pollTimer: null, createKey: "" };
@@ -532,7 +537,11 @@
         showWelcome();
       });
     } else {
-      showWelcome();
+      // Magic-link / signed-in session cookie: no key paste needed.
+      api("/v1/me").then(async (tenant) => {
+        state.tenant = tenant;
+        await enterWorkspace();
+      }).catch(() => showWelcome());
     }
   }
 

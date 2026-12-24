@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import Depends, HTTPException, Security, status
+from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from oae.api.config import settings
@@ -194,6 +194,7 @@ def _lookup_api_key(conn, prefix: str):
 def require_principal(
     credentials: HTTPAuthorizationCredentials | str | None = Security(_bearer_scheme),
     _conn=Depends(lambda: None),
+    request: Request = None,  # type: ignore[assignment]
 ) -> TenantPrincipal:
     if isinstance(credentials, HTTPAuthorizationCredentials):
         authorization = (
@@ -204,6 +205,16 @@ def require_principal(
     else:
         authorization = credentials
     if not authorization or not authorization.startswith("Bearer "):
+        # Signed-in browser session (magic-link / one-click consent).
+        # Cookie is HttpOnly + SameSite=Lax, so cross-site POSTs do not
+        # carry it; bearer keys remain the API/MCP path.
+        if request is not None and request.cookies.get("oae_session"):
+            from oae.api.oauth import ensure_oauth_tables, session_principal
+            ensure_oauth_tables()
+            with db(statement_timeout_ms=10000) as owned:
+                principal = session_principal(request, owned)
+            if principal is not None and principal.role in _PRINCIPAL_ROLES:
+                return principal
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer API key required",
@@ -261,8 +272,9 @@ def require_principal(
 
 def require_tenant(
     credentials: HTTPAuthorizationCredentials | str | None = Security(_bearer_scheme),
+    request: Request = None,  # type: ignore[assignment]
 ) -> str:
-    return require_principal(credentials).tenant_id
+    return require_principal(credentials, request=request).tenant_id
 
 
 def _require_scope(principal: TenantPrincipal, scope: str) -> None:
