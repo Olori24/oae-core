@@ -495,3 +495,5 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline-color:var(--tea
 .skip-link:focus{left:0}
 :focus-visible{outline:3px solid #c9a227;outline-offset:2px}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+@media(max-width:760px){.button{min-height:44px}.nav-item{min-height:44px}.button-quiet{min-height:44px}}
