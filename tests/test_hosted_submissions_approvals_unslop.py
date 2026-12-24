@@ -166,7 +166,7 @@ def test_approvals_bar_and_owner_submissions_ui():
     assert "Another approver must decide this one." in PROMPT_JS
     assert 'aria-live", "polite"' in PROMPT_JS
     assert ".oae-approval-primary{min-height:44px" in PROMPT_CSS
-    assert "CUSTOMER ORDERS &amp; BOOKINGS" in PROMPT_JS
+    assert "OWNER DASHBOARD" in PROMPT_JS
     assert "Mark done" in PROMPT_JS
     assert "/submissions" in PROMPT_JS
 
@@ -181,7 +181,7 @@ def test_unslop_glyph_layout_motion_sweep():
     assert "transition:background" not in COMMAND_CSS
     assert "transition: background" not in APP_CSS
     assert 'content:"✓"' not in APP_CSS
-    assert "oae-core-shell-v15" in (ROOT / "frontend/sw.js").read_text()
+    assert "oae-core-shell-v16" in (ROOT / "frontend/sw.js").read_text()
 
 
 def test_fast_iterate_reuses_verified_build_and_skips_critique(tmp_path, monkeypatch):

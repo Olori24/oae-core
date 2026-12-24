@@ -704,23 +704,51 @@
       return;
     }
     const submissions = state.submissions.submissions || [];
+    const a = state.submissions.analytics || {};
+    const money = (v) => "\u20a6" + Number(v || 0).toLocaleString();
+    const liveUrl = mission.live_url || (location.origin + (state.submissions.share?.live_path || ""));
+    const shareText = (state.submissions.share?.share_text || "Order here: {url}").replace("{url}", liveUrl);
+    const waShare = "https://wa.me/?text=" + encodeURIComponent(shareText);
+    const nextActions = { pending: [["confirmed", "Confirm"], ["cancelled", "Cancel"]],
+      confirmed: [["done", "Mark done"], ["cancelled", "Cancel"]] };
     box.hidden = false;
-    box.innerHTML = `<p class="oae-pm-kicker">CUSTOMER ORDERS &amp; BOOKINGS</p>
-      <p class="oae-pm-sub">${state.submissions.pending_count} pending · ₦${Number(state.submissions.total_ngn || 0).toLocaleString()} total. Only your workspace can see these details.</p>
+    box.innerHTML = `<p class="oae-pm-kicker">OWNER DASHBOARD \u00b7 ORDERS &amp; BOOKINGS</p>
+      <div class="oae-pm-stats">
+        <div><strong>${money(a.revenue_today_ngn)}</strong><span>Today (${a.today_count || 0})</span></div>
+        <div><strong>${money(a.revenue_7d_ngn)}</strong><span>Last 7 days</span></div>
+        <div><strong>${money(a.revenue_total_ngn)}</strong><span>All time</span></div>
+        <div><strong>${a.pending_count || 0}</strong><span>Pending</span></div>
+        <div><strong>${money(a.avg_value_ngn)}</strong><span>Avg value</span></div>
+      </div>
+      ${(a.top_items || []).length ? `<p class="oae-pm-sub">Top sellers: ${a.top_items.map((t) => `${esc(t.name)} \u00d7${t.quantity}`).join(" \u00b7 ")}</p>` : ""}
+      <p class="oae-pm-sub">${a.orders_count || 0} orders \u00b7 ${a.bookings_count || 0} bookings \u00b7 ${a.done_count || 0} done. Only your workspace sees customer details.</p>
+      <div class="oae-pm-share">
+        <a class="oae-pm-secondary" href="${esc(waShare)}" target="_blank" rel="noopener">Share on WhatsApp</a>
+        <button type="button" class="oae-pm-secondary" data-copy-live>Copy live link</button>
+      </div>
       ${submissions.length ? submissions.slice(0, 20).map((item) => `
         <div class="oae-pm-submission">
-          <span><strong>${esc(item.customer_name)}</strong> · ${esc(item.phone)}<br>
-          <span class="oae-pm-sub">${esc((item.items || []).map((x) => `${x.quantity} × ${x.name}`).join(", "))}${item.scheduled_date ? ` · ${esc(item.scheduled_date)}` : ""} · ₦${Number(item.total_ngn || 0).toLocaleString()}${(item.shipping_ngn || item.vat_ngn) ? ` (items ₦${Number(item.subtotal_ngn || 0).toLocaleString()} + shipping ₦${Number(item.shipping_ngn || 0).toLocaleString()}${item.shipping_zone ? ` ${esc(item.shipping_zone)}` : ""} + VAT ₦${Number(item.vat_ngn || 0).toLocaleString()})` : ""} · ${esc(item.status)}</span></span>
-          ${item.status === "pending" ? `<button type="button" class="oae-pm-secondary" data-submission-done="${esc(item.id)}">Mark done</button>` : ""}
-        </div>`).join("") : '<p class="oae-pm-sub">No customer submissions yet. Share the live app link and orders will appear here.</p>'}`;
-    box.querySelectorAll("[data-submission-done]").forEach((button) => {
+          <span><strong>${esc(item.customer_name)}</strong> \u00b7 ${esc(item.phone)}<br>
+          <span class="oae-pm-sub">${esc((item.items || []).map((x) => `${x.quantity} \u00d7 ${x.name}`).join(", "))}${item.scheduled_date ? ` \u00b7 ${esc(item.scheduled_date)}` : ""} \u00b7 ${money(item.total_ngn)} \u00b7 ${esc(item.status)}</span></span>
+          <span class="oae-pm-actions">
+            ${item.whatsapp_url ? `<a class="oae-pm-secondary" href="${esc(item.whatsapp_url)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
+            ${(nextActions[item.status] || []).map(([st, label]) =>
+              `<button type="button" class="oae-pm-secondary" data-submission-status="${esc(item.id)}" data-status="${st}">${label}</button>`).join("")}
+          </span>
+        </div>`).join("") : '<p class="oae-pm-sub">No customer submissions yet. Share the live link on WhatsApp and orders will appear here.</p>'}`;
+    const copyBtn = box.querySelector("[data-copy-live]");
+    if (copyBtn) copyBtn.onclick = async () => {
+      try { await navigator.clipboard.writeText(liveUrl); copyBtn.textContent = "Copied"; }
+      catch { copyBtn.textContent = liveUrl; }
+    };
+    box.querySelectorAll("[data-submission-status]").forEach((button) => {
       button.onclick = async () => {
         button.disabled = true;
-        button.textContent = "Saving…";
+        button.textContent = "Saving\u2026";
         try {
-          await api(`/v1/prompt-missions/${encodeURIComponent(mission.id)}/submissions/${encodeURIComponent(button.dataset.submissionDone)}`, {
+          await api(`/v1/prompt-missions/${encodeURIComponent(mission.id)}/submissions/${encodeURIComponent(button.dataset.submissionStatus)}`, {
             method: "PATCH", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "done" }), retrySafe: true,
+            body: JSON.stringify({ status: button.dataset.status }), retrySafe: true,
           });
           await refreshSubmissions(true);
         } catch (e) { message(`Could not update submission: ${e.message}`); }
