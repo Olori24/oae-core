@@ -359,6 +359,121 @@
         "title": "BrainConfigWrite",
         "type": "object"
       },
+      "BrandingPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "accent": {
+            "anyOf": [
+              {
+                "maxLength": 7,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accent"
+          },
+          "announcement": {
+            "anyOf": [
+              {
+                "maxLength": 240,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Announcement"
+          },
+          "business_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Name"
+          },
+          "tagline": {
+            "anyOf": [
+              {
+                "maxLength": 180,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tagline"
+          },
+          "whatsapp_phone": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Phone"
+          }
+        },
+        "title": "BrandingPatch",
+        "type": "object"
+      },
+      "CatalogueItemPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Detail",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "price_ngn": {
+            "maximum": 100000000.0,
+            "minimum": 0.0,
+            "title": "Price Ngn",
+            "type": "integer"
+          },
+          "stock": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stock"
+          }
+        },
+        "required": [
+          "name",
+          "price_ngn"
+        ],
+        "title": "CatalogueItemPatch",
+        "type": "object"
+      },
       "ChangeSetSyncRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1015,6 +1130,18 @@
       "HostedSubmissionStatus": {
         "additionalProperties": false,
         "properties": {
+          "payment_status": {
+            "anyOf": [
+              {
+                "pattern": "^(unpaid|link_sent|paid|refunded)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Status"
+          },
           "status": {
             "pattern": "^(pending|confirmed|done|cancelled)$",
             "title": "Status",
@@ -1365,6 +1492,36 @@
         "title": "MessageCreate",
         "type": "object"
       },
+      "NotificationsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "owner_email": {
+            "anyOf": [
+              {
+                "maxLength": 254,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Email"
+          }
+        },
+        "title": "NotificationsPatch",
+        "type": "object"
+      },
       "OAuthStart": {
         "additionalProperties": false,
         "properties": {
@@ -1376,6 +1533,104 @@
           }
         },
         "title": "OAuthStart",
+        "type": "object"
+      },
+      "OwnerBusinessPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "branding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrandingPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "catalogue": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CatalogueItemPatch"
+                },
+                "maxItems": 60,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalogue"
+          },
+          "hidden_items": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 60,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hidden Items"
+          },
+          "notifications": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationsPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "payment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaymentPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "OwnerBusinessPatch",
+        "type": "object"
+      },
+      "PaymentPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "default": "test",
+            "pattern": "^(test|live)$",
+            "title": "Mode",
+            "type": "string"
+          },
+          "payment_link_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Link Url"
+          },
+          "provider": {
+            "default": "Paystack",
+            "pattern": "^Paystack$",
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "title": "PaymentPatch",
         "type": "object"
       },
       "PlanRequest": {
@@ -6542,6 +6797,104 @@
           }
         ],
         "summary": "Approve Prompt Mission",
+        "tags": [
+          "prompt-missions"
+        ]
+      }
+    },
+    "/v1/prompt-missions/{mission_id}/business": {
+      "get": {
+        "operationId": "get_owner_business_v1_prompt_missions__mission_id__business_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Owner Business",
+        "tags": [
+          "prompt-missions"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_owner_business_v1_prompt_missions__mission_id__business_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mission_id",
+            "required": true,
+            "schema": {
+              "title": "Mission Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBusinessPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Patch Owner Business",
         "tags": [
           "prompt-missions"
         ]

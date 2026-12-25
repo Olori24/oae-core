@@ -711,6 +711,12 @@
     const waShare = "https://wa.me/?text=" + encodeURIComponent(shareText);
     const nextActions = { pending: [["confirmed", "Confirm"], ["cancelled", "Cancel"]],
       confirmed: [["done", "Mark done"], ["cancelled", "Cancel"]] };
+    const biz = state.submissions.business || {};
+    const bs = biz.settings || {};
+    const branding = bs.branding || {};
+    const payment = biz.payment || {};
+    const notif = biz.notifications || {};
+    const catalogue = biz.catalogue || [];
     box.hidden = false;
     box.innerHTML = `<p class="oae-pm-kicker">OWNER DASHBOARD \u00b7 ORDERS &amp; BOOKINGS</p>
       <div class="oae-pm-stats">
@@ -726,14 +732,49 @@
         <a class="oae-pm-secondary" href="${esc(waShare)}" target="_blank" rel="noopener">Share on WhatsApp</a>
         <button type="button" class="oae-pm-secondary" data-copy-live>Copy live link</button>
       </div>
+      <details class="oae-pm-business">
+        <summary>Owner controls — catalogue, stock, branding, Paystack, alerts</summary>
+        <p class="oae-pm-sub">Edit and save: your live link updates immediately. Payment: ${payment.ready ? `Paystack ${esc(payment.mode)} link ready` : "add a Paystack payment link"} · Alerts: ${notif.ready ? "email ready" : "add owner email"}. Never paste a secret key.</p>
+        <div class="oae-pm-form-grid">
+          <label>Business name<input data-biz="business_name" value="${esc(branding.business_name || "")}"></label>
+          <label>Tagline<input data-biz="tagline" value="${esc(branding.tagline || "")}"></label>
+          <label>Accent<input data-biz="accent" type="color" value="${esc(branding.accent || "#e8c476")}"></label>
+          <label>Announcement<input data-biz="announcement" value="${esc(branding.announcement || "")}"></label>
+          <label>WhatsApp phone<input data-biz="whatsapp_phone" value="${esc(branding.whatsapp_phone || "")}" placeholder="0803..."></label>
+          <label>Owner email for new orders<input data-biz="owner_email" type="email" value="${esc(notif.owner_email || "")}" placeholder="you@example.com"></label>
+          <label>Paystack payment link<input data-biz="payment_link_url" value="${esc(payment.payment_link_url || "")}" placeholder="https://paystack.com/pay/..."></label>
+          <label>Paystack mode<select data-biz="payment_mode"><option value="test" ${payment.mode === "test" ? "selected" : ""}>Test</option><option value="live" ${payment.mode === "live" ? "selected" : ""}>Live</option></select></label>
+        </div>
+        <div class="oae-pm-catalogue">
+          ${catalogue.map((item, i) => `<div class="oae-pm-cat-row" data-cat-row="${i}">
+            <input data-cat="name" value="${esc(item.name)}" aria-label="Item name">
+            <input data-cat="price_ngn" type="number" min="0" value="${Number(item.price_ngn || 0)}" aria-label="Price">
+            <input data-cat="stock" type="number" min="0" value="${item.stock == null ? "" : Number(item.stock)}" placeholder="Stock ∞" aria-label="Stock">
+            <input data-cat="detail" value="${esc(item.detail || "")}" aria-label="Detail">
+            <label class="oae-pm-check"><input data-cat="active" type="checkbox" checked> Live</label>
+          </div>`).join("")}
+          <div class="oae-pm-cat-row" data-cat-row="new">
+            <input data-cat="name" value="" placeholder="New item" aria-label="New item name">
+            <input data-cat="price_ngn" type="number" min="0" value="" placeholder="Price" aria-label="New price">
+            <input data-cat="stock" type="number" min="0" value="" placeholder="Stock" aria-label="New stock">
+            <input data-cat="detail" value="" placeholder="Detail" aria-label="New detail">
+            <label class="oae-pm-check"><input data-cat="active" type="checkbox" checked> Live</label>
+          </div>
+        </div>
+        ${(biz.inventory?.low_stock || []).length ? `<p class="oae-pm-sub">Low stock: ${biz.inventory.low_stock.map((x) => `${esc(x.name)} (${x.stock})`).join(" · ")}</p>` : ""}
+        ${(biz.inventory?.sold_out || []).length ? `<p class="oae-pm-sub">Sold out: ${biz.inventory.sold_out.map((x) => esc(x.name)).join(" · ")}</p>` : ""}
+        <button type="button" class="oae-pm-primary" data-save-business>Save owner controls</button>
+        <span class="oae-pm-sub" data-business-msg></span>
+      </details>
       ${submissions.length ? submissions.slice(0, 20).map((item) => `
         <div class="oae-pm-submission">
           <span><strong>${esc(item.customer_name)}</strong> \u00b7 ${esc(item.phone)}<br>
-          <span class="oae-pm-sub">${esc((item.items || []).map((x) => `${x.quantity} \u00d7 ${x.name}`).join(", "))}${item.scheduled_date ? ` \u00b7 ${esc(item.scheduled_date)}` : ""} \u00b7 ${money(item.total_ngn)} \u00b7 ${esc(item.status)}</span></span>
+          <span class="oae-pm-sub">${esc((item.items || []).map((x) => `${x.quantity} \u00d7 ${x.name}`).join(", "))}${item.scheduled_date ? ` \u00b7 ${esc(item.scheduled_date)}` : ""} \u00b7 ${money(item.total_ngn)} \u00b7 ${esc(item.status)} \u00b7 ${esc(item.payment_status || "unpaid")}${item.payment_reference ? ` \u00b7 ${esc(item.payment_reference)}` : ""}</span></span>
           <span class="oae-pm-actions">
             ${item.whatsapp_url ? `<a class="oae-pm-secondary" href="${esc(item.whatsapp_url)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
             ${(nextActions[item.status] || []).map(([st, label]) =>
               `<button type="button" class="oae-pm-secondary" data-submission-status="${esc(item.id)}" data-status="${st}">${label}</button>`).join("")}
+            ${item.payment_status !== "paid" ? `<button type="button" class="oae-pm-secondary" data-mark-paid="${esc(item.id)}" data-status="${esc(item.status)}">Mark paid</button>` : ""}
           </span>
         </div>`).join("") : '<p class="oae-pm-sub">No customer submissions yet. Share the live link on WhatsApp and orders will appear here.</p>'}`;
     const copyBtn = box.querySelector("[data-copy-live]");
@@ -741,6 +782,51 @@
       try { await navigator.clipboard.writeText(liveUrl); copyBtn.textContent = "Copied"; }
       catch { copyBtn.textContent = liveUrl; }
     };
+    const saveBiz = box.querySelector("[data-save-business]");
+    if (saveBiz) saveBiz.onclick = async () => {
+      const val = (name) => box.querySelector(`[data-biz="${name}"]`)?.value?.trim() || "";
+      const rows = [...box.querySelectorAll("[data-cat-row]")].map((row) => {
+        const get = (n) => row.querySelector(`[data-cat="${n}"]`);
+        return { name: get("name").value.trim(), price_ngn: Number(get("price_ngn").value || 0),
+          detail: get("detail").value.trim(),
+          stock: get("stock").value === "" ? null : Number(get("stock").value),
+          active: get("active").checked };
+      }).filter((r) => r.name);
+      saveBiz.disabled = true; saveBiz.textContent = "Saving…";
+      try {
+        await api(`/v1/prompt-missions/${encodeURIComponent(mission.id)}/business`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            branding: { business_name: val("business_name"), tagline: val("tagline"),
+              accent: val("accent"), announcement: val("announcement"),
+              whatsapp_phone: val("whatsapp_phone") },
+            catalogue: rows,
+            notifications: { owner_email: val("owner_email") || null, enabled: true },
+            payment: { provider: "Paystack", mode: val("payment_mode") || "test",
+              payment_link_url: val("payment_link_url") || null },
+          }), retrySafe: true,
+        });
+        await refreshSubmissions(true);
+        message("Owner controls saved — live app updated.");
+      } catch (e) {
+        const msg = box.querySelector("[data-business-msg]");
+        if (msg) msg.textContent = e.message;
+        saveBiz.disabled = false; saveBiz.textContent = "Save owner controls";
+      }
+    };
+    box.querySelectorAll("[data-mark-paid]").forEach((button) => {
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await api(`/v1/prompt-missions/${encodeURIComponent(mission.id)}/submissions/${encodeURIComponent(button.dataset.markPaid)}`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: button.dataset.status, payment_status: "paid" }),
+            retrySafe: true,
+          });
+          await refreshSubmissions(true);
+        } catch (e) { message(`Could not mark paid: ${e.message}`); }
+      };
+    });
     box.querySelectorAll("[data-submission-status]").forEach((button) => {
       button.onclick = async () => {
         button.disabled = true;

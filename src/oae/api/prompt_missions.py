@@ -51,10 +51,21 @@ from oae.api.hosted_submissions import (
     create_submission,
     list_submissions,
     price_submission,
+    set_notification_status,
     set_submission_status,
     submission_analytics,
     valid_slug,
     whatsapp_link,
+)
+from oae.api.owner_business import (
+    OwnerBusinessPatch,
+    apply_business_patch,
+    business_settings,
+    inventory_map,
+    notification_readiness,
+    notify_owner,
+    payment_readiness,
+    sync_inventory,
 )
 from oae.api.rate_limits import RateLimitExceeded, rate_limiter
 from oae.api.workspace_manager import WorkspaceManager
@@ -117,6 +128,8 @@ class PromptMissionDecision(BaseModel):
 class HostedSubmissionStatus(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: str = Field(pattern="^(pending|confirmed|done|cancelled)$")
+    payment_status: str | None = Field(
+        default=None, pattern="^(unpaid|link_sent|paid|refunded)$")
 
 
 def _now() -> str:
@@ -164,12 +177,20 @@ _SQLITE_DDL = (
         phone TEXT NOT NULL, items TEXT NOT NULL, total_ngn INTEGER NOT NULL DEFAULT 0,
         subtotal_ngn INTEGER, shipping_ngn INTEGER NOT NULL DEFAULT 0,
         vat_ngn INTEGER NOT NULL DEFAULT 0, shipping_zone TEXT,
+        customer_email TEXT, payment_status TEXT NOT NULL DEFAULT 'unpaid',
+        payment_reference TEXT, payment_url TEXT,
+        notification_status TEXT NOT NULL DEFAULT 'not_sent',
         scheduled_date TEXT, status TEXT NOT NULL DEFAULT 'pending',
         idempotency_key TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         UNIQUE (slug, idempotency_key), UNIQUE (tenant_id, id)
     )""",
     "CREATE INDEX IF NOT EXISTS idx_hosted_submissions_tenant_mission_created "
     "ON hosted_submissions(tenant_id, mission_id, created_at DESC)",
+    """CREATE TABLE IF NOT EXISTS mission_inventory (
+        tenant_id TEXT NOT NULL, mission_id TEXT NOT NULL,
+        item_name TEXT NOT NULL, stock INTEGER NOT NULL CHECK (stock >= 0),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, mission_id, item_name))""",
     "CREATE INDEX IF NOT EXISTS idx_prompt_missions_tenant_created "
     "ON prompt_missions(tenant_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_prompt_mission_events_mission_seq "
@@ -203,6 +224,11 @@ def _ensure_tables() -> None:
                 ("shipping_ngn", "ALTER TABLE hosted_submissions ADD COLUMN shipping_ngn INTEGER NOT NULL DEFAULT 0"),
                 ("vat_ngn", "ALTER TABLE hosted_submissions ADD COLUMN vat_ngn INTEGER NOT NULL DEFAULT 0"),
                 ("shipping_zone", "ALTER TABLE hosted_submissions ADD COLUMN shipping_zone TEXT"),
+                ("customer_email", "ALTER TABLE hosted_submissions ADD COLUMN customer_email TEXT"),
+                ("payment_status", "ALTER TABLE hosted_submissions ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'"),
+                ("payment_reference", "ALTER TABLE hosted_submissions ADD COLUMN payment_reference TEXT"),
+                ("payment_url", "ALTER TABLE hosted_submissions ADD COLUMN payment_url TEXT"),
+                ("notification_status", "ALTER TABLE hosted_submissions ADD COLUMN notification_status TEXT NOT NULL DEFAULT 'not_sent'"),
             ):
                 if col not in cols:
                     conn.execute(ddl)
@@ -1798,21 +1824,65 @@ _BADGES = ("Most popular", "New", "Best value", "Premium", "", "Limited", "", "R
 _CATEGORIES = ("Featured", "Essentials", "Premium", "Everyday")
 
 
-def _catalog_items(mission: dict[str, Any],
-                   spec: DomainSpec) -> list[tuple[str, int, str]]:
+def _catalog_entries(mission: dict[str, Any],
+                     spec: DomainSpec) -> list[dict[str, Any]]:
+    """Effective catalogue: generated defaults + owner edits + stock.
+
+    Owner catalogue rows override price/detail/active/stock by name and
+    can add new items; hidden_items removes defaults. Inventory table
+    values win over the brief snapshot after orders decrement stock.
+    """
     custom = [
-        (str(i.get("name") or ""), int(i.get("price") or 0),
-         str(i.get("detail") or "Added at your request"))
+        {"name": str(i.get("name") or ""), "price_ngn": int(i.get("price") or 0),
+         "detail": str(i.get("detail") or "Added at your request"),
+         "stock": None, "active": True}
         for i in ((mission.get("brief") or {}).get("custom_items") or [])
         if str(i.get("name") or "").strip()
     ]
-    seen: set[str] = set()
-    out: list[tuple[str, int, str]] = []
-    for item in (*spec.items, *custom, *_EXTRA_ITEMS.get(spec.key, ())):
-        if item[0].lower() not in seen:
-            seen.add(item[0].lower())
-            out.append(item)
+    entries: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    base_rows = [*spec.items,
+                 *[(c["name"], c["price_ngn"], c["detail"]) for c in custom],
+                 *_EXTRA_ITEMS.get(spec.key, ())]
+    for name, price, detail in base_rows:
+        key = str(name).lower()
+        if key not in entries:
+            entries[key] = {"name": str(name), "price_ngn": int(price),
+                            "detail": str(detail), "stock": None, "active": True}
+            order.append(key)
+    settings = business_settings(mission)
+    hidden = {str(x).lower() for x in settings["hidden_items"]}
+    for item in settings["catalogue"]:
+        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+            continue
+        key = str(item["name"]).lower()
+        base = entries.get(key, {"name": str(item["name"]), "detail": "", "stock": None})
+        entries[key] = {
+            "name": str(item["name"]),
+            "price_ngn": int(item.get("price_ngn") or 0),
+            "detail": str(item.get("detail") or base.get("detail") or ""),
+            "stock": item.get("stock"),
+            "active": item.get("active", True) is not False,
+        }
+        if key not in order:
+            order.append(key)
+    stock = inventory_map(str(mission.get("tenant_id") or ""), str(mission.get("id") or "")) \
+        if mission.get("tenant_id") and mission.get("id") else {}
+    out = []
+    for key in order:
+        row = entries[key]
+        if key in hidden or not row["active"]:
+            continue
+        if row["name"] in stock:
+            row = {**row, "stock": stock[row["name"]]}
+        out.append(row)
     return out
+
+
+def _catalog_items(mission: dict[str, Any],
+                   spec: DomainSpec) -> list[tuple[str, int, str]]:
+    return [(r["name"], int(r["price_ngn"]), r["detail"])
+            for r in _catalog_entries(mission, spec)]
 
 
 def _item_meta(index: int) -> dict[str, Any]:
@@ -1957,19 +2027,23 @@ def _catalog_toolbar(spec: DomainSpec) -> str:
 
 
 def _item_card(name: str, price: int, detail: str, index: int,
-               button_html: str) -> str:
+               button_html: str, stock: int | None = None) -> str:
     meta = _item_meta(index)
     initials = html.escape("".join(w[0] for w in name.split()[:2]).upper())
     badge = (f'<span class="badge">{html.escape(meta["badge"])}</span>'
              if meta["badge"] else "")
     search = html.escape(f"{name} {detail} {meta['category']}".lower(),
                          quote=True)
+    stock_html = ""
+    if stock is not None:
+        stock_html = (" · <b>Sold out</b>" if stock <= 0 else
+                      f" · Only {stock} left" if stock <= 5 else f" · {stock} in stock")
     return f"""<article class="item-card" data-search="{search}"
 data-category="{meta["category"]}" data-price="{price}">
 <div class="thumb" aria-hidden="true">{initials}</div>
 <div class="item-main"><div class="item-head"><b>{html.escape(name, quote=False)}</b>{badge}</div>
 <p class="muted">{html.escape(detail, quote=False)}</p>
-<p class="meta">★ {meta["rating"]} ({meta["reviews"]} reviews) · {meta["category"]}</p>
+<p class="meta">★ {meta["rating"]} ({meta["reviews"]} reviews) · {meta["category"]}{stock_html}</p>
 <div class="item-foot"><b class="price">{_price_ngn(price)}</b>{button_html}</div>
 </div></article>"""
 
@@ -2107,13 +2181,16 @@ def _domain_body_and_script(
             .replace("__SAVING_NGN__", str(_SOLAR_SAVING_PER_PANEL_NGN))
         )
         return body, script
-    catalog = _catalog_items(mission, spec)
+    entries = _catalog_entries(mission, spec)
     if spec.mode == "order":
         items_html = "".join(
-            _item_card(name, price, detail, i,
-                       f'<button class="ghost" data-add="{esc(name)}" '
-                       f'data-price="{price}">Add to order</button>')
-            for i, (name, price, detail) in enumerate(catalog)
+            _item_card(r["name"], int(r["price_ngn"]), r["detail"], i,
+                       ('<button class="ghost" disabled>Sold out</button>'
+                        if r.get("stock") is not None and int(r["stock"]) <= 0 else
+                        f'<button class="ghost" data-add="{esc(r["name"])}" '
+                        f'data-price="{int(r["price_ngn"])}">Add to order</button>'),
+                       stock=r.get("stock"))
+            for i, r in enumerate(entries)
         )
         commerce = _commerce_config(mission)
         checkout_html = ""
@@ -2126,12 +2203,16 @@ def _domain_body_and_script(
                 f'{_price_ngn(int(zone["fee_ngn"]))}</option>'
                 for zone in commerce["shipping"]["zones"]
             )
+            pay = payment_readiness(mission)
+            payment_note = (
+                f"Pay securely with Paystack ({pay['mode']} mode) — you get the "
+                "payment link after ordering." if pay["ready"] else
+                "Paystack test mode — add a payment link in OAE Owner controls "
+                "to collect payment. Never paste a secret key.")
             checkout_html = f"""
 <label>Delivery zone</label><select id="shippingZone">{zone_options}</select>
 <p class="muted" id="commerceBreakdown">VAT and shipping are calculated at checkout.</p>
-<p class="muted">{esc_text(commerce["payment"]["provider"])} Nigeria test mode —
-checkout placeholder, no live charge. Connect live credentials later in
-secure settings, never in chat.</p>
+<p class="muted">{esc_text(payment_note)}</p>
 <label><input type="checkbox" id="privacyConsent" required
 style="width:auto;min-height:auto"> I consent to my name and phone being used
 to fulfil this order (NDPA/GDPR). Marketing is separate and opt-in only.</label>"""
@@ -2154,6 +2235,7 @@ to fulfil this order (NDPA/GDPR). Marketing is separate and opt-in only.</label>
 <div class="quote" id="total">₦0</div>
 <form id="orderForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
 <label>Phone</label><input id="custPhone" required placeholder="+234 ...">
+<label>Email (optional, for receipt)</label><input id="custEmail" type="email" placeholder="you@example.com">
 {checkout_html}
 <button type="submit">{esc_text(spec.action)}</button><p class="muted" id="msg" role="status"></p></form></section>
 {admin_card}
@@ -2167,14 +2249,19 @@ to fulfil this order (NDPA/GDPR). Marketing is separate and opt-in only.</label>
         return body, script
     # Booking mode: catalogue with prices, a booking form, an admin desk.
     items_html = "".join(
-        _item_card(name, price, detail, i,
-                   f'<button class="ghost" data-select="{esc(name)}">Select</button>')
-        for i, (name, price, detail) in enumerate(catalog)
+        _item_card(r["name"], int(r["price_ngn"]), r["detail"], i,
+                   ('<button class="ghost" disabled>Sold out</button>'
+                    if r.get("stock") is not None and int(r["stock"]) <= 0 else
+                    f'<button class="ghost" data-select="{esc(r["name"])}">Select</button>'),
+                   stock=r.get("stock"))
+        for i, r in enumerate(entries)
     )
     options_html = "".join(
-        f'<option value="{esc(name)}" data-price="{price}">'
-        f"{esc_text(name)} — {_price_ngn(price)}</option>"
-        for name, price, detail in catalog
+        f'<option value="{esc(r["name"])}" data-price="{int(r["price_ngn"])}"'
+        f'{" disabled" if r.get("stock") is not None and int(r["stock"]) <= 0 else ""}>'
+        f"{esc_text(r['name'])} — {_price_ngn(int(r['price_ngn']))}"
+        f"{' (sold out)' if r.get('stock') is not None and int(r['stock']) <= 0 else ''}</option>"
+        for r in entries
     )
     body = f"""
 <div class="grid">
@@ -2184,6 +2271,7 @@ to fulfil this order (NDPA/GDPR). Marketing is separate and opt-in only.</label>
 <section class="card"><h2>{esc_text(spec.action)}</h2>
 <form id="bookingForm"><label>Your name</label><input id="custName" required placeholder="Adaeze Okafor">
 <label>Phone</label><input id="custPhone" required placeholder="+234 ...">
+<label>Email (optional)</label><input id="custEmail" type="email" placeholder="you@example.com">
 <label>{esc_text(spec.catalog_title)}</label><select id="itemSelect">{options_html}</select>
 <label>{esc_text(spec.date_label)}</label><input id="custDate" type="date" required>
 <label>Preferred time</label><select id="custTime">
@@ -2221,6 +2309,8 @@ def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
         spec.default_name.lower(), brief_name.lower()
     }:
         name = explicit_name
+    elif str(business_settings(mission)["branding"].get("business_name") or "").strip():
+        name = str(business_settings(mission)["branding"]["business_name"]).strip()
     elif mission_name.lower() not in generic:
         name = mission_name
     elif brief_name.lower() not in generic:
@@ -2240,8 +2330,10 @@ def render_preview_html(mission: dict[str, Any], build: dict[str, Any]) -> str:
     announce_html = (
         f'<p class="sub" role="status"><b>{html.escape(announcement, quote=False)}</b></p>'
         if announcement else "")
-    if brief.get("whatsapp_button"):
-        announce_html += ('<p><a class="wa-btn" href="https://wa.me/" '
+    wa_phone = str(business_settings(mission)["branding"].get("whatsapp_phone") or "")
+    wa_url = whatsapp_link(wa_phone, f"Hello {name}, I want to order.") if wa_phone else None
+    if wa_url:
+        announce_html += (f'<p><a class="wa-btn" href="{html.escape(wa_url, quote=True)}" '
                           'target="_blank" rel="noopener">Order on WhatsApp</a></p>')
     # update_notes are owner-private correction summaries (legacy rows
     # hold the raw prompt verbatim): never render them on the public
@@ -2937,6 +3029,90 @@ def _require_submission_reader(principal: TenantPrincipal) -> TenantPrincipal:
     return principal
 
 
+def _business_payload(mission: dict[str, Any]) -> dict[str, Any]:
+    spec = _app_spec(mission)
+    entries = _catalog_entries(mission, spec)
+    return {
+        "settings": business_settings(mission),
+        "catalogue": entries,
+        "inventory": {
+            "tracked_count": sum(1 for r in entries if r.get("stock") is not None),
+            "low_stock": [r for r in entries if r.get("stock") is not None and 0 < int(r["stock"]) <= 5],
+            "sold_out": [r for r in entries if r.get("stock") is not None and int(r["stock"]) <= 0],
+        },
+        "payment": payment_readiness(mission),
+        "notifications": notification_readiness(mission),
+        "live_path": hosted_path(mission),
+    }
+
+
+def _rerender_live_app(mission: dict[str, Any]) -> None:
+    """Owner edit -> same live link updates immediately (no rebuild)."""
+    build = (mission.get("evidence") or {}).get("build") or {}
+    preview_html = render_preview_html(mission, build)
+    live_html = _hosted_live_html(preview_html)
+    slug = hosted_slug(mission)
+    catalog = _submission_catalog(mission)
+    commerce = _commerce_config(mission)
+    preview = dict((mission.get("evidence") or {}).get("preview") or {})
+    preview.update({
+        "slug": slug, "live_path": hosted_path(mission),
+        "submission_catalog": catalog,
+        "submission_commerce": commerce_summary(commerce) if commerce else None,
+    })
+    mission["evidence"]["preview"] = preview
+    _record_version(mission, live_html, catalog,
+                    commerce_summary(commerce) if commerce else None)
+    with db(mission["tenant_id"]) as conn:
+        conn.execute(
+            "UPDATE prompt_preview_artifacts SET html=?,sha256=? "
+            "WHERE mission_id=? AND tenant_id=?",
+            (preview_html, hashlib.sha256(preview_html.encode()).hexdigest(),
+             mission["id"], mission["tenant_id"]))
+        conn.execute(
+            "UPDATE hosted_apps SET html=?,sha256=?,deployed_at=? "
+            "WHERE mission_id=? AND tenant_id=?",
+            (live_html, hashlib.sha256(live_html.encode()).hexdigest(), _now(),
+             mission["id"], mission["tenant_id"]))
+    _save_mission(mission)
+
+
+@router.get("/v1/prompt-missions/{mission_id}/business")
+def get_owner_business(
+    mission_id: str,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    principal = _require_submission_reader(principal)
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    return _business_payload(mission)
+
+
+@router.patch("/v1/prompt-missions/{mission_id}/business")
+def patch_owner_business(
+    mission_id: str,
+    data: OwnerBusinessPatch,
+    principal: TenantPrincipal = Depends(require_principal),
+):
+    principal = require_requester_principal(principal)
+    if principal.scopes is not None and "oae:write" not in principal.scopes:
+        raise HTTPException(status_code=403, detail="Insufficient scope: oae:write required")
+    mission = _get_mission(principal.tenant_id, mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail="Prompt mission not found")
+    settings = apply_business_patch(mission, data)
+    _ensure_tables()
+    sync_inventory(principal.tenant_id, mission_id, settings["catalogue"], _now())
+    _save_mission(mission)
+    if mission.get("status") == "preview_ready":
+        _rerender_live_app(mission)
+    _emit(mission, "owner.business_updated",
+          "Owner updated catalogue, branding, stock, payment or notifications.",
+          stage="deploy_preview", data={})
+    return _business_payload(mission)
+
+
 @router.get("/v1/prompt-missions/{mission_id}/submissions")
 def get_mission_submissions(
     mission_id: str,
@@ -2963,6 +3139,7 @@ def get_mission_submissions(
         "pending_count": analytics["pending_count"],
         "total_ngn": analytics["revenue_total_ngn"],
         "analytics": analytics,
+        "business": _business_payload(mission),
         "share": {
             "live_path": live_path,
             "whatsapp_share_url": "https://wa.me/?text=" + quote(share_text.replace("{url}", live_path)),
@@ -2981,9 +3158,13 @@ def update_mission_submission(
     principal = require_requester_principal(principal)
     if _get_mission(principal.tenant_id, mission_id) is None:
         raise HTTPException(status_code=404, detail="Prompt mission not found")
-    updated = set_submission_status(
-        principal.tenant_id, mission_id, submission_id, data.status, _now()
-    )
+    try:
+        updated = set_submission_status(
+            principal.tenant_id, mission_id, submission_id, data.status, _now(),
+            payment_status=data.payment_status,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="Submission not found")
     return updated
@@ -3031,6 +3212,8 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
     spec = _app_spec(mission)
     preview = (mission.get("evidence") or {}).get("preview") or {}
     catalog = preview.get("submission_catalog") if isinstance(preview, dict) else None
+    if (mission.get("brief") or {}).get("owner_business"):
+        catalog = _submission_catalog(mission)
     if isinstance(preview, dict) and "submission_catalog" in preview and catalog is None:
         raise HTTPException(
             status_code=409,
@@ -3057,16 +3240,30 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    submission, created = create_submission(
-        slug=slug,
-        mission=mission,
-        kind=kind,
-        data=data,
-        items=items,
-        total_ngn=total,
-        now=_now(),
-        breakdown=breakdown,
-    )
+    try:
+        submission, created = create_submission(
+            slug=slug,
+            mission=mission,
+            kind=kind,
+            data=data,
+            items=items,
+            total_ngn=total,
+            now=_now(),
+            breakdown=breakdown,
+            payment=payment_readiness(mission),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    notification = {"attempted": False, "sent": False}
+    if created:
+        notification = notify_owner(mission, submission)
+        set_notification_status(
+            mission["tenant_id"], submission["id"],
+            "sent" if notification.get("sent") else
+            "failed" if notification.get("attempted") else "not_configured")
+        submission["notification_status"] = (
+            "sent" if notification.get("sent") else
+            "failed" if notification.get("attempted") else "not_configured")
     if created:
         _emit(
             mission,
@@ -3089,6 +3286,10 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
         "vat_ngn": submission["vat_ngn"],
         "shipping_zone": submission["shipping_zone"],
         "created": created,
+        "payment_status": submission.get("payment_status"),
+        "payment_reference": submission.get("payment_reference"),
+        "payment_url": submission.get("payment_url"),
+        "notification_sent": bool(notification.get("sent")),
         "message": (
             "Order sent to the owner. Thank you."
             if submission["kind"] == "order"

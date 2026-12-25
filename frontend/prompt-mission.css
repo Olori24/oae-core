@@ -163,3 +163,15 @@ body.oae-pm-open{overflow:hidden}
 .oae-pm-share{margin:10px 0}
 .oae-pm-actions a,.oae-pm-share a{text-decoration:none}
 @media(max-width:760px){.oae-pm-stats{grid-template-columns:repeat(2,1fr)}.oae-pm-actions{width:100%}}
+
+/* Owner business controls */
+.oae-pm-business{border:1px solid rgba(232,196,118,.35);border-radius:14px;padding:12px;margin:12px 0}
+.oae-pm-business summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:800;color:#e8c476}
+.oae-pm-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:12px 0}
+.oae-pm-form-grid label,.oae-pm-cat-row{display:grid;gap:5px;font-size:12px;color:#a7bcb0}
+.oae-pm-form-grid input,.oae-pm-form-grid select,.oae-pm-cat-row input{min-height:44px;border-radius:10px;border:1px solid rgba(154,232,190,.25);background:#08170e;color:#f7f4ec;padding:9px 11px;font-size:16px;width:100%}
+.oae-pm-catalogue{display:grid;gap:8px;margin:12px 0}
+.oae-pm-cat-row{grid-template-columns:1.4fr .7fr .7fr 1.2fr auto;align-items:center}
+.oae-pm-check{display:flex!important;align-items:center;gap:6px;min-height:44px}
+.oae-pm-check input{width:20px!important;min-height:20px!important}
+@media(max-width:760px){.oae-pm-cat-row{grid-template-columns:1fr 1fr}.oae-pm-form-grid{grid-template-columns:1fr}}

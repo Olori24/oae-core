@@ -33,6 +33,7 @@ class HostedSubmissionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     customer_name: str = Field(min_length=2, max_length=120)
     phone: str = Field(min_length=7, max_length=32)
+    customer_email: str | None = Field(default=None, max_length=254)
     items: list[HostedSubmissionItem] = Field(min_length=1, max_length=20)
     scheduled_date: str | None = Field(default=None, max_length=10)
     details: dict[str, Any] = Field(default_factory=dict)
@@ -46,6 +47,14 @@ class HostedSubmissionCreate(BaseModel):
     def _phone_shape(cls, value: str) -> str:
         if not _PHONE_RE.fullmatch(value):
             raise ValueError("Enter a valid phone number")
+        return value
+
+    @field_validator("customer_email")
+    @classmethod
+    def _email_shape(cls, value: str | None) -> str | None:
+        value = (value or "").strip().lower() or None
+        if value and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+            raise ValueError("Enter a valid email")
         return value
 
     @field_validator("scheduled_date")
@@ -189,7 +198,8 @@ def price_submission(
 _COLUMNS = (
     "id,slug,mission_id,kind,customer_name,phone,items,total_ngn,"
     "scheduled_date,status,created_at,updated_at,"
-    "subtotal_ngn,shipping_ngn,vat_ngn,shipping_zone"
+    "subtotal_ngn,shipping_ngn,vat_ngn,shipping_zone,"
+    "customer_email,payment_status,payment_reference,payment_url,notification_status"
 )
 
 
@@ -216,7 +226,21 @@ def _row_to_submission(row: Any) -> dict[str, Any]:
         "shipping_ngn": int(row[13] or 0) if len(row) > 13 else 0,
         "vat_ngn": int(row[14] or 0) if len(row) > 14 else 0,
         "shipping_zone": row[15] if len(row) > 15 else None,
+        "customer_email": row[16] if len(row) > 16 else None,
+        "payment_status": str(row[17]) if len(row) > 17 and row[17] else "unpaid",
+        "payment_reference": row[18] if len(row) > 18 else None,
+        "payment_url": row[19] if len(row) > 19 else None,
+        "notification_status": str(row[20]) if len(row) > 20 and row[20] else "not_sent",
     }
+
+
+def _inventory_exists(conn: Any) -> bool:
+    try:
+        conn.execute(
+            "SELECT 1 FROM mission_inventory LIMIT 1").fetchone()
+        return True
+    except Exception:
+        return False
 
 
 def create_submission(
@@ -229,16 +253,45 @@ def create_submission(
     total_ngn: int,
     now: str,
     breakdown: dict[str, Any] | None = None,
+    payment: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Insert once per slug/idempotency key; return (submission, created)."""
     submission_id = str(uuid4())
+    payment = payment or {}
+    payment_url = str(payment.get("payment_link_url") or "") or None
+    payment_status = "link_sent" if payment_url else "unpaid"
+    payment_reference = f"OAE-{submission_id[:8].upper()}"
     with db(mission["tenant_id"]) as conn:
+        existing = conn.execute(
+            f"SELECT {_COLUMNS} FROM hosted_submissions "
+            "WHERE slug=? AND idempotency_key=? AND tenant_id=?",
+            (slug, data.idempotency_key, mission["tenant_id"]),
+        ).fetchone()
+        if existing:
+            return _row_to_submission(existing), False
+        # Atomic inventory reserve: tracked items decrement only when
+        # enough stock remains; untracked items are unlimited.
+        for item in items if _inventory_exists(conn) else []:
+            qty = int(item.get("quantity") or 1)
+            changed = conn.execute(
+                "UPDATE mission_inventory SET stock=stock-?,updated_at=? "
+                "WHERE tenant_id=? AND mission_id=? AND item_name=? AND stock>=?",
+                (qty, now, mission["tenant_id"], mission["id"], item["name"], qty),
+            ).rowcount
+            if changed != 1:
+                tracked = conn.execute(
+                    "SELECT stock FROM mission_inventory WHERE tenant_id=? "
+                    "AND mission_id=? AND item_name=?",
+                    (mission["tenant_id"], mission["id"], item["name"])).fetchone()
+                if tracked is not None:
+                    raise ValueError(f"Only {int(tracked[0])} left of {item['name']}")
         row = conn.execute(
             "INSERT INTO hosted_submissions"
             "(id,slug,mission_id,tenant_id,kind,customer_name,phone,items,"
             "total_ngn,scheduled_date,status,idempotency_key,created_at,updated_at,"
-            "subtotal_ngn,shipping_ngn,vat_ngn,shipping_zone) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?,?,?,?,?) "
+            "subtotal_ngn,shipping_ngn,vat_ngn,shipping_zone,customer_email,"
+            "payment_status,payment_reference,payment_url,notification_status) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?, 'pending',?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(slug,idempotency_key) DO NOTHING "
             f"RETURNING {_COLUMNS}",
             (
@@ -259,18 +312,16 @@ def create_submission(
                 int((breakdown or {}).get("shipping_ngn", 0)),
                 int((breakdown or {}).get("vat_ngn", 0)),
                 (breakdown or {}).get("shipping_zone"),
+                data.customer_email,
+                payment_status,
+                payment_reference,
+                payment_url,
+                "pending",
             ),
         ).fetchone()
         if row:
             return _row_to_submission(row), True
-        existing = conn.execute(
-            f"SELECT {_COLUMNS} FROM hosted_submissions "
-            "WHERE slug=? AND idempotency_key=? AND tenant_id=?",
-            (slug, data.idempotency_key, mission["tenant_id"]),
-        ).fetchone()
-    if not existing:  # pragma: no cover - conflict without a row is impossible
-        raise RuntimeError("Submission could not be saved")
-    return _row_to_submission(existing), False
+    raise RuntimeError("Submission could not be saved")
 
 
 def list_submissions(
@@ -286,16 +337,54 @@ def list_submissions(
 
 
 def set_submission_status(
-    tenant_id: str, mission_id: str, submission_id: str, status: str, now: str
+    tenant_id: str, mission_id: str, submission_id: str, status: str, now: str,
+    payment_status: str | None = None,
 ) -> dict[str, Any] | None:
     with db(tenant_id) as conn:
+        before = conn.execute(
+            f"SELECT {_COLUMNS} FROM hosted_submissions "
+            "WHERE id=? AND tenant_id=? AND mission_id=?",
+            (submission_id, tenant_id, mission_id)).fetchone()
+        if not before:
+            return None
+        old = _row_to_submission(before)
         row = conn.execute(
-            "UPDATE hosted_submissions SET status=?,updated_at=? "
+            "UPDATE hosted_submissions SET status=?,"
+            "payment_status=COALESCE(?,payment_status),updated_at=? "
             "WHERE id=? AND tenant_id=? AND mission_id=? "
             f"RETURNING {_COLUMNS}",
-            (status, now, submission_id, tenant_id, mission_id),
+            (status, payment_status, now, submission_id, tenant_id, mission_id),
         ).fetchone()
+        # Restore stock once on cancel; re-activating a cancelled order
+        # reserves again and fails honestly if stock has gone.
+        if _inventory_exists(conn) and old["status"] != "cancelled" and status == "cancelled":
+            for item in old["items"]:
+                conn.execute(
+                    "UPDATE mission_inventory SET stock=stock+?,updated_at=? "
+                    "WHERE tenant_id=? AND mission_id=? AND item_name=?",
+                    (int(item.get("quantity") or 1), now, tenant_id, mission_id, item["name"]))
+        elif _inventory_exists(conn) and old["status"] == "cancelled" and status != "cancelled":
+            for item in old["items"]:
+                qty = int(item.get("quantity") or 1)
+                changed = conn.execute(
+                    "UPDATE mission_inventory SET stock=stock-?,updated_at=? "
+                    "WHERE tenant_id=? AND mission_id=? AND item_name=? AND stock>=?",
+                    (qty, now, tenant_id, mission_id, item["name"], qty)).rowcount
+                if changed != 1:
+                    tracked = conn.execute(
+                        "SELECT stock FROM mission_inventory WHERE tenant_id=? "
+                        "AND mission_id=? AND item_name=?",
+                        (tenant_id, mission_id, item["name"])).fetchone()
+                    if tracked is not None:
+                        raise ValueError(f"Only {int(tracked[0])} left of {item['name']}")
     return _row_to_submission(row) if row else None
+
+
+def set_notification_status(tenant_id: str, submission_id: str, status: str) -> None:
+    with db(tenant_id) as conn:
+        conn.execute(
+            "UPDATE hosted_submissions SET notification_status=? "
+            "WHERE id=? AND tenant_id=?", (status, submission_id, tenant_id))
 
 
 # Serve-time bridge for hosted pages. It heals already-live artifacts
@@ -356,6 +445,7 @@ HOSTED_SUBMISSION_BRIDGE = """
       const payload = JSON.stringify({
         customer_name: text("custName"),
         phone: text("custPhone"),
+        customer_email: text("custEmail") || null,
         items,
         scheduled_date: text("custDate") || null,
         details,
@@ -382,8 +472,17 @@ HOSTED_SUBMISSION_BRIDGE = """
           await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
         }
         if (!response.ok) throw new Error(body.detail || "Could not send. Please try again.");
-        if (msg) msg.textContent = (body.message || "Sent to the owner. Thank you.")
-          + (body.total_ngn ? " Total ₦" + Number(body.total_ngn).toLocaleString() + "." : "");
+        if (msg) {
+          msg.textContent = (body.message || "Sent to the owner. Thank you.")
+            + (body.total_ngn ? " Total ₦" + Number(body.total_ngn).toLocaleString() + "." : "")
+            + (body.payment_reference ? " Reference " + body.payment_reference + "." : "");
+          if (body.payment_url) {
+            const pay = document.createElement("a");
+            pay.href = body.payment_url; pay.target = "_blank"; pay.rel = "noopener";
+            pay.textContent = " Pay securely with Paystack";
+            pay.style.fontWeight = "800"; msg.appendChild(pay);
+          }
+        }
         form.reset();
         const cart = document.getElementById("cart");
         if (cart) cart.innerHTML = '<p class="muted">Nothing yet.</p>';
