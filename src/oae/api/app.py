@@ -25,6 +25,7 @@ from oae.api.llm_brain import router as brain_router
 from oae.api.mcp_http import router as mcp_router
 from oae.api.oauth import router as oauth_router
 from oae.api.observability import configure_error_tracking
+from oae.api.platform_admin import router as platform_admin_router
 from oae.api.product_routes import router as product_router
 from oae.api.prompt_missions import router as prompt_mission_router
 from oae.api.routes import router
@@ -117,6 +118,15 @@ async def security_headers(request: Request, call_next):
             "form-action 'self'; connect-src 'self'; img-src data:; "
             "style-src 'unsafe-inline'; script-src 'unsafe-inline'"
         )
+    elif request.url.path == "/admin":
+        # Platform-admin page is a self-contained inline UI; data still
+        # requires the verified-owner server gate on /v1/admin/*.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            "form-action 'self'; connect-src 'self'; img-src data:; "
+            "style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+        )
+        response.headers["Cache-Control"] = "no-store"
     elif request.url.path == "/oauth/authorize":
         # Consent handler sets its own CSP: form-action must include the
         # registered client's redirect origin or browsers silently block
@@ -204,6 +214,7 @@ app.include_router(brain_router)
 app.include_router(directory_router)
 app.include_router(skills_router)
 app.include_router(identity_data_router)
+app.include_router(platform_admin_router)
 
 
 def _frontend_index() -> Path:

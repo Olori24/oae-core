@@ -51,7 +51,7 @@ def test_llm_banner_and_free_presets_visible():
     assert "oae-brain-disconnect" in js
     html = (ROOT / "frontend" / "index.html").read_text()
     assert 'data-cfasync="false"' in html
-    assert "oae-core-shell-v17" in (ROOT / "frontend" / "sw.js").read_text()
+    assert "oae-core-shell-v18" in (ROOT / "frontend" / "sw.js").read_text()
 
 
 def test_brain_api_key_input_visible_above_connect():
@@ -94,3 +94,15 @@ def test_every_connector_one_tap_no_stress():
     assert "Checking your account" in JS
     assert "no ${label} connection is in this workspace yet" in JS
     assert 'localStorage.setItem("oae.pending_connect", c.kind)' in JS
+
+
+def test_composer_clears_immediately_optimistic_restore_on_failure():
+    send = JS.split("async function send()")[1]
+    # clears before any await / network call
+    assert send.index('input.value = ""; input.style.height = "auto";') < send.index("await createSession()")
+    assert "appendOptimisticUser(content)" in send
+    assert 'data-optimistic' in JS
+    # restore only on failure, never after server persisted the message
+    assert "restoreComposer();" in send
+    assert "if (messagePersisted) return;" in send
+    assert "messagePersisted = true;" in send

@@ -1182,20 +1182,44 @@
     scrollChatToEnd();
   }
 
+  function appendOptimisticUser(content) {
+    if (!content) return null;
+    const el = document.createElement("article");
+    el.className = "oae-message user oae-optimistic";
+    el.setAttribute("data-optimistic", "true");
+    el.innerHTML = `<div class="oae-message-role">YOU</div><div class="oae-message-body">${esc(content).replace(/\n/g,"<br>")}</div>`;
+    $("oae-messages").appendChild(el);
+    $("oae-empty-state").style.display = "none";
+    scrollChatToEnd();
+    return el;
+  }
+
   async function send() {
-    const input=$("oae-input"), content=input?.value.trim();
+    const input=$("oae-input"), raw=input?.value || "", content=raw.trim();
     if ((!content && !state.pendingFiles.length) || state.busy) return;
+    // Clear immediately (CEO flaw 25 Dec): message must leave the box on
+    // send, with an optimistic bubble; restore only if sending fails.
+    input.value = ""; input.style.height = "auto";
+    const optimistic = appendOptimisticUser(content);
+    let messagePersisted = false;
+    const restoreComposer = () => {
+      if (messagePersisted) return;
+      optimistic?.remove();
+      if (!input.value) { input.value = raw; autoSizeInput(); }
+      input.focus();
+    };
     if (!state.conversation) {
       setComposerBusy(true, "Opening…");
       $("oae-attachment-status").textContent = "Opening engineering session…";
       try { await createSession(); } catch (e) {
+        restoreComposer();
         $("oae-attachment-status").textContent = `Send failed: ${e.message}`;
         setComposerBusy(false);
         return;
       }
       setComposerBusy(false);
     }
-    if (!state.conversation) return;
+    if (!state.conversation) { restoreComposer(); return; }
     setComposerBusy(true);
     $("oae-attachment-status").textContent = "Sending to OAE…";
     // Greetings/questions/negations are chat, never a build or an
@@ -1238,6 +1262,7 @@
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({content,mode:$("oae-mode").value})
       });
+      messagePersisted = true;
       // Server intent is authoritative; its persisted assistant reply
       // is already in the conversation, so no second model call (which
       // used to duplicate / collapse canned replies).
@@ -1249,7 +1274,7 @@
       const hasPersistedReply = Boolean(state.conversation.assistant_reply?.message_id);
       const model = (wantsToBuild || hasPersistedReply) ? {text: "", failed: ""} : await requestModelResponse();
 
-      input.value=""; input.style.height="auto"; clearThinking(thinking); render();
+      clearThinking(thinking); render();
       if (model.text) appendLive(model.text, {model:true});
       if (model.failed) {
         // Honest timeout/failure with a retry wired to the same model call.
@@ -1293,7 +1318,7 @@
       }
       } catch (modeError) { toast(modeError.message); }
       await loadSessions();
-    } catch(e) { clearThinking(thinking); toast(e.message); $("oae-attachment-status").textContent = `Send failed: ${e.message}`; } finally { clearThinking(thinking); setComposerBusy(false); if (!$("oae-attachment-status").textContent.startsWith("Send failed")) $("oae-attachment-status").textContent = ""; }
+    } catch(e) { clearThinking(thinking); restoreComposer(); toast(e.message); $("oae-attachment-status").textContent = `Send failed: ${e.message}`; } finally { clearThinking(thinking); setComposerBusy(false); if (!$("oae-attachment-status").textContent.startsWith("Send failed")) $("oae-attachment-status").textContent = ""; }
   }
 
   function uploadFiles() {
