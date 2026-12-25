@@ -108,9 +108,10 @@ def business_settings(mission: dict[str, Any]) -> dict[str, Any]:
     brief = mission.get("brief") or {}
     raw = brief.get("owner_business") if isinstance(brief, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    branding = raw.get("branding") if isinstance(raw.get("branding"), dict) else {}
-    notifications = raw.get("notifications") if isinstance(raw.get("notifications"), dict) else {}
-    payment = raw.get("payment") if isinstance(raw.get("payment"), dict) else {}
+    branding: dict[str, Any] = raw["branding"] if isinstance(raw.get("branding"), dict) else {}
+    notifications: dict[str, Any] = (
+        raw["notifications"] if isinstance(raw.get("notifications"), dict) else {})
+    payment: dict[str, Any] = raw["payment"] if isinstance(raw.get("payment"), dict) else {}
     return {
         "branding": {
             "business_name": branding.get("business_name") or brief.get("product_name") or mission.get("name") or "",

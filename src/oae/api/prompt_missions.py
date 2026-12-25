@@ -1847,7 +1847,7 @@ def _catalog_entries(mission: dict[str, Any],
     for name, price, detail in base_rows:
         key = str(name).lower()
         if key not in entries:
-            entries[key] = {"name": str(name), "price_ngn": int(price),
+            entries[key] = {"name": str(name), "price_ngn": int(str(price)),
                             "detail": str(detail), "stock": None, "active": True}
             order.append(key)
     settings = business_settings(mission)
@@ -1859,7 +1859,7 @@ def _catalog_entries(mission: dict[str, Any],
         base = entries.get(key, {"name": str(item["name"]), "detail": "", "stock": None})
         entries[key] = {
             "name": str(item["name"]),
-            "price_ngn": int(item.get("price_ngn") or 0),
+            "price_ngn": int(str(item.get("price_ngn") or 0)),
             "detail": str(item.get("detail") or base.get("detail") or ""),
             "stock": item.get("stock"),
             "active": item.get("active", True) is not False,
