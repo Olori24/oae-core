@@ -140,3 +140,32 @@ def test_owner_controls_ui_and_migration_wired():
     migration = (ROOT / "migrations/postgres/0116_owner_business_controls.sql").read_text()
     assert "mission_inventory" in migration and "payment_status" in migration
     assert "oae-core-shell-v17" in (ROOT / "frontend/sw.js").read_text()
+
+
+def test_owner_alert_retries_text_only_and_reports_error(monkeypatch):
+    monkeypatch.setattr(owner_business.settings, "resend_api_key", "test-key")
+    monkeypatch.setattr(owner_business.settings, "auth_email_from", "OAE <noreply@nsos.top>")
+    calls = []
+
+    class Resp:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        def json(self):
+            return {"name": "validation_error"}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append(json)
+        return Resp(422 if len(calls) == 1 else 202)
+
+    monkeypatch.setattr(owner_business.httpx, "post", fake_post)
+    mission = {"name": "Ada Fashion House", "brief": {"owner_business": {
+        "notifications": {"owner_email": "owner@example.com", "enabled": True}}}}
+    submission = {"kind": "order", "total_ngn": 64500,
+                  "customer_name": "Bola Buyer", "phone": "08030000000",
+                  "items": [{"name": "Ankara dress", "quantity": 2}],
+                  "status": "pending", "payment_status": "link_sent"}
+    result = owner_business.notify_owner(mission, submission)
+    assert result["sent"] is True
+    assert len(calls) == 2 and "html" in calls[0] and "html" not in calls[1]
+    assert "NGN 64,500" in calls[1]["subject"]

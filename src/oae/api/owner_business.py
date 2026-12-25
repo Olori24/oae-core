@@ -229,22 +229,33 @@ def notify_owner(mission: dict[str, Any], submission: dict[str, Any]) -> dict[st
     if not readiness["ready"]:
         return {"attempted": False, "sent": False, **readiness}
     items = ", ".join(
-        f"{i.get('quantity', 1)} × {i.get('name')}" for i in submission.get("items") or [])
-    subject = f"New {submission['kind']} — ₦{submission['total_ngn']:,} — {mission.get('name') or 'your OAE app'}"
+        f"{i.get('quantity', 1)} x {i.get('name')}" for i in submission.get("items") or [])
+    subject = f"New {submission['kind']} - NGN {submission['total_ngn']:,} - {mission.get('name') or 'your OAE app'}"
     text = (f"New {submission['kind']} received.\n\nCustomer: {submission['customer_name']}\n"
             f"Phone: {submission['phone']}\nItems: {items}\n"
-            f"Total: ₦{submission['total_ngn']:,}\nStatus: {submission['status']}\n"
+            f"Total: NGN {submission['total_ngn']:,}\nStatus: {submission['status']}\n"
             f"Payment: {submission.get('payment_status') or 'unpaid'}\n\n"
-            "Open OAE Preview → Owner dashboard to confirm, WhatsApp the customer, or mark paid.")
-    try:
-        resp = httpx.post(
-            "https://api.resend.com/emails",
-            headers={"Authorization": f"Bearer {settings.resend_api_key}"},
-            json={"from": settings.auth_email_from, "to": [readiness["owner_email"]],
-                  "subject": subject, "text": text,
-                  "html": f"<p>{html.escape(text).replace(chr(10), '<br>')}</p>"},
-            timeout=10.0)
-        sent = resp.status_code < 300
-    except Exception:
-        sent = False
-    return {"attempted": True, "sent": sent, **readiness}
+            "Open OAE Preview > Owner dashboard to confirm, WhatsApp the customer, or mark paid.")
+    payload = {"from": settings.auth_email_from, "to": [readiness["owner_email"]],
+               "subject": subject, "text": text,
+               "html": f"<p>{html.escape(text).replace(chr(10), '<br>')}</p>"}
+    error = ""
+    for attempt in (payload, {k: v for k, v in payload.items() if k != "html"}):
+        try:
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+                json=attempt, timeout=10.0)
+            if resp.status_code < 300:
+                return {"attempted": True, "sent": True, **readiness}
+            error = f"resend_http_{resp.status_code}"
+            try:
+                detail = resp.json()
+                name = str(detail.get("name") or detail.get("error") or "")[:80]
+                if name:
+                    error = f"{error}:{name}"
+            except Exception:
+                pass
+        except Exception as exc:  # network/provider failure: honest failed state
+            error = f"resend_{type(exc).__name__}"
+    return {"attempted": True, "sent": False, "error": error, **readiness}
