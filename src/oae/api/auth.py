@@ -191,6 +191,24 @@ def _lookup_api_key(conn, prefix: str):
     return rows, legacy_rows
 
 
+def _check_not_banned(principal: TenantPrincipal) -> TenantPrincipal:
+    """Platform-admin ban enforcement (migration 0117). Missing table
+    (pre-migration) never breaks auth; a banned tenant gets 403 on
+    every path: API key, browser session and OAuth token."""
+    try:
+        with db(statement_timeout_ms=10000) as conn:
+            row = conn.execute(
+                "SELECT banned FROM platform_tenant_status WHERE tenant_id=?",
+                (principal.tenant_id,)).fetchone()
+    except Exception:
+        return principal
+    if row and row[0]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This workspace has been suspended. "
+                                   "Contact support.")
+    return principal
+
+
 def require_principal(
     credentials: HTTPAuthorizationCredentials | str | None = Security(_bearer_scheme),
     _conn=Depends(lambda: None),
@@ -214,7 +232,7 @@ def require_principal(
             with db(statement_timeout_ms=10000) as owned:
                 principal = session_principal(request, owned)
             if principal is not None and principal.role in _PRINCIPAL_ROLES:
-                return principal
+                return _check_not_banned(principal)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Bearer API key required",
@@ -232,7 +250,7 @@ def require_principal(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token"
             )
-        return principal
+        return _check_not_banned(principal)
 
     prefix = raw[:_KEY_PREFIX_LENGTH]
     if not hasattr(_conn, 'execute'):  # Depends default on direct calls
@@ -260,12 +278,12 @@ def require_principal(
                 else:
                     with db(statement_timeout_ms=10000) as owned:
                         owned.execute(update, params)
-            return TenantPrincipal(
+            return _check_not_banned(TenantPrincipal(
                 key_id=str(row[0]),
                 tenant_id=str(row[1]),
                 principal_id=str(row[3]),
                 role=role,
-            )
+            ))
     _dummy_verify(raw)
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 

@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     # Operator email for magic-link sign-in (Resend). Empty = honest 503.
     resend_api_key: str = ""
     auth_email_from: str = ""
+    # Platform-owner /admin allowlist (comma-separated verified emails).
+    # Empty = CEO defaults in platform_admin.py.
+    platform_owner_emails: str = ""
     # Optional Origin allowlist for POST /mcp (MCP_ALLOWED_ORIGINS).
     # Empty = any Origin may present a bearer key (remote MCP clients are
     # server-side and send varying/no Origin; there is no cookie/ambient
