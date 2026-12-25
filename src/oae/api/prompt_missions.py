@@ -3292,6 +3292,7 @@ def submit_hosted_app(slug: str, data: HostedSubmissionCreate, request: Request)
         "payment_reference": submission.get("payment_reference"),
         "payment_url": submission.get("payment_url"),
         "notification_sent": bool(notification.get("sent")),
+        "notification_error": notification.get("error"),
         "message": (
             "Order sent to the owner. Thank you."
             if submission["kind"] == "order"
