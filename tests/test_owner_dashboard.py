@@ -42,4 +42,4 @@ def test_dashboard_ui_and_status_lifecycle_wired():
     src = (ROOT / "src/oae/api/prompt_missions.py").read_text()
     assert "pending|confirmed|done|cancelled" in src
     assert "submission_analytics" in src and "whatsapp_url" in src
-    assert "oae-core-shell-v17" in (ROOT / "frontend/sw.js").read_text()
+    assert "oae-core-shell-v18" in (ROOT / "frontend/sw.js").read_text()

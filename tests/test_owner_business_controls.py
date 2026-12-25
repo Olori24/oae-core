@@ -139,7 +139,7 @@ def test_owner_controls_ui_and_migration_wired():
         assert needle in js
     migration = (ROOT / "migrations/postgres/0116_owner_business_controls.sql").read_text()
     assert "mission_inventory" in migration and "payment_status" in migration
-    assert "oae-core-shell-v17" in (ROOT / "frontend/sw.js").read_text()
+    assert "oae-core-shell-v18" in (ROOT / "frontend/sw.js").read_text()
 
 
 def test_owner_alert_retries_text_only_and_reports_error(monkeypatch):
