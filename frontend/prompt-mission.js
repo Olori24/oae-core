@@ -735,7 +735,7 @@
       <details class="oae-pm-business">
         <summary>Owner controls — catalogue, stock, branding, Paystack, alerts</summary>
         <p class="oae-pm-sub">Edit and save: your live link updates immediately. Payment: ${payment.ready ? `Paystack ${esc(payment.mode)} link ready` : "add a Paystack payment link"} · Alerts: ${notif.ready ? "email ready" : "add owner email"}. Never paste a secret key.</p>
-        <div class="oae-pm-form-grid">
+        <div class="oae-owner-grid">
           <label>Business name<input data-biz="business_name" value="${esc(branding.business_name || "")}"></label>
           <label>Tagline<input data-biz="tagline" value="${esc(branding.tagline || "")}"></label>
           <label>Accent<input data-biz="accent" type="color" value="${esc(branding.accent || "#e8c476")}"></label>
