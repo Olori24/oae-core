@@ -2208,7 +2208,7 @@ def _domain_body_and_script(
                 f"Pay securely with Paystack ({pay['mode']} mode) — you get the "
                 "payment link after ordering." if pay["ready"] else
                 "Paystack test mode — add a payment link in OAE Owner controls "
-                "to collect payment. Never paste a secret key.")
+                "to collect payment. Never paste a secret key, never in chat.")
             checkout_html = f"""
 <label>Delivery zone</label><select id="shippingZone">{zone_options}</select>
 <p class="muted" id="commerceBreakdown">VAT and shipping are calculated at checkout.</p>
